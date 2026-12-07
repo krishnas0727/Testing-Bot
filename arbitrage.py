@@ -16,7 +16,10 @@ from database import (
     create_database,
     get_today_live_profit,
     load_all_bot_settings,
+    resolve_user_contract_address,
     save_trade,
+    utc_now_iso,
+    utc_now_ms,
 )
 from dex_engine import (
     get_all_dex_quotes,
@@ -38,7 +41,7 @@ def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: O
     """MOCK keeps a low-cost model for simulation. LIVE/TESTNET uses REAL gas cost (+ L1 data fee on rollups)."""
     cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
-    eff_mode = "MOCK" if global_mode == "MOCK" else str(trading_mode or global_mode).upper()
+    eff_mode = str(trading_mode or global_mode).upper()
     if eff_mode == "MOCK":
         return min(raw_gas_usd, max(0.0001, trade_amount * 0.0005))
     l1 = (float(getattr(config, "LIVE_L1_FEE_USD", 0.015)) if cid in (42161, 8453, 84532) else 0.0) if not includes_l1 else 0.0
@@ -66,11 +69,11 @@ def is_effective_emergency_stop(
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     if global_mode != "MOCK" and emergency_stop_active():
         return True
-    if global_mode == "MOCK":
-        eff_mode = "MOCK"
-    else:
+    if user_settings and user_settings.get("trading_mode") is not None:
         raw_mode = mode if mode is not None else user_settings.get("trading_mode", global_mode)
         eff_mode = str(raw_mode or global_mode).upper()
+    else:
+        eff_mode = str(mode or global_mode).upper()
 
     if eff_mode != "MOCK" and emergency_stop_active():
         return True
@@ -262,7 +265,7 @@ def analyze_market(
 
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     req_mode = str(trading_mode or user_settings.get("trading_mode") or global_mode).upper()
-    mode = "MOCK" if global_mode == "MOCK" else req_mode
+    mode = req_mode if req_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
 
     min_trade = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
     max_trade = _resolve_user_max_trade_amount(user_settings)
@@ -341,7 +344,8 @@ def analyze_market(
             "is_simulated": True,
             "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
             "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": time.time() * 1000
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
         }
 
     now = time.time()
@@ -352,7 +356,10 @@ def analyze_market(
             return c_market
 
     try:
-        quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
+        if mode != global_mode:
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val, trading_mode=mode)
+        else:
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
     except Exception as exc:
         print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes: {exc}", flush=True)
         return None
@@ -378,7 +385,8 @@ def analyze_market(
             "is_simulated": True,
             "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
             "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": time.time() * 1000
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
         }
 
     prices = {}
@@ -518,7 +526,8 @@ def analyze_market(
                 "is_simulated": is_simulated,
                 "gas_mode": gas_mode,
                 "includes_l1_fee": bool(mode != "MOCK"),
-                "timestamp": time.time() * 1000,
+                "timestamp": utc_now_ms(),
+                "timestamp_utc": utc_now_iso(),
             }
             opportunities.append(opp)
 
@@ -563,7 +572,8 @@ def analyze_market(
             "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
             "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
             "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": time.time() * 1000,
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
         })
 
     # Rank opportunities by net profit
@@ -597,7 +607,8 @@ def analyze_market(
         "is_simulated": best.get("is_simulated", True),
         "gas_mode": best.get("gas_mode", "MOCK_SIMULATION"),
         "includes_l1_fee": best.get("includes_l1_fee", False),
-        "timestamp": time.time() * 1000,
+        "timestamp": utc_now_ms(),
+        "timestamp_utc": utc_now_iso(),
     }
     _MARKET_CACHE[cache_key] = (now, market_data)
     return market_data
@@ -750,7 +761,7 @@ def execute_real_trade(
     user_mode = str(user_settings.get("trading_mode") or "").upper()
     if user_mode not in ("MOCK", "TESTNET", "LIVE"):
         return _skip("Invalid user trading_mode; failing closed.")
-    mode = "MOCK" if global_mode == "MOCK" else user_mode
+    mode = user_mode
 
     # Gate 1a: Effective Emergency stop check
     # - LIVE / TESTNET: blocked by BOTH global config.EMERGENCY_STOP and per-user emergency_stop.
@@ -758,10 +769,10 @@ def execute_real_trade(
     if is_effective_emergency_stop(user_settings, mode=mode):
         return _skip("Emergency stop is active")
 
-    # Gate 1b: Live trading arm requirement (LIVE mode must be explicitly armed in user settings)
+    # Gate 1b: Live / Testnet arm requirement (explicitly armed in user settings)
     is_armed = bool(user_settings.get("live_trading_armed", False))
-    if mode == "LIVE" and not is_armed:
-        return _skip("LIVE trading is not armed. Both trading_mode == LIVE and live_trading_armed == true are required.")
+    if mode in ("LIVE", "TESTNET") and not is_armed:
+        return _skip(f"{mode} trading is not armed. Both trading_mode == {mode} and live_trading_armed == true are required.")
 
     # Gate 2: Daily loss limit (strictly scoped per user and mode)
     if daily_loss_limit_reached(user_id=user_id, mode=mode):
@@ -788,6 +799,9 @@ def execute_real_trade(
     except (TypeError, ValueError):
         return _skip("Invalid chain_id in user settings; failing closed.")
 
+    if active_cid not in config.CHAIN_REGISTRY:
+        return _skip(f"Unsupported chain_id {active_cid}; failing closed.")
+
     symbol_str = str(route.get("token_pair") or user_settings.get("symbol") or "").strip()
     if not symbol_str or "/" not in symbol_str:
         return _skip("Missing or invalid trading symbol in user settings; failing closed.")
@@ -807,6 +821,11 @@ def execute_real_trade(
         sell_r = chain_routers.get(sell_dex, "")
         if buy_r and sell_r and buy_r.lower() == sell_r.lower():
             return _skip("Arbitrage unavailable: fewer than two valid DEX routers configured.")
+
+    if mode == "LIVE" and config.is_chain_testnet(active_cid):
+        return _skip(f"TRADING_MODE=LIVE cannot execute on testnet chain {active_cid}.")
+    if mode == "TESTNET" and not config.is_chain_testnet(active_cid):
+        return _skip(f"TRADING_MODE=TESTNET cannot execute on mainnet chain {active_cid}.")
 
     # Reject immediately if candidate route price impact exceeds maximum tolerance
     passed_impact = float(route.get("max_price_impact_pct", 0.0))
@@ -901,7 +920,10 @@ def execute_real_trade(
     quote_sym = parts[1] if len(parts) > 1 else "USDT"
 
     try:
-        fresh_quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym)
+        if mode != global_mode:
+            fresh_quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_cid, trading_mode=mode)
+        else:
+            fresh_quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_cid)
     except Exception as exc:
         return _skip(f"Failed to fetch fresh DEX quotes: {exc}")
 
@@ -975,12 +997,12 @@ def execute_real_trade(
         return _skip("Duplicate route suppression")
 
     # Gate 12: Token Allowance Check
-    contract_addr = str(user_settings.get("contract_address") or config.CHAIN_REGISTRY.get(active_cid, {}).get("contract_address", "") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
+    contract_addr = resolve_user_contract_address(user_settings, active_cid)
     if mode in ("LIVE", "TESTNET") and contract_addr and not getattr(config, "PRIVATE_KEY", "").strip():
         from wallet_manager import check_token_allowance
         token_to_spend = "USDT" if "USDT" in symbol_str else "USDC"
-        allowance = check_token_allowance(addr, contract_addr, token_to_spend)
-        if allowance < trade_amt:
+        allowance = check_token_allowance(addr, contract_addr, token_to_spend, chain_id=active_cid)
+        if allowance < trade_amt and not route.get("allow_unsigned_tx"):
             return _skip(
                 f"TOKEN ALLOWANCE REQUIRED: Approve DexArbitrage contract "
                 f"({contract_addr[:6]}...{contract_addr[-4:]}) "
@@ -993,6 +1015,9 @@ def execute_real_trade(
         "user_id": user_id,
         "chain_id": active_cid,
         "trading_mode": mode,
+        "live_trading_armed": is_armed,
+        "contract_address": contract_addr,
+        "allow_unsigned_tx": bool(route.get("allow_unsigned_tx", False)),
         "amount_in": trade_amt,
         "weth_amount": profit_check["weth_out"],
         "gross_return_usdt": round(profit_check["usdt_out"], 6),

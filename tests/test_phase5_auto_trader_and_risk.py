@@ -119,32 +119,27 @@ class Phase5AutoTraderAndRiskTests(unittest.TestCase):
     def test_auto_trader_cycle_fails_closed_under_global_safety_floors(self):
         database.save_bot_setting("auto_trade", True, user_id=self.uid_a)
         database.save_bot_setting("emergency_stop", False, user_id=self.uid_a)
-        database.save_bot_setting("trading_mode", "MOCK", user_id=self.uid_a)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=self.uid_a)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.uid_a)
+        database.save_bot_setting("chain_id", 8453, user_id=self.uid_a)
+        database.save_bot_setting("symbol", "WETH/USDT", user_id=self.uid_a)
 
-        # 1. Global AUTO_TRADE_ENABLED = False
-        config.AUTO_TRADE_ENABLED = False
-        config.EMERGENCY_STOP = False
-        config.TRADING_MODE = "MOCK"
-        r1 = app_module.run_auto_trader_cycle()
-        self.assertFalse(r1["ran"])
-        self.assertEqual(r1["reason"], "AUTO_TRADE_DISABLED")
+        # 1. Explicit global killswitch halts entire auto-trade cycle
+        config.GLOBAL_AUTO_TRADE_KILLSWITCH = True
+        try:
+            r1 = app_module.run_auto_trader_cycle()
+            self.assertFalse(r1["ran"])
+            self.assertEqual(r1["reason"], "GLOBAL_KILLSWITCH")
+        finally:
+            config.GLOBAL_AUTO_TRADE_KILLSWITCH = False
 
-        # 2. Global EMERGENCY_STOP = True
-        config.AUTO_TRADE_ENABLED = True
+        # 2. Global EMERGENCY_STOP = True still strictly blocks LIVE auto-trading
         config.EMERGENCY_STOP = True
-        config.TRADING_MODE = "MOCK"
-        r2 = app_module.run_auto_trader_cycle()
-        self.assertFalse(r2["ran"])
-        self.assertEqual(r2["reason"], "EMERGENCY_STOP")
-
-        # 3. Non-MOCK global mode strictly blocked from background execution
-        for non_mock in ("LIVE", "TESTNET"):
-            config.AUTO_TRADE_ENABLED = True
-            config.EMERGENCY_STOP = False
-            config.TRADING_MODE = non_mock
-            r3 = app_module.run_auto_trader_cycle()
-            self.assertFalse(r3["ran"])
-            self.assertEqual(r3["reason"], "NON_MOCK_BLOCKED")
+        with patch("app.get_auto_trade_enabled_users", return_value=[self.uid_a]):
+            r2 = app_module.run_auto_trader_cycle()
+            self.assertTrue(r2["ran"])
+            self.assertEqual(r2["executed"], [])
+            self.assertIn((self.uid_a, "EMERGENCY_STOP"), r2["skipped"])
 
     def test_auto_trader_cycle_executes_mock_strictly_for_opted_in_isolated_user(self):
         config.AUTO_TRADE_ENABLED = True
@@ -223,7 +218,7 @@ class Phase5AutoTraderAndRiskTests(unittest.TestCase):
         self.assertIsNotNone(app_module.get_user_last_trade_result(self.uid_a))
         self.assertEqual(app_module.get_user_execution_status(self.uid_b), "BLOCKED - EMERGENCY STOP ACTIVE")
         self.assertIsNone(app_module.get_user_last_trade_result(self.uid_b))
-        self.assertEqual(app_module.get_user_execution_status(self.uid_c), "STANDBY - BACKGROUND AUTO-TRADE MOCK ONLY")
+        self.assertEqual(app_module.get_user_execution_status(self.uid_c), "STANDBY - LIVE TRADING NOT ARMED")
 
     def test_auto_trader_cycle_exception_on_one_user_does_not_halt_other_users(self):
         config.AUTO_TRADE_ENABLED = True

@@ -119,15 +119,16 @@ def fetch_token_balance_onchain(
         return 0.0
 
 
-def check_token_allowance(owner: str, spender: str, token_sym: str = "USDT") -> float:
+def check_token_allowance(owner: str, spender: str, token_sym: str = "USDT", chain_id: Optional[int] = None) -> float:
     """Check remaining allowance for a spender (e.g. Router or Arbitrage Contract)."""
-    token_info = config.TOKEN_REGISTRY.get(token_sym)
+    tokens_map = config.CHAIN_REGISTRY.get(int(chain_id), {}).get("tokens") if chain_id is not None else config.TOKEN_REGISTRY
+    token_info = (tokens_map or config.TOKEN_REGISTRY).get(token_sym)
     if not token_info or not owner or not spender:
         return 0.0
     try:
         from dex_engine import eth_call, from_raw_units
         calldata = encode_allowance(owner, spender)
-        hex_res = eth_call(token_info["address"], calldata)
+        hex_res = eth_call(token_info["address"], calldata, chain_id=chain_id)
         if not hex_res or hex_res == "0x":
             return 0.0
         raw_val = decode_uint256(hex_res)

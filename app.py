@@ -131,6 +131,13 @@ from database import (
     get_treasury_buckets_summary,
     get_treasury_allocations,
     get_auto_trade_enabled_users,
+    resolve_user_contract_address,
+    save_user_contract_address,
+    issue_user_api_key,
+    list_user_api_keys,
+    revoke_user_api_key,
+    utc_now_iso,
+    utc_now_ms,
 )
 
 app = Flask(__name__)
@@ -316,7 +323,7 @@ def record_execution_event(
     logs = user_execution_audit_logs[user_id]
     entry = {
         "id": len(logs) + 1,
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        "timestamp": utc_now_iso(),
         "event_type": event_type,
         "route": route,
         "amount_in": round(float(amount_in), 2),
@@ -333,11 +340,12 @@ def record_execution_event(
 
 def get_engine_status(chain_id: Optional[int] = None, user_id: Optional[int] = None) -> str:
     """Return truthful engine state reflecting current environment, mode, and selected chain."""
-    user_settings = load_all_bot_settings(user_id=user_id) if isinstance(user_id, int) and user_id > 0 else {}
+    has_user = isinstance(user_id, int) and user_id > 0
+    user_settings = load_all_bot_settings(user_id=user_id) if has_user else {}
     global_mode = getattr(config, "TRADING_MODE", "MOCK").upper()
-    if user_settings:
+    if has_user:
         user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
         is_emerg = is_effective_emergency_stop(user_settings, mode=mode)
     else:
         mode = global_mode
@@ -345,19 +353,23 @@ def get_engine_status(chain_id: Optional[int] = None, user_id: Optional[int] = N
     if is_emerg:
         return "BLOCKED - EMERGENCY STOP ACTIVE"
 
-    if isinstance(user_id, int) and user_id > 0 and daily_loss_limit_reached(user_id=user_id, mode=mode):
+    if has_user and daily_loss_limit_reached(user_id=user_id, mode=mode):
         return "BLOCKED - DAILY LOSS LIMIT REACHED"
-    if not getattr(config, "AUTO_TRADE_ENABLED", False):
-        return "STANDBY - AUTO TRADE DISABLED"
-    if isinstance(user_id, int) and user_id > 0 and not bool(user_settings.get("auto_trade", False)):
+
+    if has_user:
+        user_auto = bool(user_settings.get("auto_trade", user_settings.get("auto_trade_enabled", False)))
+        if not user_auto:
+            return "STANDBY - AUTO TRADE DISABLED"
+    elif not getattr(config, "AUTO_TRADE_ENABLED", False):
         return "STANDBY - AUTO TRADE DISABLED"
 
     cid = chain_id if chain_id is not None else int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
     chain_info = config.CHAIN_REGISTRY.get(cid, {})
     is_testnet = bool(chain_info.get("is_testnet", False))
     chain_label = chain_info.get("label", f"Chain {cid}")
-    is_armed = bool(user_settings.get("live_trading_armed", False)) if user_settings else bool(getattr(config, "LIVE_TRADING_ARMED", False))
-    user_wallet = str(user_settings.get("wallet_address", "")) if user_settings else str(getattr(config, "WALLET_ADDRESS", ""))
+    is_armed = bool(user_settings.get("live_trading_armed", False)) if has_user else bool(getattr(config, "LIVE_TRADING_ARMED", False))
+    user_wallet = str(user_settings.get("wallet_address", "")) if has_user else str(getattr(config, "WALLET_ADDRESS", ""))
+    active_prefix = "AUTO-TRADING - ACTIVE" if has_user else "ACTIVE - SCANNING"
 
     if mode == "TESTNET":
         if not is_testnet:
@@ -367,7 +379,7 @@ def get_engine_status(chain_id: Optional[int] = None, user_id: Optional[int] = N
         has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(user_wallet.strip())
         if not has_signer:
             return "STANDBY - CONNECT WALLET FOR TESTNET EXECUTION"
-        return f"ACTIVE - SCANNING {chain_label.upper()} POOLS"
+        return f"{active_prefix} {chain_label.upper()} POOLS"
 
     if mode == "LIVE":
         if is_testnet:
@@ -377,10 +389,10 @@ def get_engine_status(chain_id: Optional[int] = None, user_id: Optional[int] = N
         has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(user_wallet.strip())
         if not has_signer:
             return "STANDBY - CONNECT WALLET FOR LIVE EXECUTION"
-        return f"ACTIVE - SCANNING {chain_label.upper()} POOLS"
+        return f"{active_prefix} {chain_label.upper()} POOLS"
 
     # MOCK mode
-    return f"ACTIVE - SCANNING {chain_label.upper()} POOLS (SIMULATION)"
+    return f"{active_prefix} {chain_label.upper()} POOLS (SIMULATION)"
 
 
 _acquire_auto_trader_lock = acquire_auto_trader_lock
@@ -390,13 +402,9 @@ _stop_auto_trader_event = threading.Event()
 
 
 def run_auto_trader_cycle() -> Dict[str, Any]:
-    """Execute one strictly isolated per-user background auto-trade cycle in MOCK mode only."""
-    if not getattr(config, "AUTO_TRADE_ENABLED", False):
-        return {"ran": False, "reason": "AUTO_TRADE_DISABLED", "executed": [], "skipped": []}
-    if emergency_stop_active():
-        return {"ran": False, "reason": "EMERGENCY_STOP", "executed": [], "skipped": []}
-    if str(getattr(config, "TRADING_MODE", "MOCK")).upper() != "MOCK":
-        return {"ran": False, "reason": "NON_MOCK_BLOCKED", "executed": [], "skipped": []}
+    """Execute one strictly isolated per-user background auto-trade cycle (MOCK + armed LIVE)."""
+    if getattr(config, "GLOBAL_AUTO_TRADE_KILLSWITCH", False):
+        return {"ran": False, "reason": "GLOBAL_KILLSWITCH", "executed": [], "skipped": []}
 
     executed = []
     skipped = []
@@ -410,18 +418,17 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 skipped.append((uid, "MISSING_SETTINGS"))
                 continue
 
-            if not bool(user_settings.get("auto_trade", False)):
-                continue
-
-            if bool(user_settings.get("emergency_stop", True)):
-                user_execution_statuses[uid] = "BLOCKED - EMERGENCY STOP ACTIVE"
-                skipped.append((uid, "EMERGENCY_STOP"))
+            if not bool(user_settings.get("auto_trade", user_settings.get("auto_trade_enabled", False))):
                 continue
 
             user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-            if user_mode != "MOCK":
-                user_execution_statuses[uid] = "STANDBY - BACKGROUND AUTO-TRADE MOCK ONLY"
-                skipped.append((uid, "NON_MOCK_MODE"))
+            if user_mode not in ("MOCK", "TESTNET", "LIVE"):
+                user_mode = "MOCK"
+
+            # Per-user safety: MOCK checks per-user emergency_stop; LIVE/TESTNET checks both global + per-user
+            if bool(user_settings.get("emergency_stop", True)) or is_effective_emergency_stop(user_settings, mode=user_mode):
+                user_execution_statuses[uid] = "BLOCKED - EMERGENCY STOP ACTIVE"
+                skipped.append((uid, "EMERGENCY_STOP"))
                 continue
 
             raw_cid = user_settings.get("chain_id")
@@ -435,7 +442,22 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 skipped.append((uid, "INVALID_CONFIG"))
                 continue
 
-            if daily_loss_limit_reached(user_id=uid, mode="MOCK"):
+            is_testnet_chain = bool(config.CHAIN_REGISTRY[cid].get("is_testnet", False))
+            if user_mode in ("LIVE", "TESTNET"):
+                if not bool(user_settings.get("live_trading_armed", False)):
+                    user_execution_statuses[uid] = f"STANDBY - {user_mode} TRADING NOT ARMED"
+                    skipped.append((uid, f"{user_mode}_NOT_ARMED"))
+                    continue
+                if user_mode == "LIVE" and is_testnet_chain:
+                    user_execution_statuses[uid] = "STANDBY - CHAIN MISMATCH (TESTNET SELECTED FOR LIVE)"
+                    skipped.append((uid, "CHAIN_MISMATCH"))
+                    continue
+                if user_mode == "TESTNET" and not is_testnet_chain:
+                    user_execution_statuses[uid] = "STANDBY - CHAIN MISMATCH (MAINNET SELECTED FOR TESTNET)"
+                    skipped.append((uid, "CHAIN_MISMATCH"))
+                    continue
+
+            if daily_loss_limit_reached(user_id=uid, mode=user_mode):
                 user_execution_statuses[uid] = "BLOCKED - DAILY LOSS LIMIT REACHED"
                 record_execution_event(
                     event_type="CIRCUIT_BREAKER",
@@ -455,19 +477,46 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 chain_id=cid,
                 user_id=uid,
                 symbol=symbol_str,
-                trading_mode="MOCK",
+                trading_mode=user_mode,
             )
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
-                user_execution_statuses[uid] = "STANDBY - SCANNING POOLS (NO PROFITABLE SPREAD)"
+                user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (NO PROFITABLE SPREAD)"
                 skipped.append((uid, "NO_PROFITABLE_OPPORTUNITY"))
                 continue
 
-            result = execute_real_trade(market, custom_amount=req_amt, is_manual=False, user_id=uid)
-            user_last_trade_results[uid] = result
             best = market.get("best_route") or {}
             route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
             amt = float(req_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
             np = float(best.get("net_profit_usdt", 0.0))
+
+            # Non-custodial LIVE/TESTNET user without server PRIVATE_KEY records PENDING_SIGNATURE
+            has_server_key = bool(str(getattr(config, "PRIVATE_KEY", "") or "").strip())
+            if user_mode in ("LIVE", "TESTNET") and not has_server_key:
+                user_execution_statuses[uid] = "PENDING_SIGNATURE - METAMASK SIGNING REQUIRED"
+                user_last_trade_results[uid] = {
+                    "success": False,
+                    "status": "PENDING_SIGNATURE",
+                    "requires_wallet_signature": True,
+                    "message": "Profitable opportunity ready; awaiting non-custodial MetaMask signature.",
+                    "route": route_name,
+                    "chain_id": cid,
+                    "net_profit": np,
+                    "timestamp": utc_now_iso(),
+                }
+                record_execution_event(
+                    event_type="PENDING_SIGNATURE",
+                    route=route_name,
+                    amount_in=amt,
+                    net_profit=np,
+                    status="PENDING_SIGNATURE",
+                    reason="Non-custodial LIVE opportunity detected; MetaMask signature required.",
+                    user_id=uid,
+                )
+                skipped.append((uid, "PENDING_SIGNATURE"))
+                continue
+
+            result = execute_real_trade(market, custom_amount=req_amt, is_manual=False, user_id=uid)
+            user_last_trade_results[uid] = result
 
             if result.get("success"):
                 user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
@@ -501,7 +550,7 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
             print(f"[DEX Auto-Trader Error][user={uid}]: {user_err}", flush=True)
             skipped.append((uid, "ERROR"))
 
-    return {"ran": True, "executed": executed, "skipped": skipped}
+    return {"ran": True, "executed": executed, "skipped": skipped, "timestamp": utc_now_iso()}
 
 
 def start_background_auto_trader() -> bool:
@@ -1018,7 +1067,7 @@ def market_api():
         total_balance = float(wallet.get("total_equity_usdt", 0.0))
         global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
         user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
         is_emergency = is_effective_emergency_stop(user_settings, mode=mode)
 
         pnl_stats = get_live_pnl_summary(mode=mode if mode == "LIVE" else None, user_id=uid)
@@ -1065,9 +1114,14 @@ def market_api():
         user_logs = user_execution_audit_logs.get(uid, [])
         last_trade_res = get_user_last_trade_result(uid)
 
+        now_iso = utc_now_iso()
+        now_ms = utc_now_ms()
         return jsonify({
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
+            "timestamp": now_ms,
+            "server_time_utc": now_iso,
+            "server_timestamp_ms": now_ms,
             "data": market,
             "wallet": wallet,
             "summary": {
@@ -1122,6 +1176,8 @@ def execution_logs_api():
         "logs": logs,
         "total": len(logs),
         "execution_status": get_user_execution_status(uid, chain_id=active_cid),
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
     })
 
 
@@ -1328,7 +1384,7 @@ def treasury_status_api():
         mode = request.args.get("mode") or user_settings.get("trading_mode", "LIVE")
         active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 11155111)))
         chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
-        contract_addr = user_settings.get("contract_address", getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")) or chain_info.get("arbitrage_contract", "")
+        contract_addr = resolve_user_contract_address(user_settings, active_cid)
 
         total_profit = get_total_profit(mode=mode, user_id=uid)
         total_withdrawn = get_total_withdrawn(mode=mode, user_id=uid)
@@ -1726,6 +1782,8 @@ def prices_api():
             trade_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
         quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_chain_id)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
+        now_iso = utc_now_iso()
+        now_ms = utc_now_ms()
         return jsonify({
             "success": True,
             "chain_id": active_chain_id,
@@ -1734,7 +1792,9 @@ def prices_api():
             "symbol": symbol_str,
             "quotes": quotes,
             "prices": {dex: q["spot_price"] for dex, q in quotes.items()},
-            "timestamp": time.time() * 1000,
+            "timestamp": now_ms,
+            "server_time_utc": now_iso,
+            "server_timestamp_ms": now_ms,
         })
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
@@ -1753,7 +1813,7 @@ def manual_trade_api():
 
         global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
         user_mode = str(user_settings.get("trading_mode") or "MOCK").upper()
-        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
 
         is_emerg = is_effective_emergency_stop(user_settings, mode=mode)
         if is_emerg:
@@ -1764,11 +1824,11 @@ def manual_trade_api():
             }), 400
         is_live_mode = (mode == "LIVE")
         is_armed = bool(user_settings.get("live_trading_armed", False))
-        if is_live_mode and not is_armed:
+        if mode in ("LIVE", "TESTNET") and not is_armed:
             return jsonify({
                 "success": False,
                 "status": "NOT_ARMED",
-                "message": "LIVE trading is not armed. Both trading_mode == LIVE and live_trading_armed == true are required."
+                "message": f"{mode} trading is not armed. Both trading_mode == {mode} and live_trading_armed == true are required."
             }), 400
 
         req_data = request.get_json(silent=True) or {}
@@ -1813,6 +1873,19 @@ def manual_trade_api():
             except Exception:
                 pass
 
+        if mode == "LIVE" and config.is_chain_testnet(active_cid):
+            return jsonify({
+                "success": False,
+                "status": "BLOCKED_MODE_CHAIN",
+                "message": f"TRADING_MODE=LIVE cannot execute on testnet chain {active_cid}."
+            }), 400
+        if mode == "TESTNET" and not config.is_chain_testnet(active_cid):
+            return jsonify({
+                "success": False,
+                "status": "BLOCKED_MODE_CHAIN",
+                "message": f"TRADING_MODE=TESTNET cannot execute on mainnet chain {active_cid}."
+            }), 400
+
         is_routers_valid, router_reason, _ = config.validate_chain_dex_routers(active_cid)
         if not is_routers_valid:
             return jsonify({
@@ -1837,6 +1910,13 @@ def manual_trade_api():
                 "status": "ARBITRAGE_UNAVAILABLE",
                 "message": market.get("message", "Arbitrage unavailable: fewer than two valid DEX routers configured.")
             }), 400
+
+        if mode in ("LIVE", "TESTNET") and not getattr(config, "PRIVATE_KEY", "").strip():
+            best_r = market.get("best_route")
+            if isinstance(best_r, dict):
+                best_r["allow_unsigned_tx"] = True
+            else:
+                market["allow_unsigned_tx"] = True
 
         result = execute_real_trade(market, custom_amount=custom_amount, is_manual=True, user_id=uid)
         user_last_trade_results[uid] = result
@@ -1884,7 +1964,7 @@ def manual_trade_api():
                 reason=clean_reason,
                 user_id=uid
             )
-        elif result.get("status") == "LIVE_SIGNER_REQUIRED":
+        elif result.get("status") in ("LIVE_SIGNER_REQUIRED", "UNSIGNED_TX_READY"):
             user_execution_statuses[uid] = "ROUTED_TO_METAMASK: Forwarded for client wallet signature"
             record_execution_event(
                 event_type="SIGNER_FORWARD",
@@ -1892,7 +1972,7 @@ def manual_trade_api():
                 amount_in=amt,
                 net_profit=np,
                 status="METAMASK",
-                reason="Forwarded to connected MetaMask wallet for non-custodial signature",
+                reason="Prepared unsigned transaction / forwarded to connected MetaMask wallet for non-custodial signature",
                 user_id=uid
             )
         else:
@@ -1908,7 +1988,7 @@ def manual_trade_api():
                 user_id=uid
             )
 
-        status_code = 200 if (result.get("success") or result.get("status") == "LIVE_SIGNER_REQUIRED") else 400
+        status_code = 200 if (result.get("success") or result.get("status") in ("LIVE_SIGNER_REQUIRED", "UNSIGNED_TX_READY")) else 400
         return jsonify(result), status_code
     except Exception as exc:
         return jsonify({"success": False, "message": f"Trade execution error: {str(exc)}"}), 500
@@ -1948,7 +2028,7 @@ def confirm_live_trade_api():
             }), 400
 
         from dex_engine import rpc_call
-        receipt = rpc_call("eth_getTransactionReceipt", [tx_hash])
+        receipt = rpc_call("eth_getTransactionReceipt", [tx_hash], chain_id=target_chain_id)
         if not receipt:
             return jsonify({
                 "success": False,
@@ -2015,7 +2095,7 @@ def confirm_live_trade_api():
             }), 400
 
         # Validate recipient contract matches configured DexArbitrage address when configured
-        expected_contract = (user_settings.get("contract_address") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")).strip().lower()
+        expected_contract = resolve_user_contract_address(user_settings, target_chain_id).strip().lower()
         if expected_contract and expected_contract != "0x0000000000000000000000000000000000000000":
             if receipt_to != expected_contract:
                 record_execution_event(
@@ -2042,13 +2122,14 @@ def confirm_live_trade_api():
         try:
             import live_executor
             if live_executor._HAS_WEB3 and expected_contract:
-                w3 = live_executor.get_w3()
+                w3 = live_executor.get_w3(chain_id=target_chain_id)
                 arb_c = w3.eth.contract(address=w3.to_checksum_address(expected_contract), abi=live_executor.ARB_ABI)
                 evs = arb_c.events.ArbitrageExecuted().process_receipt(receipt, errors=live_executor.DISCARD)
                 if evs:
                     pair_sym = req.get("token_pair") or user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
                     quote_sym = pair_sym.split("/")[1] if "/" in pair_sym else "USDT"
-                    dec = int(config.TOKEN_REGISTRY.get(quote_sym, {}).get("decimals", 6))
+                    chain_tokens = config.CHAIN_REGISTRY.get(target_chain_id, {}).get("tokens", config.TOKEN_REGISTRY)
+                    dec = int(chain_tokens.get(quote_sym, {}).get("decimals", 6))
                     from dex_engine import from_raw_units
                     decoded_profit = float(from_raw_units(evs[0]["args"]["netProfit"], dec))
         except Exception:
@@ -2103,7 +2184,7 @@ def confirm_live_trade_api():
             "price_impact": float(req.get("price_impact", 0.0)),
             "slippage": float(req.get("slippage", user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))),
             "mode": "LIVE",
-            "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+            "created_at": utc_now_iso(),
         }
 
         # STRICT PROFITABILITY GATE: Never confirm a trade with zero or negative net profit!
@@ -2311,19 +2392,49 @@ def contract_api():
     uid = g.user_id
     user_settings = load_all_bot_settings(user_id=uid)
     active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    req_cid = request.args.get("chain_id")
+    if req_cid:
+        try:
+            parsed_cid = int(req_cid)
+            if parsed_cid in config.CHAIN_REGISTRY:
+                active_cid = parsed_cid
+        except (TypeError, ValueError):
+            pass
     chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
-    contract_addr = str(user_settings.get("contract_address") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
+    contract_addr = resolve_user_contract_address(user_settings, active_cid)
     routers = chain_info.get("routers") or getattr(config, "DEX_ROUTERS", {})
     factories = chain_info.get("factories") or getattr(config, "DEX_FACTORIES", {})
     return jsonify({
         "success": True,
         "contract_address": contract_addr,
+        "contract_addresses": user_settings.get("contract_addresses", {}),
         "chain_id": active_cid,
         "chain": chain_info.get("name", config.DEFAULT_CHAIN),
         "abi": DEX_ARBITRAGE_ABI,
         "routers": routers,
         "factories": factories,
     })
+
+
+@app.route("/api/contract/artifact", methods=["GET"])
+@require_user_auth
+def contract_artifact_api():
+    """Return compiled DexArbitrage.sol ABI & bytecode for client-side MetaMask deployment."""
+    try:
+        from dex_contract import load_dex_arbitrage_artifact
+        artifact = load_dex_arbitrage_artifact()
+        return jsonify({
+            "success": True,
+            "contractName": artifact["contractName"],
+            "compilerVersion": artifact.get("compilerVersion", ""),
+            "sourceHash": artifact.get("sourceHash", ""),
+            "abi": artifact["abi"],
+            "bytecode": artifact["bytecode"],
+        })
+    except FileNotFoundError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 503
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
 
 
 @app.route("/api/rpc-status", methods=["GET"])
@@ -2384,10 +2495,12 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
 
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     user_mode = str(user_settings.get("trading_mode", "MOCK")).upper() if user_settings else global_mode
-    eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+    eff_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
+    resolved_contract = resolve_user_contract_address(user_settings, cid) if user_settings else str(getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
 
     return {
         "auto_trade": bool(user_settings.get("auto_trade", False)),
+        "auto_trade_enabled": bool(user_settings.get("auto_trade", False)),
         "live_trading_armed": bool(user_settings.get("live_trading_armed", False)),
         "trading_mode": str(user_settings.get("trading_mode", "MOCK")),
         "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
@@ -2407,7 +2520,8 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "chain": chain_info.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum")),
         "chain_label": chain_info.get("label", "Arbitrum One"),
         "wallet_address": str(user_settings.get("wallet_address", "")),
-        "contract_address": str(user_settings.get("contract_address", getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))),
+        "contract_address": resolved_contract,
+        "contract_addresses": user_settings.get("contract_addresses", {}),
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
         "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
@@ -2438,8 +2552,8 @@ def settings_api():
 
             uid = g.user_id
 
-            if "auto_trade" in data:
-                val = bool(data["auto_trade"])
+            if "auto_trade" in data or "auto_trade_enabled" in data:
+                val = bool(data["auto_trade"] if "auto_trade" in data else data["auto_trade_enabled"])
                 save_bot_setting("auto_trade", val, user_id=uid)
 
             if "trading_mode" in data and str(data["trading_mode"]).upper() in {"MOCK", "TESTNET", "LIVE"}:
@@ -2526,9 +2640,6 @@ def settings_api():
             if "wallet_address" in data:
                 save_bot_setting("wallet_address", str(data["wallet_address"]).strip(), user_id=uid)
 
-            if "contract_address" in data:
-                save_bot_setting("contract_address", str(data["contract_address"]).strip(), user_id=uid)
-
             if "chain_id" in data:
                 try:
                     cid = int(data["chain_id"])
@@ -2536,6 +2647,23 @@ def settings_api():
                         save_bot_setting("chain_id", cid, user_id=uid)
                 except (TypeError, ValueError):
                     pass
+
+            if isinstance(data.get("contract_addresses"), dict):
+                for k_cid, v_addr in data["contract_addresses"].items():
+                    try:
+                        parsed_k = int(k_cid)
+                        clean_v = str(v_addr or "").strip()
+                        if parsed_k in config.CHAIN_REGISTRY and (not clean_v or config.is_valid_ethereum_address(clean_v)):
+                            save_user_contract_address(parsed_k, clean_v, user_id=uid)
+                    except (TypeError, ValueError):
+                        continue
+
+            if "contract_address" in data:
+                u_after = load_all_bot_settings(user_id=uid)
+                target_cid = int(u_after.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+                clean_contract = str(data["contract_address"] or "").strip()
+                save_bot_setting("contract_address", clean_contract, user_id=uid)
+                save_user_contract_address(target_cid, clean_contract, user_id=uid)
 
             if "symbol" in data and data["symbol"]:
                 save_bot_setting("symbol", str(data["symbol"]).strip(), user_id=uid)
@@ -2578,6 +2706,9 @@ def switch_chain_api():
         save_bot_setting("chain_id", chain_id, user_id=uid)
         save_bot_setting("rpc_url", chain_info["rpc_url"], user_id=uid)
         save_bot_setting("live_trading_armed", False, user_id=uid)
+        user_settings_now = load_all_bot_settings(user_id=uid)
+        resolved_contract = resolve_user_contract_address(user_settings_now, chain_id)
+        save_bot_setting("contract_address", resolved_contract, user_id=uid)
         user_execution_statuses[uid] = get_engine_status(chain_id, user_id=uid)
 
         return jsonify({
@@ -2585,6 +2716,7 @@ def switch_chain_api():
             "message": f"Switched to {chain_info['label']}",
             "chain": chain_info,
             "chain_id": chain_id,
+            "contract_address": resolved_contract,
         })
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
@@ -2601,6 +2733,106 @@ def get_chains_api():
     })
 
 
+@app.route("/api/auto-trade", methods=["POST"])
+@require_user_auth
+def auto_trade_api():
+    """Toggle per-user automatic background trade execution."""
+    uid = g.user_id
+    req_data = request.get_json(silent=True) or {}
+    user_settings = load_all_bot_settings(user_id=uid)
+    if "enabled" in req_data:
+        new_val = bool(req_data["enabled"])
+    elif "auto_trade" in req_data:
+        new_val = bool(req_data["auto_trade"])
+    elif "auto_trade_enabled" in req_data:
+        new_val = bool(req_data["auto_trade_enabled"])
+    else:
+        new_val = not bool(user_settings.get("auto_trade", False))
+
+    save_bot_setting("auto_trade", new_val, user_id=uid)
+    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    exec_status = get_engine_status(chain_id=active_cid, user_id=uid)
+    user_execution_statuses[uid] = exec_status
+    return jsonify({
+        "success": True,
+        "auto_trade": new_val,
+        "auto_trade_enabled": new_val,
+        "execution_status": exec_status,
+        "settings": current_settings(user_id=uid),
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
+        "message": "Auto-trade enabled." if new_val else "Auto-trade disabled.",
+    })
+
+
+@app.route("/api/developer/keys", methods=["GET", "POST"])
+@require_user_auth
+def developer_keys_api():
+    """List or issue platform-generated API keys strictly scoped to the authenticated user."""
+    uid = g.user_id
+    if request.method == "GET":
+        return jsonify({
+            "success": True,
+            "keys": list_user_api_keys(uid),
+            "server_time_utc": utc_now_iso(),
+            "server_timestamp_ms": utc_now_ms(),
+        })
+
+    req_data = request.get_json(silent=True) or {}
+    label = req_data.get("label") or "Default API Key"
+    scopes = req_data.get("scopes") or "read,trade"
+    try:
+        issued = issue_user_api_key(uid, label=label, scopes=scopes)
+        return jsonify({
+            "success": True,
+            "key": issued,
+            "server_time_utc": utc_now_iso(),
+            "server_timestamp_ms": utc_now_ms(),
+            "message": "Platform API key created. Copy it now; it will only be displayed once.",
+        }), 201
+    except ValueError as err:
+        return jsonify({"success": False, "message": str(err)}), 400
+
+
+@app.route("/api/developer/keys/<int:key_id>", methods=["DELETE"])
+@require_user_auth
+def revoke_developer_key_api(key_id: int):
+    """Revoke a platform API key owned by the authenticated user."""
+    uid = g.user_id
+    revoked = revoke_user_api_key(uid, key_id)
+    if not revoked:
+        return jsonify({"success": False, "message": "API key not found or already revoked."}), 404
+    return jsonify({
+        "success": True,
+        "revoked_key_id": key_id,
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
+        "message": "API key revoked.",
+    })
+
+
+@app.route("/api/admin/users/<int:user_id>/keys", methods=["POST"])
+@require_user_auth
+def admin_issue_user_key_api(user_id: int):
+    """Admin-only endpoint to provision a platform API key for a specific user account."""
+    role = str((g.current_user or {}).get("role", "")).upper()
+    if role != "ADMIN":
+        return jsonify({"success": False, "message": "Forbidden: Admin role required."}), 403
+    req_data = request.get_json(silent=True) or {}
+    label = req_data.get("label") or "Admin Provisioned Key"
+    scopes = req_data.get("scopes") or "read,trade"
+    try:
+        issued = issue_user_api_key(user_id, label=label, scopes=scopes)
+        return jsonify({
+            "success": True,
+            "key": issued,
+            "server_time_utc": utc_now_iso(),
+            "server_timestamp_ms": utc_now_ms(),
+        }), 201
+    except ValueError as err:
+        return jsonify({"success": False, "message": str(err)}), 404
+
+
 @app.route("/api/emergency-stop", methods=["GET", "POST"])
 @require_user_auth
 def emergency_stop_api():
@@ -2608,7 +2840,7 @@ def emergency_stop_api():
     user_settings = load_all_bot_settings(user_id=uid)
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-    eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+    eff_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
     curr_emerg = is_effective_emergency_stop(user_settings, mode=eff_mode)
     if request.method == "POST":
         req_data = request.get_json(silent=True) or {}
@@ -2621,7 +2853,7 @@ def emergency_stop_api():
             save_bot_setting("live_trading_armed", False, user_id=uid)
         user_settings = load_all_bot_settings(user_id=uid)
         user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-        eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+        eff_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
         curr_emerg = is_effective_emergency_stop(user_settings, mode=eff_mode)
 
     is_armed = bool(user_settings.get("live_trading_armed", False)) if not curr_emerg else False
@@ -2640,11 +2872,11 @@ def arm_live_trading_api():
     """Explicit arming action for LIVE trading strictly scoped to authenticated user."""
     uid = g.user_id
     user_settings = load_all_bot_settings(user_id=uid)
-    curr_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
-    curr_armed = bool(user_settings.get("live_trading_armed", False))
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-    curr_mode = "MOCK" if global_mode == "MOCK" else user_mode
+    curr_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
+    curr_emerg = is_effective_emergency_stop(user_settings, mode="LIVE")
+    curr_armed = bool(user_settings.get("live_trading_armed", False))
 
     if request.method == "GET":
         return jsonify({
@@ -2716,6 +2948,8 @@ def trades_api():
         "success": True,
         "trades": trades,
         "mode_filter": mode_filter,
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
     })
 
 
@@ -3029,6 +3263,8 @@ def health_check():
         "chain": config.DEFAULT_CHAIN,
         "chain_id": config.CHAIN_ID,
         "dexes": config.SUPPORTED_DEXES,
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
     })
 
 

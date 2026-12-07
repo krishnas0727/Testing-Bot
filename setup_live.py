@@ -34,7 +34,8 @@ def cmd_check():
 def cmd_deploy():
     from web3 import Web3
     from eth_account import Account
-    art = json.load(open(os.path.join(os.path.dirname(__file__), "build", "DexArbitrage.json")))
+    from dex_contract import load_dex_arbitrage_artifact
+    art = load_dex_arbitrage_artifact()
     w3 = live_executor.get_w3()
     acct = Account.from_key(config.PRIVATE_KEY)
     print(f"Deploying from {acct.address} on chain {w3.eth.chain_id} (config CHAIN_ID={config.CHAIN_ID})")
@@ -70,14 +71,17 @@ def cmd_dry_run(amount: float):
         return 1
     base, quote = config.SYMBOL.split("/")
     for dex in config.SUPPORTED_DEXES:
-        r = get_dex_reserves(dex, base, quote)
+        r = get_dex_reserves(dex, base, quote, chain_id=config.CHAIN_ID)
         print(f"{dex:14s} source={r['source']:12s} pair={r['pair_address']} spot={r['spot_price']:.2f} "
               f"reserves={r['base_reserve']:.2f} {base} / {r['quote_reserve']:.2f} {quote}")
-    m = arbitrage.analyze_market(custom_amount=amount)
+    m = arbitrage.analyze_market(custom_amount=amount, chain_id=config.CHAIN_ID)
     if not m:
         print("No market data.")
         return 1
     best = m["best_route"]
+    if not best:
+        print("No profitable route found.")
+        return 1
     print(json.dumps({k: best[k] for k in ("buy_dex", "sell_dex", "buy_price", "sell_price", "spread_pct", "gross_profit_usdt",
                                             "gas_cost_usdt", "net_profit_usdt", "buy_price_impact_pct", "sell_price_impact_pct",
                                             "is_profitable")}, indent=2))
@@ -86,12 +90,26 @@ def cmd_dry_run(amount: float):
     w3 = live_executor.get_w3()
     tok_in = config.TOKEN_REGISTRY[quote]
     tok_out = config.TOKEN_REGISTRY[base]
+    dec = int(tok_in.get("decimals", 6))
     from dex_engine import to_raw_units
-    params = (Web3.to_checksum_address(config.DEX_ROUTERS[best["buy_dex"]]), Web3.to_checksum_address(config.DEX_ROUTERS[best["sell_dex"]]),
-              Web3.to_checksum_address(tok_in["address"]), Web3.to_checksum_address(tok_out["address"]),
-              to_raw_units(amount, dec), 0, int(time.time()) + 60)
+    raw_amount = to_raw_units(amount, dec)
+    params = (
+        Web3.to_checksum_address(config.DEX_ROUTERS[best["buy_dex"]]),
+        Web3.to_checksum_address(config.DEX_ROUTERS[best["sell_dex"]]),
+        Web3.to_checksum_address(tok_in["address"]),
+        Web3.to_checksum_address(tok_out["address"]),
+        raw_amount,
+        1,
+        0,
+        int(time.time()) + 60,
+    )
     if config.ARBITRAGE_CONTRACT_ADDRESS:
-        arb = w3.eth.contract(address=Web3.to_checksum_address(config.ARBITRAGE_CONTRACT_ADDRESS), abi=live_executor.ARB_ABI)
+        from dex_contract import load_dex_arbitrage_artifact
+        try:
+            arb_abi = load_dex_arbitrage_artifact()["abi"]
+        except Exception:
+            arb_abi = live_executor.ARB_ABI
+        arb = w3.eth.contract(address=Web3.to_checksum_address(config.ARBITRAGE_CONTRACT_ADDRESS), abi=arb_abi)
         prof, exp, l1, l2 = arb.functions.simulateArbitrage(params).call()
         print(f"\nON-CHAIN router quote: leg1={l1 / 1e18:.8f} {base}, leg2={l2 / 10 ** dec:.6f} {quote}, "
               f"profit-before-gas={(l2 - params[4]) / 10 ** dec:+.6f} {quote}")

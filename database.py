@@ -9,14 +9,25 @@ import os
 import sqlite3
 import json
 import hashlib
+import hmac
 import secrets
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 import config
 from config import DATABASE_NAME, BACKUP_JSON_PATH
 
 os.makedirs(os.path.dirname(DATABASE_NAME), exist_ok=True)
+
+
+def utc_now_iso() -> str:
+    """Return canonical UTC ISO-8601 timestamp with millisecond precision and trailing 'Z'."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+def utc_now_ms() -> int:
+    """Return current UTC epoch time in integer milliseconds."""
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
 def _validate_user_id(user_id: Any) -> int:
@@ -43,10 +54,11 @@ def get_connection():
 
 def create_database():
     """Ensure multi-user database schema exists and migrations are up to date."""
-    from migrations import run_migration_v1, run_migration_v2
+    from migrations import run_migration_v1, run_migration_v2, run_migration_v3
     target_db = getattr(config, "DATABASE_NAME", DATABASE_NAME)
     run_migration_v1(target_db)
     run_migration_v2(target_db)
+    run_migration_v3(target_db)
 
 
 def scrub_legacy_private_keys() -> int:
@@ -133,6 +145,78 @@ def get_bot_setting(key: str, default: Any = None, *, user_id: int) -> Any:
     return settings.get(key, default)
 
 
+_CHAIN_CONTRACT_ENV_KEYS = {
+    1: ("ETHEREUM_ARBITRAGE_CONTRACT", "ETH_ARBITRAGE_CONTRACT"),
+    42161: ("ARBITRUM_ARBITRAGE_CONTRACT", "ARB_ARBITRAGE_CONTRACT"),
+    8453: ("BASE_ARBITRAGE_CONTRACT",),
+    137: ("POLYGON_ARBITRAGE_CONTRACT",),
+    11155111: ("SEPOLIA_ARBITRAGE_CONTRACT",),
+    84532: ("BASE_SEPOLIA_ARBITRAGE_CONTRACT",),
+}
+
+
+def resolve_user_contract_address(user_settings: Optional[Dict[str, Any]], chain_id: int) -> str:
+    """Resolve DexArbitrage contract address for (user_settings, chain_id).
+
+    Order:
+    1. user_settings['contract_addresses'][str(chain_id)]
+    2. user_settings['contract_address'] (when user has no map or chain matches active chain_id)
+    3. Chain-specific environment variable / CHAIN_REGISTRY[chain_id]['arbitrage_contract']
+    4. Global config.ARBITRAGE_CONTRACT_ADDRESS
+    """
+    cid = int(chain_id)
+    if isinstance(user_settings, dict):
+        cmap = user_settings.get("contract_addresses")
+        if isinstance(cmap, dict):
+            per_chain = str(cmap.get(str(cid)) or "").strip()
+            if config.is_valid_ethereum_address(per_chain):
+                return per_chain
+        legacy_addr = str(user_settings.get("contract_address") or "").strip()
+        if config.is_valid_ethereum_address(legacy_addr):
+            try:
+                user_cid = int(user_settings.get("chain_id", cid))
+            except (TypeError, ValueError):
+                user_cid = cid
+            if not isinstance(cmap, dict) or not cmap or user_cid == cid:
+                return legacy_addr
+
+    for env_key in _CHAIN_CONTRACT_ENV_KEYS.get(cid, ()):
+        env_val = str(os.getenv(env_key, "") or "").strip()
+        if config.is_valid_ethereum_address(env_val):
+            return env_val
+
+    reg_addr = str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
+    if config.is_valid_ethereum_address(reg_addr):
+        return reg_addr
+
+    global_addr = str(getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
+    if config.is_valid_ethereum_address(global_addr):
+        return global_addr
+    return ""
+
+
+def save_user_contract_address(chain_id: int, contract_address: str, *, user_id: int) -> Dict[str, str]:
+    """Persist per-chain contract address for user_id without overwriting other chains."""
+    uid = _validate_user_id(user_id)
+    cid = int(chain_id)
+    addr = str(contract_address or "").strip()
+    settings = load_all_bot_settings(user_id=uid)
+    raw_map = settings.get("contract_addresses")
+    cmap: Dict[str, str] = dict(raw_map) if isinstance(raw_map, dict) else {}
+    if addr:
+        cmap[str(cid)] = addr
+    else:
+        cmap.pop(str(cid), None)
+    save_bot_setting("contract_addresses", cmap, user_id=uid)
+    try:
+        active_cid = int(settings.get("chain_id", cid))
+    except (TypeError, ValueError):
+        active_cid = cid
+    if active_cid == cid:
+        save_bot_setting("contract_address", addr, user_id=uid)
+    return cmap
+
+
 def get_auto_trade_enabled_users() -> List[int]:
     """Return sorted list of active user_ids whose bot_settings explicitly opt into auto_trade."""
     create_database()
@@ -144,7 +228,7 @@ def get_auto_trade_enabled_users() -> List[int]:
             FROM users u
             INNER JOIN bot_settings bs ON bs.user_id = u.id
             WHERE u.is_active = 1
-              AND bs.key = 'auto_trade'
+              AND bs.key IN ('auto_trade', 'auto_trade_enabled')
               AND LOWER(TRIM(bs.value)) IN ('1', 'true', 'yes', 'on', '"1"', '"true"', '"yes"', '"on"')
             ORDER BY u.id ASC
         """)
@@ -199,7 +283,7 @@ def save_trade(trade_data: Dict[str, Any], *, user_id: int) -> int:
         float(trade_data.get("slippage", 0.0)),
         trade_data.get("status", "CONFIRMED"),
         mode,
-        trade_data.get("created_at") or datetime.now().astimezone().isoformat(),
+        trade_data.get("created_at") or utc_now_iso(),
         roi,
         initial_cap,
         dex_fees
@@ -223,7 +307,7 @@ def save_trade(trade_data: Dict[str, Any], *, user_id: int) -> int:
                 net_profit,
                 "LIVE",
                 trade_data.get("status", "CONFIRMED"),
-                trade_data.get("created_at") or datetime.now().astimezone().isoformat(),
+                trade_data.get("created_at") or utc_now_iso(),
             ))
         except Exception as e:
             print(f"⚠️ Error recording to risk ledger: {e}", flush=True)
@@ -573,7 +657,7 @@ def restore_trades_from_json_backup(json_path: str, *, target_user_id: Optional[
                     float(t.get("slippage", 0.0)),
                     t.get("status", "CONFIRMED"),
                     t.get("mode", "MOCK"),
-                    t.get("created_at") or datetime.now().astimezone().isoformat(),
+                    t.get("created_at") or utc_now_iso(),
                     float(t.get("roi", 0.0)),
                     float(t.get("initial_capital", 0.0)),
                     float(t.get("dex_fees", 0.0))
@@ -651,7 +735,7 @@ def record_treasury_withdrawal(data: Dict[str, Any], *, user_id: int) -> int:
         status,
         mode,
         data.get("notes", ""),
-        data.get("created_at") or datetime.now().astimezone().isoformat()
+        data.get("created_at") or utc_now_iso()
     ))
     wid = cursor.lastrowid
     conn.commit()
@@ -747,7 +831,7 @@ def record_treasury_allocation(data: Dict[str, Any], *, user_id: int) -> int:
         float(data.get("reserve", 0.0)),
         float(data.get("revenue", 0.0)),
         data.get("mode", "LIVE"),
-        data.get("created_at") or datetime.now().astimezone().isoformat()
+        data.get("created_at") or utc_now_iso()
     ))
     alloc_id = cursor.lastrowid
     conn.commit()
@@ -1204,4 +1288,168 @@ def cleanup_expired_sessions() -> int:
     conn.commit()
     conn.close()
     return removed
+
+
+def _api_key_hmac_secret() -> bytes:
+    """Return HMAC secret derived from config.SECRET_KEY."""
+    secret = getattr(config, "SECRET_KEY", None) or "dev-fallback-secret"
+    if isinstance(secret, bytes):
+        return secret
+    return str(secret).encode("utf-8")
+
+
+def _hash_api_key(raw_key: str) -> str:
+    """Compute HMAC-SHA256 digest of a platform API key."""
+    return hmac.new(_api_key_hmac_secret(), raw_key.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _normalize_api_scopes(scopes: Optional[str]) -> str:
+    """Validate and normalize comma-separated API key scopes."""
+    if scopes is None or not str(scopes).strip():
+        return "read,trade"
+    tokens = [s.strip().lower() for s in str(scopes).split(",") if s.strip()]
+    allowed = {"read", "trade"}
+    if not tokens or any(tok not in allowed for tok in tokens):
+        raise ValueError("Invalid scopes; allowed values are 'read' and 'trade'.")
+    if "trade" in tokens:
+        return "read,trade"
+    return "read"
+
+
+def issue_user_api_key(user_id: int, label: str = "Default API Key", scopes: str = "read,trade") -> Dict[str, Any]:
+    """Generate and persist a new platform API key for an active user (returns plaintext key once)."""
+    uid = _validate_user_id(user_id)
+    clean_label = str(label or "Default API Key").strip()[:80] or "Default API Key"
+    norm_scopes = _normalize_api_scopes(scopes)
+
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id, is_active, username FROM users WHERE id = ?", (uid,))
+        user_row = cursor.fetchone()
+        if not user_row or not user_row["is_active"]:
+            raise ValueError(f"Active user id={uid} not found.")
+
+        raw_key = f"dex_{secrets.token_urlsafe(32)}"
+        key_prefix = raw_key[:12]
+        key_hash = _hash_api_key(raw_key)
+        created_at = utc_now_iso()
+
+        cursor.execute("""
+            INSERT INTO user_api_keys (user_id, label, key_prefix, key_hash, scopes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+        """, (uid, clean_label, key_prefix, key_hash, norm_scopes, created_at))
+        key_id = cursor.lastrowid
+        conn.commit()
+        return {
+            "id": key_id,
+            "user_id": uid,
+            "label": clean_label,
+            "key_prefix": key_prefix,
+            "scopes": norm_scopes,
+            "created_at": created_at,
+            "last_used_at": None,
+            "revoked_at": None,
+            "api_key": raw_key,
+        }
+    finally:
+        conn.close()
+
+
+def list_user_api_keys(user_id: int) -> List[Dict[str, Any]]:
+    """List metadata for all API keys owned by user_id without exposing hashes or raw keys."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT id, user_id, label, key_prefix, scopes, created_at, last_used_at, revoked_at
+            FROM user_api_keys
+            WHERE user_id = ?
+            ORDER BY id DESC
+        """, (uid,))
+        return [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+
+def revoke_user_api_key(user_id: int, key_id: int) -> bool:
+    """Revoke an API key owned by user_id."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            UPDATE user_api_keys
+            SET revoked_at = ?
+            WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+        """, (utc_now_iso(), int(key_id), uid))
+        revoked = cursor.rowcount > 0
+        conn.commit()
+        return revoked
+    finally:
+        conn.close()
+
+
+def authenticate_api_key(raw_key: str) -> Optional[Dict[str, Any]]:
+    """Authenticate a platform-issued API key and return associated user/scope info if active."""
+    if not raw_key or not isinstance(raw_key, str):
+        return None
+    token = raw_key.strip()
+    if not token.startswith("dex_") or len(token) < 20:
+        return None
+
+    create_database()
+    key_hash = _hash_api_key(token)
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT
+                k.id AS key_id,
+                k.user_id AS user_id,
+                k.label AS label,
+                k.key_prefix AS key_prefix,
+                k.scopes AS scopes,
+                k.revoked_at AS revoked_at,
+                u.username AS username,
+                u.email AS email,
+                u.role AS role,
+                u.is_active AS is_active
+            FROM user_api_keys k
+            INNER JOIN users u ON u.id = k.user_id
+            WHERE k.key_hash = ?
+            LIMIT 1
+        """, (key_hash,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        if row["revoked_at"] is not None or not row["is_active"]:
+            return None
+        username_lower = str(row["username"] or "").lower()
+        if username_lower in ("legacy_internal_owner", "system_legacy_owner"):
+            return None
+
+        cursor.execute(
+            "UPDATE user_api_keys SET last_used_at = ? WHERE id = ?",
+            (utc_now_iso(), row["key_id"]),
+        )
+        conn.commit()
+
+        scopes_list = [s.strip().lower() for s in str(row["scopes"] or "read").split(",") if s.strip()]
+        return {
+            "key_id": row["key_id"],
+            "user_id": row["user_id"],
+            "username": row["username"],
+            "email": row["email"],
+            "role": row["role"],
+            "label": row["label"],
+            "key_prefix": row["key_prefix"],
+            "scopes": scopes_list,
+        }
+    finally:
+        conn.close()
 

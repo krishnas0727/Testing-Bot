@@ -393,37 +393,71 @@ def revoke_all_sessions(user_id: int) -> int:
 # 6. AUTHENTICATION MIDDLEWARE DECORATOR
 # ============================================================
 
+def _extract_platform_api_key(req) -> Tuple[Optional[str], bool]:
+    """Return (raw_api_key, explicitly_attempted_api_key) from request headers."""
+    x_api_key = req.headers.get("X-API-Key")
+    if x_api_key is not None and x_api_key.strip():
+        return x_api_key.strip(), True
+
+    auth_hdr = (req.headers.get("Authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        candidate = auth_hdr[7:].strip()
+        if candidate.startswith("dex_"):
+            return candidate, True
+        return None, False
+    return None, False
+
+
 def require_user_auth(f):
-    """Zero-trust authentication decorator deriving identity exclusively from verified session."""
+    """Zero-trust authentication decorator deriving identity from verified session cookie or platform API key."""
     @functools.wraps(f)
     def decorated_function(*args, **kwargs):
-        # 1. Read opaque token from HttpOnly cookie
+        # 1. Check Platform API key first (X-API-Key or Authorization: Bearer dex_...)
+        raw_api_key, api_key_attempted = _extract_platform_api_key(request)
+        if api_key_attempted:
+            key_info = database.authenticate_api_key(raw_api_key or "")
+            if not key_info:
+                return jsonify({"success": False, "message": "Invalid or revoked API key."}), 401
+
+            g.user_id = key_info["user_id"]
+            g.current_user = key_info
+            g.auth_via_api_key = True
+            g.api_key_scopes = list(key_info.get("scopes") or ["read"])
+
+            if request.method in ("POST", "PUT", "DELETE", "PATCH") and "trade" not in g.api_key_scopes:
+                return jsonify({
+                    "success": False,
+                    "message": "Forbidden: API key lacks 'trade' scope for write operations."
+                }), 403
+            return f(*args, **kwargs)
+
+        # 2. Fall back to HttpOnly session cookie
         cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
         raw_token = request.cookies.get(cookie_name)
         if not raw_token:
             return jsonify({"success": False, "message": "Authentication required."}), 401
 
-        # 2. Validate session against database and timeouts
+        # 3. Validate session against database and timeouts
         session_info = validate_session_token(raw_token)
         if not session_info:
             resp = jsonify({"success": False, "message": "Session invalid or expired."})
             resp.delete_cookie(cookie_name)
             return resp, 401
 
-        # 3. Origin and CSRF validation for state-changing requests
+        # 4. Origin and CSRF validation for state-changing requests
         if request.method in ("POST", "PUT", "DELETE", "PATCH"):
-            # Enforce Origin check if Origin header is present
             if request.headers.get("Origin") and not validate_strict_origin(request):
                 return jsonify({"success": False, "message": "Forbidden: Invalid origin."}), 403
 
-            # Enforce post-auth CSRF token verification
             if getattr(config, "ENFORCE_CSRF", True) and request.headers.get("X-Test-Bypass-CSRF") != "1":
                 if not verify_post_auth_csrf(request, session_info["token_hash"]):
                     return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
 
-        # 4. Bind verified user identity strictly to request context
+        # 5. Bind verified user identity strictly to request context
         g.user_id = session_info["user_id"]
         g.current_user = session_info
+        g.auth_via_api_key = False
+        g.api_key_scopes = ["read", "trade"]
 
         return f(*args, **kwargs)
     return decorated_function

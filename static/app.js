@@ -33,6 +33,79 @@
     };
 })();
 
+// Unified server-synced UTC/local timestamp helper
+const AppTime = {
+    serverOffsetMs: 0,
+    syncFromPayload(payload) {
+        if (!payload || typeof payload !== "object") return;
+        const rawMs = payload.server_timestamp_ms ?? (payload.data && payload.data.timestamp) ?? payload.timestamp;
+        if (rawMs !== undefined && rawMs !== null && Number.isFinite(Number(rawMs))) {
+            let ms = Number(rawMs);
+            if (ms > 0 && ms < 1e12) ms *= 1000;
+            if (ms > 1e12) {
+                this.serverOffsetMs = ms - Date.now();
+                return;
+            }
+        }
+        if (payload.server_time_utc) {
+            const parsed = Date.parse(String(payload.server_time_utc));
+            if (Number.isFinite(parsed)) {
+                this.serverOffsetMs = parsed - Date.now();
+            }
+        }
+    },
+    now() {
+        return new Date(Date.now() + (this.serverOffsetMs || 0));
+    },
+    parse(ts) {
+        if (ts === null || ts === undefined || ts === "") return null;
+        if (ts instanceof Date) return Number.isNaN(ts.getTime()) ? null : ts;
+        if (typeof ts === "number" || /^\d+(\.\d+)?$/.test(String(ts).trim())) {
+            let ms = Number(ts);
+            if (!Number.isFinite(ms) || ms <= 0) return null;
+            if (ms < 1e12) ms *= 1000;
+            return new Date(ms);
+        }
+        let s = String(ts).trim();
+        if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+            s = s.replace(" ", "T") + "Z";
+        }
+        const ms = Date.parse(s);
+        return Number.isFinite(ms) ? new Date(ms) : null;
+    },
+    formatTime(ts) {
+        const d = ts === undefined ? this.now() : this.parse(ts);
+        if (!d) return "--:--:--";
+        try {
+            return new Intl.DateTimeFormat(undefined, {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: false,
+            }).format(d);
+        } catch (e) {
+            return d.toISOString().slice(11, 19);
+        }
+    },
+    formatDateTime(ts) {
+        const d = ts === undefined ? this.now() : this.parse(ts);
+        if (!d) return "--";
+        try {
+            return new Intl.DateTimeFormat("sv-SE", {
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: false,
+            }).format(d);
+        } catch (e) {
+            return d.toISOString().slice(0, 19).replace("T", " ");
+        }
+    }
+};
+
 // Safe Storage wrapper resilient to browser Tracking Prevention & strict cookie policies
 const safeStorage = {
     _memory: {},
@@ -934,10 +1007,13 @@ function switchTab(event, tabName) {
 
 function startClock() {
     function updateTime() {
-        const d = new Date();
         const el = document.getElementById("time");
-        if (el) el.innerText = d.toTimeString().split(" ")[0];
+        if (el) el.innerText = AppTime.formatTime();
     }
+    fetch("/api/health", { cache: "no-store" })
+        .then(r => r.json())
+        .then(j => { AppTime.syncFromPayload(j); updateTime(); })
+        .catch(() => {});
     updateTime();
     setInterval(updateTime, 1000);
 }
@@ -1034,7 +1110,7 @@ function initChart() {
 
 function updateChart(prices) {
     if (!liveChart || !prices) return;
-    const now = new Date().toLocaleTimeString();
+    const now = AppTime.formatTime();
     const uniPrice = Number(prices["Uniswap_V2"] || 0);
     const sushiPrice = Number(prices["SushiSwap_V2"] || 0);
 
@@ -1223,6 +1299,7 @@ async function fetchMarketData() {
         const url = `/api/market?${qs}`;
         const res = await fetch(url);
         const json = await res.json();
+        AppTime.syncFromPayload(json);
 
         // Strict Race Condition & Epoch Guard:
         if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId) {
@@ -1320,7 +1397,7 @@ function updateDashboardUI(payload) {
         const gweiStr = gwei < 0.1 ? gwei.toFixed(3) : gwei.toFixed(1);
         setText("tickerGasPrice", `${gweiStr} Gwei`);
     }
-    setText("rpcStatusText", `Live RPC Synced (${new Date().toLocaleTimeString()})`);
+    setText("rpcStatusText", `Live RPC Synced (${AppTime.formatTime()})`);
 
     // Synchronize Header Chain Select, Settings Select, and Network Cards strictly with currentSelectedChainId
     const chainSelect = document.getElementById("headerChainSelect");
@@ -1431,6 +1508,12 @@ function updateDashboardUI(payload) {
     } else if (/^BLOCKED/i.test(engineStatusText)) {
         statusTitle = "BLOCKED";
         statusSubtitle = engineStatusText.replace(/^BLOCKED(\s*[-:]\s*|\s*)/i, "").trim() || "Execution blocked";
+    } else if (/^PENDING_SIGNATURE/i.test(engineStatusText)) {
+        statusTitle = "PENDING SIGNATURE";
+        statusSubtitle = engineStatusText.replace(/^PENDING_SIGNATURE(\s*[-:]\s*|\s*)/i, "").trim() || "Profitable route ready; MetaMask signature required.";
+    } else if (/^AUTO-TRADING/i.test(engineStatusText)) {
+        statusTitle = "AUTO-TRADING";
+        statusSubtitle = engineStatusText.replace(/^AUTO-TRADING(\s*[-:]\s*|\s*)/i, "").trim() || "Autonomous Scanning Active";
     } else if (/^READY/i.test(engineStatusText)) {
         statusTitle = "READY";
         statusSubtitle = engineStatusText.replace(/^READY(\s*[-:]\s*|\s*)/i, "").trim() || "Ready for execution";
@@ -1451,6 +1534,9 @@ function updateDashboardUI(payload) {
         } else if (!settings.auto_trade) {
             autoBadge.innerText = "STANDBY";
             autoBadge.className = "badge badge-red";
+        } else if (statusTitle.includes("PENDING")) {
+            autoBadge.innerText = "PENDING SIGN";
+            autoBadge.className = "badge badge-yellow";
         } else if (statusTitle.includes("STANDBY") || statusTitle.includes("DISCONNECTED")) {
             autoBadge.innerText = "STANDBY";
             autoBadge.className = "badge badge-yellow";
@@ -1581,14 +1667,8 @@ function updateDashboardUI(payload) {
         setText("bestRouteChainName", targetChainInfo.name);
         const bestRouteTimestamp = document.getElementById("bestRouteTimestamp");
         if (bestRouteTimestamp) {
-            const rawTs = data.timestamp || payload.timestamp;
-            if (rawTs) {
-                const tsMs = Number(rawTs) > 1e11 ? Number(rawTs) : Number(rawTs) * 1000;
-                const d = new Date(tsMs);
-                bestRouteTimestamp.innerText = `Updated ${d.toLocaleTimeString()}`;
-            } else {
-                bestRouteTimestamp.innerText = `Updated ${new Date().toLocaleTimeString()}`;
-            }
+            const rawTs = data.timestamp_utc || data.timestamp || payload.server_time_utc || payload.timestamp;
+            bestRouteTimestamp.innerText = `Updated ${AppTime.formatTime(rawTs)}`;
         }
 
         // Web Audio chime for new profitable opportunities (throttled)
@@ -2079,7 +2159,15 @@ async function executeCurrentTrade() {
         });
         const json = await res.json();
 
-        // If server reports LIVE_SIGNER_REQUIRED, seamlessly forward to MetaMask
+        // If server reports LIVE_SIGNER_REQUIRED or prepared an UNSIGNED_TX_READY payload, execute via MetaMask
+        if (json.status === "UNSIGNED_TX_READY" && json.unsigned_tx) {
+            showToast("Unsigned atomic transaction ready. Please confirm in MetaMask...", "info");
+            await submitUnsignedArbitrageTxViaMetaMask(json.unsigned_tx, {
+                route: json.route || bestRoute,
+                amount_in: tradeAmtToSend
+            });
+            return;
+        }
         if (json.status === "LIVE_SIGNER_REQUIRED") {
             showToast("Server has no private key. Forwarding to MetaMask for on-chain signature...", "info");
             await executeMetaMaskOnChainTrade();
@@ -2324,14 +2412,18 @@ function onLiveConfirmProceed() {
 
 async function quickToggleAutoTrade(enabled) {
     try {
-        const res = await fetch("/api/settings", {
+        const res = await fetch("/api/auto-trade", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ auto_trade: enabled })
+            body: JSON.stringify({ enabled: Boolean(enabled) })
         });
         const json = await res.json();
+        AppTime.syncFromPayload(json);
         if (json.success) {
             showToast(`Auto Trade ${enabled ? "Activated" : "Deactivated"}`, enabled ? "success" : "info");
+            if (typeof fetchMarketData === "function") fetchMarketData();
+        } else {
+            showToast(json.message || "Failed to update Auto Trade.", "warning");
         }
     } catch (err) {
         showToast("Error updating Auto Trade: " + err, "error");
@@ -2585,23 +2677,116 @@ function updateApiTokenUI() {
     if (statusEl) {
         if (currentAuthUser) {
             statusEl.innerHTML = `<span style="color:var(--profit-color);">✓ Signed in as <b>${currentAuthUser.username}</b> (User ID: ${currentAuthUser.id})</span>`;
+            loadPlatformApiKeys();
         } else {
-            statusEl.innerHTML = '<span style="color:#f59e0b;">⚠ Not signed in. <a href="javascript:showAuthModal(\'login\')" style="color:#38bdf8;">Sign in</a> to manage user-scoped settings.</span>';
+            statusEl.innerHTML = '<span style="color:#f59e0b;">⚠ Not signed in. <a href="javascript:showAuthModal(\'login\')" style="color:#38bdf8;">Sign in</a> to manage your Platform API keys.</span>';
+            const listEl = document.getElementById("platformApiKeysList");
+            if (listEl) listEl.innerHTML = "Sign in to view your API keys.";
         }
     }
 }
 
-async function saveApiTokenFromSettings() {
-    await checkCurrentUserSession();
+async function loadPlatformApiKeys() {
+    const listEl = document.getElementById("platformApiKeysList");
+    if (!listEl || !currentAuthUser) return;
+    try {
+        const res = await fetch("/api/developer/keys");
+        const json = await res.json();
+        AppTime.syncFromPayload(json);
+        if (!res.ok || !json.success) {
+            listEl.innerHTML = `<span style="color:#f59e0b;">${json.message || "Unable to load API keys."}</span>`;
+            return;
+        }
+        const keys = json.keys || [];
+        if (keys.length === 0) {
+            listEl.innerHTML = '<span style="color:var(--text-muted);">No API keys generated yet. Click "+ Generate Key" above.</span>';
+            return;
+        }
+        listEl.innerHTML = keys.map(k => {
+            const isRevoked = Boolean(k.revoked_at);
+            const createdTxt = AppTime.formatDateTime(k.created_at);
+            const usedTxt = k.last_used_at ? AppTime.formatDateTime(k.last_used_at) : "Never";
+            return `
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-bottom:1px solid rgba(148,163,184,0.12); ${isRevoked ? 'opacity:0.55;' : ''}">
+                    <div>
+                        <strong style="color:var(--text-bright);">${k.label}</strong>
+                        <code style="margin-left:6px; color:#38bdf8;">${k.key_prefix}...</code>
+                        <span class="badge ${k.scopes && k.scopes.includes('trade') ? 'badge-blue' : 'badge-yellow'}" style="font-size:9px; margin-left:6px;">${k.scopes}</span>
+                        <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">Created: ${createdTxt} • Last used: ${usedTxt}</div>
+                    </div>
+                    <div>
+                        ${isRevoked
+                            ? '<span class="badge badge-red" style="font-size:9px;">REVOKED</span>'
+                            : `<button type="button" class="btn btn-secondary" onclick="revokePlatformApiKey(${k.id})" style="padding:3px 8px; font-size:10px; border-color:rgba(239,68,68,0.4); color:#f87171;">Revoke</button>`
+                        }
+                    </div>
+                </div>
+            `;
+        }).join("");
+    } catch (err) {
+        listEl.innerHTML = `<span style="color:#f87171;">Error loading API keys.</span>`;
+    }
 }
 
-async function testApiTokenFromSettings() {
-    await checkCurrentUserSession();
-    if (currentAuthUser) {
-        if (typeof showToast === "function") showToast("Active session verified: " + currentAuthUser.username, "success");
-    } else {
-        if (typeof showToast === "function") showToast("No active session found. Please sign in.", "warning");
+async function generatePlatformApiKey() {
+    if (!currentAuthUser) {
         showAuthModal("login");
+        return;
+    }
+    const label = (document.getElementById("apiKeyLabel")?.value || "").trim() || "Default API Key";
+    const scopes = document.getElementById("apiKeyScopes")?.value || "read,trade";
+    try {
+        const res = await fetch("/api/developer/keys", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label, scopes })
+        });
+        const json = await res.json();
+        AppTime.syncFromPayload(json);
+        if (!res.ok || !json.success || !json.key) {
+            if (typeof showToast === "function") showToast(json.message || "Failed to generate API key.", "error");
+            return;
+        }
+        const banner = document.getElementById("newApiKeyBanner");
+        const valEl = document.getElementById("newApiKeyValue");
+        if (banner && valEl) {
+            valEl.innerText = json.key.api_key || "";
+            banner.style.display = "block";
+        }
+        if (document.getElementById("apiKeyLabel")) document.getElementById("apiKeyLabel").value = "";
+        if (typeof showToast === "function") showToast("Platform API key created.", "success");
+        await loadPlatformApiKeys();
+    } catch (err) {
+        if (typeof showToast === "function") showToast("Error generating API key: " + err, "error");
+    }
+}
+
+async function copyNewApiKey() {
+    const txt = (document.getElementById("newApiKeyValue")?.innerText || "").trim();
+    if (!txt) return;
+    try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(txt);
+            if (typeof showToast === "function") showToast("API key copied to clipboard.", "success");
+        }
+    } catch (err) {
+        if (typeof showToast === "function") showToast("Copy failed; please copy the highlighted key manually.", "warning");
+    }
+}
+
+async function revokePlatformApiKey(keyId) {
+    try {
+        const res = await fetch(`/api/developer/keys/${encodeURIComponent(keyId)}`, { method: "DELETE" });
+        const json = await res.json();
+        AppTime.syncFromPayload(json);
+        if (res.ok && json.success) {
+            if (typeof showToast === "function") showToast("API key revoked.", "info");
+            await loadPlatformApiKeys();
+        } else {
+            if (typeof showToast === "function") showToast(json.message || "Revoke failed.", "error");
+        }
+    } catch (err) {
+        if (typeof showToast === "function") showToast("Error revoking API key: " + err, "error");
     }
 }
 
@@ -2746,6 +2931,7 @@ async function loadTrades() {
         const filterParam = currentTradeFilter ? `?mode=${currentTradeFilter}` : "";
         const res = await fetch(`/api/trades${filterParam}`);
         const json = await res.json();
+        AppTime.syncFromPayload(json);
         const trades = json.trades || [];
 
         if (trades.length === 0) {
@@ -2785,7 +2971,7 @@ async function loadTrades() {
                     <td style="font-family:var(--font-mono); font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${profSign}$${netProf.toFixed(4)}</td>
                     <td style="font-family:var(--font-mono); font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
                     <td><span class="badge ${t.status === "CONFIRMED" ? "badge-green" : (t.status === "UNPROFITABLE" ? "badge-red" : "badge-yellow")}">${t.status}</span></td>
-                    <td style="font-size:11px; color:var(--text-muted);">${(t.created_at || "").slice(0, 19)}</td>
+                    <td style="font-size:11px; color:var(--text-muted);">${AppTime.formatDateTime(t.created_at)}</td>
                 </tr>
             `;
         }).join("");
@@ -2803,6 +2989,7 @@ async function loadExecutionLogs() {
     try {
         const res = await fetch("/api/execution-logs");
         const json = await res.json();
+        AppTime.syncFromPayload(json);
         const logs = json.logs || [];
 
         if (logs.length === 0) {
@@ -2819,7 +3006,7 @@ async function loadExecutionLogs() {
 
             return `
                 <tr>
-                    <td style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono); white-space:nowrap;">${l.timestamp || ""}</td>
+                    <td style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono); white-space:nowrap;">${AppTime.formatDateTime(l.timestamp)}</td>
                     <td><span class="badge ${badgeClass}">${l.event_type}</span></td>
                     <td style="font-weight:600; white-space:nowrap;">${l.route || "-"}</td>
                     <td style="font-family:var(--font-mono); white-space:nowrap;">$${Number(l.amount_in || 0).toFixed(2)}</td>
@@ -3038,6 +3225,11 @@ async function selectNetwork(chainId, event) {
             setValue("headerChainSelect", id);
             setValue("cfgChainId", id);
             if (json.chain.rpc_url) setValue("cfgRpcUrl", json.chain.rpc_url);
+            if (json.contract_address !== undefined) {
+                setValue("cfgContractAddress", json.contract_address || "");
+                dexContractAddress = json.contract_address || "";
+                currentContractChainId = id;
+            }
             if (typeof loadSettings === "function") loadSettings();
         } else {
             showToast(json.message || "Failed to switch chain", "error");
@@ -3689,7 +3881,7 @@ async function initContractInstance(forceReload = false) {
     if (!metamaskProvider) return;
     try {
         if (forceReload || !dexContractABI || !dexContractAddress || currentContractChainId !== currentSelectedChainId) {
-            const res = await fetch("/api/contract");
+            const res = await fetch(`/api/contract?chain_id=${encodeURIComponent(currentSelectedChainId || 42161)}`);
             const data = await res.json();
             if (data.success) {
                 dexContractAddress = data.contract_address;
@@ -4399,7 +4591,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         // Step 2: Atomic DexArbitrage contract validation
         if (!dexContractAddress || currentContractChainId !== targetChainId) {
             try {
-                const cRes = await fetch("/api/contract");
+                const cRes = await fetch(`/api/contract?chain_id=${encodeURIComponent(targetChainId)}`);
                 const cData = await cRes.json();
                 if (cData && cData.contract_address) {
                     dexContractAddress = cData.contract_address;
@@ -4735,6 +4927,7 @@ async function refreshTreasuryStatus() {
         const url = currentMode ? `/api/treasury/status?mode=${encodeURIComponent(currentMode)}` : "/api/treasury/status";
         const res = await fetch(url);
         const json = await res.json();
+        AppTime.syncFromPayload(json);
         if (json.success) {
             treasuryWithdrawableAmount = Number(json.withdrawable_profit_usdt || 0);
             setText("treasuryTotalProfit", `$${Number(json.total_profit_usdt || 0).toFixed(4)}`);
@@ -4810,7 +5003,7 @@ async function refreshTreasuryStatus() {
                         const txLink = (w.tx_hash && !w.tx_hash.startsWith("0xtreasury_"))
                             ? `<a href="${explorerLink}" target="_blank" style="color:var(--accent-cyan); text-decoration:none;">${shortTx} 🔗</a>`
                             : `<span style="color:var(--text-muted); font-size:10px;">${isSim ? "SIMULATED" : "--"}</span>`;
-                        const dateStr = w.created_at ? new Date(w.created_at).toLocaleTimeString() : "";
+                        const dateStr = w.created_at ? AppTime.formatTime(w.created_at) : "";
                         return `
                             <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-bottom:1px solid rgba(255,255,255,0.05);">
                                 <div>
@@ -4939,5 +5132,154 @@ async function executeContractDirectWithdraw() {
         await executeTreasuryWithdraw();
     } catch (err) {
         showToast("Contract direct withdrawal error: " + (err.message || err), "error");
+    }
+}
+
+async function submitUnsignedArbitrageTxViaMetaMask(unsignedTx, meta = {}) {
+    if (!metamaskAccount) {
+        showToast("Please connect your MetaMask wallet first.", "warning");
+        showMetaMaskModal();
+        return;
+    }
+    const provider = getMetaMaskProvider();
+    if (!provider) {
+        showToast("MetaMask provider not detected.", "error");
+        return;
+    }
+    const targetChainId = Number(unsignedTx.chainId || currentSelectedChainId);
+    const currentMmCid = metamaskChainId ? parseInt(metamaskChainId, 16) : null;
+    if (currentMmCid !== targetChainId) {
+        const switched = await requestSwitchNetwork(targetChainId);
+        if (!switched) return;
+    }
+
+    const txReq = {
+        from: metamaskAccount,
+        to: unsignedTx.to,
+        data: unsignedTx.data,
+        value: unsignedTx.value || "0x0",
+    };
+    if (unsignedTx.gas) txReq.gas = unsignedTx.gas;
+
+    showExecModal("Awaiting MetaMask Signature", `Sign atomic arbitrage on Chain ID ${targetChainId}...`, 3);
+    const txHash = await provider.request({
+        method: "eth_sendTransaction",
+        params: [txReq]
+    });
+
+    showExecModal("Mining Atomic Transaction", `Tx ${txHash.slice(0, 10)}... broadcasted. Waiting for confirmation...`, 4);
+    let receipt = null;
+    if (metamaskProvider && typeof metamaskProvider.waitForTransaction === "function") {
+        receipt = await metamaskProvider.waitForTransaction(txHash, 1);
+    } else {
+        for (let i = 0; i < 60; i++) {
+            receipt = await provider.request({ method: "eth_getTransactionReceipt", params: [txHash] });
+            if (receipt) break;
+            await new Promise(r => setTimeout(r, 1500));
+        }
+    }
+    if (!receipt || (receipt.status !== 1 && receipt.status !== "0x1")) {
+        renderExecutionResult({
+            success: false,
+            status: "TRANSACTION_REVERTED",
+            message: `Transaction ${txHash} reverted on-chain. Capital preserved.`
+        });
+        return;
+    }
+
+    const route = meta.route || {};
+    const confirmRes = await fetch("/api/trade/confirm-live", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            tx_hash: txHash,
+            chain_id: targetChainId,
+            buy_dex: route.buy_dex || "Uniswap_V2",
+            sell_dex: route.sell_dex || "SushiSwap_V2",
+            token_pair: route.token_pair || (latestMarketData?.symbol || "WETH/USDT"),
+            amount_in: Number(meta.amount_in || route.amount_in || selectedTradeAmount || 5.0),
+            expected_profit: Number(unsignedTx.expected_profit_usd || 0.0)
+        })
+    });
+    const confirmData = await confirmRes.json();
+    renderExecutionResult(confirmData);
+    fetchMarketData();
+    loadTrades();
+    loadExecutionLogs();
+}
+
+async function deployContractWithMetaMask() {
+    if (!metamaskAccount) {
+        showToast("Please connect your MetaMask wallet first.", "warning");
+        showMetaMaskModal();
+        return;
+    }
+    const targetChainId = Number(document.getElementById("cfgChainId")?.value || currentSelectedChainId || 42161);
+    const chainInfo = SUPPORTED_CHAINS[targetChainId] || { name: `Chain ${targetChainId}`, short: `ID ${targetChainId}` };
+    const statusEl = document.getElementById("cfgDeployContractStatus");
+    const btn = document.getElementById("btnDeployContractMetaMask");
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Deploying...";
+    }
+    if (statusEl) {
+        statusEl.textContent = `Fetching compiled DexArbitrage artifact for ${chainInfo.name}...`;
+        statusEl.style.color = "var(--text-secondary)";
+    }
+
+    try {
+        const currentMmCid = metamaskChainId ? parseInt(metamaskChainId, 16) : null;
+        if (currentMmCid !== targetChainId) {
+            const switched = await requestSwitchNetwork(targetChainId);
+            if (!switched) throw new Error(`Please switch MetaMask to ${chainInfo.name}.`);
+        }
+
+        const artRes = await fetch("/api/contract/artifact");
+        const art = await artRes.json();
+        if (!artRes.ok || !art.success || !art.abi || !art.bytecode) {
+            throw new Error(art.message || "Failed to load compiled DexArbitrage artifact.");
+        }
+
+        const signer = await getOrRefreshSigner(targetChainId);
+        showToast(`Confirm DexArbitrage deployment on ${chainInfo.name} in MetaMask...`, "info");
+        if (statusEl) statusEl.textContent = "Awaiting MetaMask deployment signature...";
+
+        const factory = new ethers.ContractFactory(art.abi, art.bytecode, signer);
+        const contract = await factory.deploy();
+        if (statusEl) statusEl.textContent = "Deployment submitted. Waiting for block confirmation...";
+        await contract.waitForDeployment();
+        const deployedAddr = await contract.getAddress();
+
+        setValue("cfgContractAddress", deployedAddr);
+        dexContractAddress = deployedAddr;
+        currentContractChainId = targetChainId;
+
+        await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                chain_id: targetChainId,
+                contract_address: deployedAddr
+            })
+        });
+        await initContractInstance(true);
+        if (statusEl) {
+            statusEl.textContent = `Deployed on ${chainInfo.name}: ${deployedAddr}`;
+            statusEl.style.color = "var(--profit-color)";
+        }
+        showToast(`DexArbitrage deployed on ${chainInfo.short}: ${deployedAddr.slice(0, 8)}...`, "success");
+    } catch (err) {
+        const msg = err?.shortMessage || err?.reason || err?.message || String(err);
+        if (statusEl) {
+            statusEl.textContent = `Deploy failed: ${msg}`;
+            statusEl.style.color = "var(--loss-color)";
+        }
+        showToast(`Contract deploy failed: ${msg}`, "error");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = "Deploy Contract (MetaMask)";
+        }
     }
 }

@@ -1,0 +1,387 @@
+"""Step 5 verification tests:
+1. Platform-provided API keys (v3 migration, issuance, authentication, scopes, isolation, revocation).
+2. Unified canonical UTC ISO 'Z' timestamps and server_timestamp_ms sync across backend and frontend.
+3. Automatic background auto-trading for opted-in MOCK users (even under startup defaults)
+   and armed LIVE users (with non-custodial PENDING_SIGNATURE handling and fail-closed safety guards).
+"""
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+import config
+import database
+import auth
+import arbitrage
+import app as app_module
+from migrations import run_migration_v1, run_migration_v2, run_migration_v3
+
+
+ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+
+class Step5Tests(unittest.TestCase):
+    def setUp(self):
+        self._orig_db = config.DATABASE_NAME
+        self._orig_db_mod = database.DATABASE_NAME
+        self._orig_enforce_csrf = getattr(config, "ENFORCE_CSRF", True)
+        self._orig_auto_trade = config.AUTO_TRADE_ENABLED
+        self._orig_emerg = config.EMERGENCY_STOP
+        self._orig_mode = config.TRADING_MODE
+        self._orig_armed = config.LIVE_TRADING_ARMED
+        self._orig_pk = getattr(config, "PRIVATE_KEY", "")
+
+        self._tmp_dir = tempfile.mkdtemp(prefix="step5_test_")
+        self.db_path = os.path.join(self._tmp_dir, "step5.db")
+        config.DATABASE_NAME = self.db_path
+        database.DATABASE_NAME = self.db_path
+
+        run_migration_v1(self.db_path)
+        run_migration_v2(self.db_path)
+        run_migration_v3(self.db_path)
+
+        pw_hash = auth.hash_password("SecurePass123!")
+        self.uid1 = self._create_user("alice_step5", "alice5@example.com", pw_hash, role="USER")
+        self.uid2 = self._create_user("bob_step5", "bob5@example.com", pw_hash, role="USER")
+        self.admin_uid = self._create_user("admin_step5", "admin5@example.com", pw_hash, role="ADMIN")
+
+    def _create_user(self, username: str, email: str, pw_hash: str, role: str = "USER") -> int:
+        conn = database.get_connection()
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                "INSERT INTO users (username, email, password_hash, role, is_active) VALUES (?, ?, ?, ?, 1)",
+                (username, email, pw_hash, role),
+            )
+            uid = int(cur.lastrowid)
+            conn.commit()
+            return uid
+        finally:
+            conn.close()
+
+    def tearDown(self):
+        config.DATABASE_NAME = self._orig_db
+        database.DATABASE_NAME = self._orig_db_mod
+        config.ENFORCE_CSRF = self._orig_enforce_csrf
+        config.AUTO_TRADE_ENABLED = self._orig_auto_trade
+        config.EMERGENCY_STOP = self._orig_emerg
+        config.TRADING_MODE = self._orig_mode
+        config.LIVE_TRADING_ARMED = self._orig_armed
+        config.PRIVATE_KEY = self._orig_pk
+        config.GLOBAL_AUTO_TRADE_KILLSWITCH = False
+        arbitrage._user_last_trade.clear()
+        for uid in (self.uid1, self.uid2, self.admin_uid):
+            app_module.user_last_trade_results.pop(uid, None)
+            app_module.user_execution_statuses.pop(uid, None)
+            app_module.user_execution_audit_logs.pop(uid, None)
+
+    def _login_client(self, uid: int, username: str, role: str = "USER"):
+        client = app_module.app.test_client()
+        raw_tok, headers = auth.create_test_session_headers(uid, "127.0.0.1", "step5-test")
+        cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
+        client.set_cookie(cookie_name, raw_tok)
+        return client, headers
+
+    # ============================================================
+    # 1. PLATFORM-PROVIDED API KEYS
+    # ============================================================
+
+    def test_migration_v3_idempotent_and_table_exists(self):
+        res = run_migration_v3(self.db_path)
+        self.assertEqual(res["status"], "ALREADY_APPLIED")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='user_api_keys'")
+            self.assertIsNotNone(cur.fetchone())
+            cur.execute("SELECT MAX(version) FROM schema_migrations")
+            self.assertGreaterEqual(cur.fetchone()[0], 3)
+        finally:
+            conn.close()
+
+    def test_platform_api_key_lifecycle_auth_scopes_isolation_and_revocation(self):
+        client1, hdrs1 = self._login_client(self.uid1, "alice_step5")
+        client2, hdrs2 = self._login_client(self.uid2, "bob_step5")
+        client_admin, hdrs_admin = self._login_client(self.admin_uid, "admin_step5", role="ADMIN")
+
+        # 1. User 1 issues a full read,trade key & a read-only key via session cookie
+        r_issue = client1.post(
+            "/api/developer/keys",
+            json={"label": "Algo Script", "scopes": "read,trade"},
+            headers=hdrs1,
+        )
+        self.assertEqual(r_issue.status_code, 201)
+        issued = r_issue.get_json()["key"]
+        raw_full_key = issued["api_key"]
+        full_key_id = issued["id"]
+        self.assertTrue(raw_full_key.startswith("dex_"))
+        self.assertEqual(issued["key_prefix"], raw_full_key[:12])
+
+        r_read_issue = client1.post(
+            "/api/developer/keys",
+            json={"label": "Monitor Only", "scopes": "read"},
+            headers=hdrs1,
+        )
+        self.assertEqual(r_read_issue.status_code, 201)
+        raw_read_key = r_read_issue.get_json()["key"]["api_key"]
+
+        # 2. List keys never exposes key_hash or plaintext key
+        r_list = client1.get("/api/developer/keys")
+        self.assertEqual(r_list.status_code, 200)
+        keys = r_list.get_json()["keys"]
+        self.assertEqual(len(keys), 2)
+        for item in keys:
+            self.assertNotIn("key_hash", item)
+            self.assertNotIn("api_key", item)
+
+        # 3. Cross-user isolation: User 2 sees 0 keys & cannot revoke User 1's key
+        self.assertEqual(len(client2.get("/api/developer/keys").get_json()["keys"]), 0)
+        self.assertEqual(client2.delete(f"/api/developer/keys/{full_key_id}", headers=hdrs2).status_code, 404)
+
+        # 4. External HTTP client (no cookies, no CSRF) authenticates cleanly via X-API-Key and Bearer dex_...
+        ext = app_module.app.test_client()
+        r_ext_settings = ext.get("/api/settings", headers={"X-API-Key": raw_full_key})
+        self.assertEqual(r_ext_settings.status_code, 200)
+
+        r_ext_bearer = ext.get("/api/developer/keys", headers={"Authorization": f"Bearer {raw_full_key}"})
+        self.assertEqual(r_ext_bearer.status_code, 200)
+
+        # Legacy non-dex_ Bearer token must remain rejected with 401
+        r_legacy = ext.get("/api/settings", headers={"Authorization": "Bearer legacy-token-must-fail"})
+        self.assertEqual(r_legacy.status_code, 401)
+
+        # 5. API key trade-scoped POST works without CSRF cookies; read-only key is rejected (403)
+        r_post_ok = ext.post(
+            "/api/auto-trade",
+            json={"enabled": True},
+            headers={"Authorization": f"Bearer {raw_full_key}"},
+        )
+        self.assertEqual(r_post_ok.status_code, 200)
+        self.assertTrue(database.load_all_bot_settings(user_id=self.uid1)["auto_trade"])
+        self.assertFalse(database.load_all_bot_settings(user_id=self.uid2).get("auto_trade", False))
+
+        r_read_only_write = ext.post(
+            "/api/trade",
+            json={},
+            headers={"X-API-Key": raw_read_key},
+        )
+        self.assertEqual(r_read_only_write.status_code, 403)
+
+        # 6. Admin provisioning works for ADMIN and fails (403) for standard USER
+        self.assertEqual(
+            client2.post(f"/api/admin/users/{self.uid1}/keys", json={"label": "Forbidden"}, headers=hdrs2).status_code,
+            403,
+        )
+        r_adm = client_admin.post(
+            f"/api/admin/users/{self.uid2}/keys",
+            json={"label": "Admin Provisioned", "scopes": "read"},
+            headers=hdrs_admin,
+        )
+        self.assertEqual(r_adm.status_code, 201)
+
+        # 7. Revoking key immediately blocks further API key auth (401)
+        r_del = client1.delete(f"/api/developer/keys/{full_key_id}", headers=hdrs1)
+        self.assertEqual(r_del.status_code, 200)
+        r_after_revoke = ext.get("/api/settings", headers={"X-API-Key": raw_full_key})
+        self.assertEqual(r_after_revoke.status_code, 401)
+
+    # ============================================================
+    # 2. UNIFIED UTC TIME ACROSS BACKEND & FRONTEND
+    # ============================================================
+
+    def test_canonical_utc_timestamps_and_frontend_apptime_present(self):
+        self.assertRegex(database.utc_now_iso(), ISO_UTC_RE)
+        self.assertIsInstance(database.utc_now_ms(), int)
+
+        client1, hdrs1 = self._login_client(self.uid1, "alice_step5")
+
+        r_health = client1.get("/api/health")
+        j_health = r_health.get_json()
+        self.assertRegex(j_health["server_time_utc"], ISO_UTC_RE)
+        self.assertIsInstance(j_health["server_timestamp_ms"], int)
+
+        fake_market = {
+            "chain_id": 8453,
+            "chain_name": "base",
+            "chain_label": "Base Mainnet",
+            "arbitrage_available": True,
+            "best_route": {"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2", "net_profit_usdt": 0.1, "amount_in": 5.0},
+            "opportunities": [],
+            "prices": {"Uniswap_V2": 2000.0, "SushiSwap_V2": 2010.0},
+            "reserves": {},
+            "is_profitable": True,
+            "timestamp": database.utc_now_ms(),
+            "timestamp_utc": database.utc_now_iso(),
+        }
+        with patch("app.analyze_market", return_value=fake_market):
+            r_mkt = client1.get("/api/market")
+        j_mkt = r_mkt.get_json()
+        self.assertRegex(j_mkt["server_time_utc"], ISO_UTC_RE)
+        self.assertIsInstance(j_mkt["server_timestamp_ms"], int)
+
+        with patch("dex_engine.get_all_dex_quotes", return_value={"Uniswap_V2": {"spot_price": 2000.0}}):
+            r_px = client1.get("/api/prices")
+        j_px = r_px.get_json()
+        self.assertRegex(j_px["server_time_utc"], ISO_UTC_RE)
+        self.assertIsInstance(j_px["server_timestamp_ms"], int)
+
+        r_trades = client1.get("/api/trades")
+        j_trades = r_trades.get_json()
+        self.assertRegex(j_trades["server_time_utc"], ISO_UTC_RE)
+        self.assertIsInstance(j_trades["server_timestamp_ms"], int)
+
+        app_module.record_execution_event("TEST_EVT", "A -> B", 5.0, 0.25, "FILLED", "unit test", user_id=self.uid1)
+        logs = client1.get("/api/execution-logs").get_json()["logs"]
+        self.assertRegex(logs[0]["timestamp"], ISO_UTC_RE)
+
+        trade_id = database.save_trade({
+            "chain_id": 8453,
+            "buy_dex": "Uniswap_V2",
+            "sell_dex": "SushiSwap_V2",
+            "token_pair": "WETH/USDT",
+            "amount_in": 5.0,
+            "amount_out": 5.2,
+            "gross_profit": 0.2,
+            "net_profit": 0.18,
+            "status": "SIMULATED",
+            "mode": "MOCK",
+        }, user_id=self.uid1)
+        self.assertGreater(trade_id, 0)
+        saved = database.get_all_trades(user_id=self.uid1)[0]
+        self.assertRegex(saved["created_at"], ISO_UTC_RE)
+
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn("const AppTime =", js_src)
+        self.assertIn("AppTime.syncFromPayload", js_src)
+        self.assertIn("AppTime.formatDateTime", js_src)
+
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        self.assertIn("platformApiAccessCard", html_src)
+        self.assertIn("?v=2.9", html_src)
+
+    # ============================================================
+    # 3. AUTOMATIC BACKGROUND AUTO-TRADING
+    # ============================================================
+
+    def test_auto_trader_executes_mock_automatically_even_under_startup_defaults(self):
+        # Strictly maintain startup defaults:
+        config.TRADING_MODE = "MOCK"
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        config.LIVE_TRADING_ARMED = False
+
+        # User 1: MOCK, auto_trade_enabled=True, emergency_stop=False -> executes automatically!
+        database.save_bot_setting("trading_mode", "MOCK", user_id=self.uid1)
+        database.save_bot_setting("auto_trade_enabled", True, user_id=self.uid1)
+        database.save_bot_setting("emergency_stop", False, user_id=self.uid1)
+        database.save_bot_setting("chain_id", 8453, user_id=self.uid1)
+        database.save_bot_setting("symbol", "WETH/USDT", user_id=self.uid1)
+        database.save_bot_setting("trade_amount", 5.0, user_id=self.uid1)
+
+        # User 2: auto_trade_enabled=True BUT emergency_stop=True -> must remain blocked!
+        database.save_bot_setting("trading_mode", "MOCK", user_id=self.uid2)
+        database.save_bot_setting("auto_trade_enabled", True, user_id=self.uid2)
+        database.save_bot_setting("emergency_stop", True, user_id=self.uid2)
+        database.save_bot_setting("chain_id", 8453, user_id=self.uid2)
+        database.save_bot_setting("symbol", "WETH/USDT", user_id=self.uid2)
+
+        # Admin: LIVE mode, armed=True, emergency_stop=False (global emergency_stop will unblock below in part B)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=self.admin_uid)
+        database.save_bot_setting("auto_trade", True, user_id=self.admin_uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.admin_uid)
+        database.save_bot_setting("emergency_stop", False, user_id=self.admin_uid)
+        database.save_bot_setting("chain_id", 8453, user_id=self.admin_uid)
+        database.save_bot_setting("symbol", "WETH/USDT", user_id=self.admin_uid)
+
+        self.assertIn("AUTO-TRADING", app_module.get_engine_status(chain_id=8453, user_id=self.uid1))
+
+        fake_market = {
+            "chain_id": 8453,
+            "chain_name": "base",
+            "chain_label": "Base Mainnet",
+            "arbitrage_available": True,
+            "is_profitable": True,
+            "prices": {"Uniswap_V2": 2000.0, "SushiSwap_V2": 2100.0},
+            "reserves": {},
+            "best_route": {
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+                "token_pair": "WETH/USDT",
+                "chain_id": 8453,
+                "amount_in": 5.0,
+                "weth_amount": 0.0025,
+                "buy_price": 2000.0,
+                "sell_price": 2100.0,
+                "gross_return_usdt": 5.25,
+                "gross_profit_usdt": 0.25,
+                "gas_cost_usdt": 0.01,
+                "net_profit_usdt": 0.24,
+                "max_price_impact_pct": 0.05,
+                "token_pair": "WETH/USDT",
+                "timestamp": database.utc_now_ms(),
+            },
+        }
+        mock_quotes = {
+            "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2000.0, "effective_price": 2000.0, "amount_out_human": 0.0025, "price_impact_pct": 0.05, "base_reserve": 5000.0, "quote_reserve": 10000000.0, "source": "simulated-pool"},
+            "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2100.0, "effective_price": 2100.0, "amount_out_human": 5.25, "price_impact_pct": 0.05, "base_reserve": 5000.0, "quote_reserve": 10500000.0, "source": "simulated-pool"},
+        }
+        mock_profit = {
+            "is_profitable": True,
+            "is_gas_acceptable": True,
+            "weth_out": 0.0025,
+            "usdt_out": 5.25,
+            "gross_profit_usdt": 0.25,
+            "gas_cost_usdt": 0.01,
+            "slippage_cost_usdt": 0.01,
+            "net_profit_usdt": 0.23,
+            "net_profit_pct": 4.6,
+            "buy_impact_pct": 0.05,
+            "sell_impact_pct": 0.05,
+            "max_price_impact_pct": 0.05,
+            "min_usdt_out": 5.22,
+        }
+
+        with patch("app.analyze_market", return_value=fake_market), \
+             patch("arbitrage.get_all_dex_quotes", return_value=mock_quotes), \
+             patch("arbitrage._calculate_net_profit", return_value=mock_profit):
+            res = app_module.run_auto_trader_cycle()
+
+        self.assertTrue(res["ran"])
+        self.assertEqual(res["executed"], [self.uid1])
+        self.assertIn((self.uid2, "EMERGENCY_STOP"), res["skipped"])
+        self.assertIn((self.admin_uid, "EMERGENCY_STOP"), res["skipped"])  # Global EMERGENCY_STOP=True protects LIVE
+
+        # Verify User 1 got a SIMULATED trade; User 2 and Admin got 0 trades
+        trades1 = database.get_all_trades(user_id=self.uid1)
+        self.assertEqual(len(trades1), 1)
+        self.assertEqual(trades1[0]["status"], "SIMULATED")
+        self.assertEqual(len(database.get_all_trades(user_id=self.uid2)), 0)
+        self.assertEqual(len(database.get_all_trades(user_id=self.admin_uid)), 0)
+
+        # Part B: When global EMERGENCY_STOP=False and no PRIVATE_KEY is set,
+        # armed LIVE user records PENDING_SIGNATURE cleanly instead of dropping silently.
+        config.EMERGENCY_STOP = False
+        config.PRIVATE_KEY = ""
+        with patch("app.get_auto_trade_enabled_users", return_value=[self.admin_uid]), \
+             patch("app.analyze_market", return_value=fake_market):
+            res_live = app_module.run_auto_trader_cycle()
+        self.assertIn((self.admin_uid, "PENDING_SIGNATURE"), res_live["skipped"])
+        self.assertEqual(
+            app_module.get_user_execution_status(self.admin_uid),
+            "PENDING_SIGNATURE - METAMASK SIGNING REQUIRED",
+        )
+        self.assertEqual(
+            app_module.user_execution_audit_logs[self.admin_uid][0]["status"],
+            "PENDING_SIGNATURE",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

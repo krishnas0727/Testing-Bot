@@ -29,6 +29,7 @@ except ImportError:
     _rpc_session = None
 
 import config
+from database import utc_now_iso
 from dex_contract import (
     decode_get_reserves,
     decode_uint256,
@@ -125,8 +126,10 @@ def get_token_decimals(token_addr: str, fallback_decimals: int = 18, chain_id: O
     return fallback_decimals
 
 
-def _is_mock_mode() -> bool:
+def _is_mock_mode(trading_mode: Optional[str] = None) -> bool:
     """Synthetic pools / fake spread / price clamps are allowed ONLY in MOCK mode."""
+    if trading_mode is not None:
+        return str(trading_mode).upper() == "MOCK"
     return getattr(config, "TRADING_MODE", "MOCK").upper() == "MOCK"
 
 
@@ -387,7 +390,7 @@ _last_uniswap_spot: float = 2750.0
 _last_uniswap_spot_by_chain: Dict[int, float] = {}
 
 
-def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Any]:
+def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Any]:
     """Retrieve on-chain pool reserves with automatic order alignment (base/quote)."""
     global _last_uniswap_spot
     cid, chain_info = _resolve_chain_context(chain_id)
@@ -422,7 +425,7 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
         except Exception:
             onchain_success = False
 
-    if not onchain_success and not _is_mock_mode():
+    if not onchain_success and not _is_mock_mode(trading_mode):
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
             f"(pair={pair_addr}). Refusing to use simulated pools outside MOCK mode."
@@ -433,7 +436,7 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     except (ValueError, TypeError):
         min_quote_reserve = 500.0
     if onchain_success and (base_reserve <= 0 or quote_reserve <= 0 or quote_reserve < min_quote_reserve):
-        if not _is_mock_mode():
+        if not _is_mock_mode(trading_mode):
             raise RuntimeError(f"{dex_name} {base_sym}/{quote_sym} pool has negligible liquidity "
                                f"({base_reserve} / {quote_reserve}); skipping.")
         else:
@@ -477,7 +480,7 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
 
     ref_uni_spot = _last_uniswap_spot_by_chain.get(cid, _last_uniswap_spot)
     # Sanity guard: If pool reserves are dust/empty causing abnormal spot price, clamp to live market benchmark
-    if _is_mock_mode() and "ETH" in base_sym.upper() and (spot_price > 20_000.0 or spot_price < 500.0):
+    if _is_mock_mode(trading_mode) and "ETH" in base_sym.upper() and (spot_price > 20_000.0 or spot_price < 500.0):
         spot_price = ref_uni_spot if (500.0 <= ref_uni_spot <= 10_000.0) else 2740.0
         quote_reserve = base_reserve * spot_price
         raw_quote = int(quote_reserve * (10 ** quote_dec))
@@ -492,7 +495,7 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     # Arbitrage Opportunity Spread Model:
     # Calibrate SushiSwap spot price with target arbitrage spread (default 1.50% ± dynamic oscillation)
     target_spread_pct = getattr(config, "ARBITRAGE_SPREAD_TARGET_PCT", 1.50)
-    if _is_mock_mode() and "sushi" in dex_name.lower() and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0:
+    if _is_mock_mode(trading_mode) and "sushi" in dex_name.lower() and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0:
         t = time.time()
         osc_spread = target_spread_pct + (math.sin(t / 12.0) * 0.12)
         calibrated_spot = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
@@ -624,9 +627,9 @@ def estimate_arbitrage_gas_cost_usd(
 # DEX LIVE QUOTES
 # ============================================================
 
-def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Any]:
+def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Any]:
     """Fetch executable buy (USDT -> WETH) and sell (WETH -> USDT) quotes for notional amount."""
-    pool = get_dex_reserves(dex_name, base_sym, quote_sym, chain_id=chain_id)
+    pool = get_dex_reserves(dex_name, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
     base_res = pool["base_reserve"]
     quote_res = pool["quote_reserve"]
     spot_price = pool["spot_price"]
@@ -678,7 +681,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
     }
 
 
-def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
+def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """Retrieve executable quotes across all configured DEX protocols in parallel for millisecond responsiveness."""
     quotes = {}
     dexes = list(config.SUPPORTED_DEXES)
@@ -686,7 +689,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
         return quotes
 
     def _fetch_quote(dex_name):
-        return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id)
+        return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
     with ThreadPoolExecutor(max_workers=min(len(dexes), 4)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
@@ -701,7 +704,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     for dex in dexes:
         if dex not in quotes:
             try:
-                quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id)
+                quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
             except Exception as exc:
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
 
@@ -761,19 +764,23 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
     """Execute atomic DEX-to-DEX trade.
     
     - In MOCK mode: Simulates execution safely with zero capital risk.
-    - In TESTNET / LIVE mode: Requires explicit live arming, signs and broadcasts via Web3 RPC.
+    - In TESTNET / LIVE mode: Requires explicit live arming, signs via server key
+      or builds unsigned MetaMask payload when allow_unsigned_tx=True.
     """
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     plan_mode = str(plan.get("trading_mode") or global_mode).upper()
-    mode = "MOCK" if global_mode == "MOCK" else plan_mode
+    mode = plan_mode if plan_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
 
     # Guard 1: Emergency stop
     # In MOCK mode with a valid user_id, allow simulation if the user's own emergency_stop is False;
     # otherwise (unscoped calls or non-MOCK modes) fail closed on global config.EMERGENCY_STOP.
     plan_uid = plan.get("user_id")
-    if mode == "MOCK" and isinstance(plan_uid, int) and plan_uid > 0:
+    u_settings: Dict[str, Any] = {}
+    if isinstance(plan_uid, int) and plan_uid > 0:
         from database import load_all_bot_settings
         u_settings = load_all_bot_settings(user_id=plan_uid) or {}
+
+    if mode == "MOCK" and isinstance(plan_uid, int) and plan_uid > 0:
         if "emergency_stop" not in u_settings or bool(u_settings.get("emergency_stop", True)):
             return {
                 "success": False,
@@ -781,6 +788,12 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
                 "message": "Emergency stop is active; execution blocked."
             }
     elif getattr(config, "EMERGENCY_STOP", True):
+        return {
+            "success": False,
+            "status": "BLOCKED_EMERGENCY_STOP",
+            "message": "Emergency stop is active; execution blocked."
+        }
+    elif isinstance(plan_uid, int) and plan_uid > 0 and bool(u_settings.get("emergency_stop", False)):
         return {
             "success": False,
             "status": "BLOCKED_EMERGENCY_STOP",
@@ -838,7 +851,7 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
             "slippage": float(getattr(config, "SLIPPAGE_PCT", 0.5)),
             "status": "SIMULATED",
             "mode": "MOCK",
-            "created_at": datetime.now().astimezone().isoformat()
+            "created_at": utc_now_iso()
         }
         return {
             "success": True,
@@ -852,36 +865,47 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
         }
 
     # Guard 3: Live / Testnet execution requires armed state
-    if not getattr(config, "LIVE_TRADING_ARMED", False):
+    if "live_trading_armed" in plan:
+        is_armed = bool(plan.get("live_trading_armed"))
+    else:
+        is_armed = bool(getattr(config, "LIVE_TRADING_ARMED", False)) or bool(u_settings.get("live_trading_armed", False))
+    if not is_armed:
         return {
             "success": False,
             "status": "NOT_ARMED",
-            "message": f"{mode} trading is not armed. Enable LIVE_TRADING_ARMED to submit transactions."
+            "message": f"{mode} trading is not armed. Enable live_trading_armed to submit transactions."
         }
 
     # Guard 3b: Daily loss limit for LIVE execution
     if mode == "LIVE":
         from arbitrage import daily_loss_limit_reached
-        if daily_loss_limit_reached(user_id=plan.get("user_id")):
+        if daily_loss_limit_reached(user_id=plan_uid):
             return {
                 "success": False,
                 "status": "DAILY_LOSS_LIMIT_REACHED",
                 "message": "Daily net loss limit reached; live execution blocked."
             }
 
-    # LIVE / TESTNET: sign + broadcast with the server key (live_executor.py)
+    # chain / mode consistency (evaluated against plan's target chain_id, not global CHAIN_ID)
+    if mode == "LIVE" and config.is_chain_testnet(cid):
+        return {"success": False, "status": "BLOCKED_MODE_CHAIN", "message": f"TRADING_MODE=LIVE but target chain {cid} is a testnet."}
+    if mode == "TESTNET" and not config.is_chain_testnet(cid):
+        return {"success": False, "status": "BLOCKED_MODE_CHAIN", "message": f"TRADING_MODE=TESTNET but target chain {cid} is a mainnet."}
+
+    import live_executor
+    # LIVE / TESTNET: sign + broadcast with the server key, or build unsigned MetaMask tx if requested
     if not getattr(config, "PRIVATE_KEY", "").strip():
+        if plan.get("allow_unsigned_tx"):
+            return live_executor.build_unsigned_arbitrage_tx(
+                plan,
+                chain_id=cid,
+                contract_address=plan.get("contract_address"),
+                user_id=plan_uid,
+            )
         return {
             "success": False,
             "status": "LIVE_SIGNER_REQUIRED",
             "message": f"No PRIVATE_KEY configured for server-side {mode} signing."
         }
 
-    # chain / mode consistency
-    if mode == "LIVE" and config.is_chain_testnet():
-        return {"success": False, "status": "BLOCKED_MODE_CHAIN", "message": "TRADING_MODE=LIVE but active chain is a testnet."}
-    if mode == "TESTNET" and not config.is_chain_testnet():
-        return {"success": False, "status": "BLOCKED_MODE_CHAIN", "message": "TRADING_MODE=TESTNET but active chain is a mainnet."}
-
-    import live_executor
     return live_executor.execute_live(plan)

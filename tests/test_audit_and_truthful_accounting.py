@@ -376,6 +376,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                         dex_engine.get_dex_reserves("Uniswap_V2", "WETH", "USDT")
 
         # 3. Unprofitable spread rejected by arbitrage engine
+        database.save_bot_setting("trading_mode", "MOCK", user_id=2)
         with patch.object(config, "TRADING_MODE", "MOCK"):
             res_unprofitable = arbitrage.execute_real_trade({
                 "buy_dex": "Uniswap_V2",

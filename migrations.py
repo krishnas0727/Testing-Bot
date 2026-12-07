@@ -744,6 +744,79 @@ def run_migration_v2(db_path: Optional[str] = None) -> Dict[str, Any]:
             pass
 
 
+def run_migration_v3(db_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Migration Version 3:
+    - Creates `user_api_keys` table for platform-issued per-user API keys
+    - Records schema_migrations version 3 idempotently
+    """
+    if db_path is None:
+        db_path = get_active_db_path()
+
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
+        has_migrations = bool(cursor.fetchone())
+        current_ver = 0
+        if has_migrations:
+            cursor.execute("SELECT MAX(version) FROM schema_migrations")
+            current_ver = cursor.fetchone()[0] or 0
+
+        if current_ver >= 3:
+            return {"status": "ALREADY_APPLIED", "version": current_ver}
+
+        if current_ver < 2:
+            conn.close()
+            run_migration_v2(db_path)
+            conn = sqlite3.connect(db_path, timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+
+        cursor.execute("BEGIN IMMEDIATE TRANSACTION")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS user_api_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                key_prefix TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                scopes TEXT NOT NULL DEFAULT 'read,trade',
+                created_at TEXT NOT NULL,
+                last_used_at TEXT,
+                revoked_at TEXT,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_api_keys_user_id ON user_api_keys(user_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_api_keys_hash ON user_api_keys(key_hash)")
+        cursor.execute("INSERT INTO schema_migrations (version, name) VALUES (3, 'v3_platform_user_api_keys')")
+        conn.commit()
+
+        cursor.execute("PRAGMA integrity_check")
+        integ = cursor.fetchone()[0]
+        if str(integ).lower() != "ok":
+            raise RuntimeError(f"Post-migration v3 integrity check failed: {integ}")
+
+        print(f"[Migration Engine] Migration Version 3 applied successfully to {db_path}", flush=True)
+        return {"status": "SUCCESS", "version": 3}
+
+    except Exception:
+        try:
+            cursor.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
     db = get_active_db_path()
     print(f"Executing migration on: {db}")
@@ -751,4 +824,6 @@ if __name__ == "__main__":
     print("Migration v1 Output:", res1)
     res2 = run_migration_v2(db)
     print("Migration v2 Output:", res2)
+    res3 = run_migration_v3(db)
+    print("Migration v3 Output:", res3)
 

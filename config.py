@@ -221,7 +221,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
         },
         "pairs": ["WETH/USDT", "WETH/USDC", "WETH/DAI"],
         "default_symbol": "WETH/USDT",
-        "arbitrage_contract": os.getenv("ETH_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", ""))
+        "arbitrage_contract": os.getenv("ETHEREUM_ARBITRAGE_CONTRACT", os.getenv("ETH_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "")))
     },
     42161: {
         "name": "arbitrum",
@@ -257,7 +257,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
         },
         "pairs": ["WETH/USDT", "WETH/USDC", "WETH/DAI", "ARB/USDC"],
         "default_symbol": "WETH/USDT",
-        "arbitrage_contract": os.getenv("ARB_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", ""))
+        "arbitrage_contract": os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "")))
     },
     137: {
         "name": "polygon",

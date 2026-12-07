@@ -54,7 +54,7 @@ _PARAMS_TUPLE = {
     "type": "tuple",
 }
 
-ARB_ABI = [
+_FALLBACK_ARB_ABI = [
     {"type": "function", "name": "executeArbitrage", "stateMutability": "nonpayable",
      "inputs": [_PARAMS_TUPLE], "outputs": [{"name": "netProfit", "type": "uint256"}]},
     {"type": "function", "name": "simulateArbitrage", "stateMutability": "view",
@@ -76,6 +76,17 @@ ARB_ABI = [
         {"indexed": False, "name": "netProfit", "type": "uint256"},
         {"indexed": False, "name": "timestamp", "type": "uint256"}]},
 ]
+
+
+def _get_arb_abi():
+    try:
+        from dex_contract import load_dex_arbitrage_artifact
+        return load_dex_arbitrage_artifact()["abi"]
+    except Exception:
+        return _FALLBACK_ARB_ABI
+
+
+ARB_ABI = _get_arb_abi()
 
 ERC20_MIN_ABI = [
     {"type": "function", "name": "balanceOf", "stateMutability": "view",
@@ -102,11 +113,18 @@ def _cfg(name: str, default):
     return getattr(config, name, default)
 
 
-def get_w3():
-    """Web3 instance with a persistent HTTP session (keep-alive = lower latency)."""
+def get_w3(chain_id: Optional[int] = None, rpc_url: Optional[str] = None):
+    """Web3 instance with a persistent HTTP session keyed by chain RPC."""
     if not _HAS_WEB3:
         raise RuntimeError("web3 / eth-account not installed. Run: pip install -r requirements.txt")
-    url = _cfg("LIVE_EXEC_RPC_URL", "") or config.RPC_URL
+    cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
+    chain_rpc = config.CHAIN_REGISTRY.get(cid, {}).get("rpc_url", "")
+    if rpc_url:
+        url = rpc_url
+    elif chain_id is not None and cid != getattr(config, "CHAIN_ID", None):
+        url = chain_rpc or config.RPC_URL
+    else:
+        url = _cfg("LIVE_EXEC_RPC_URL", "") or chain_rpc or config.RPC_URL
     w3 = _w3_cache.get(url)
     if w3 is None:
         w3 = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 6}))
@@ -146,26 +164,235 @@ def _fail(status: str, message: str, timings: Optional[Dict[str, float]] = None,
     return out
 
 
-def _resolve_tokens(plan: Dict[str, Any]):
-    pair = plan.get("token_pair") or getattr(config, "SYMBOL", "WETH/USDC")
+def _resolve_tokens(plan: Dict[str, Any], chain_id: Optional[int] = None):
+    cid = int(chain_id if chain_id is not None else plan.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    chain_info = config.CHAIN_REGISTRY.get(cid, {})
+    pair = plan.get("token_pair") or chain_info.get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDC")
     base_sym, quote_sym = pair.split("/")
-    reg = config.TOKEN_REGISTRY
+    reg = chain_info.get("tokens") or config.TOKEN_REGISTRY
     return base_sym, quote_sym, reg[base_sym], reg[quote_sym]
+
+
+def _resolve_contract_address(
+    plan: Optional[Dict[str, Any]] = None,
+    chain_id: Optional[int] = None,
+    contract_address: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> str:
+    """Resolve contract address from explicit param, plan, user per-chain settings, or config."""
+    if contract_address and config.is_valid_ethereum_address(contract_address):
+        return contract_address.strip()
+    if plan and plan.get("contract_address") and config.is_valid_ethereum_address(str(plan["contract_address"])):
+        return str(plan["contract_address"]).strip()
+    cid = int(chain_id if chain_id is not None else (plan.get("chain_id") if plan and plan.get("chain_id") is not None else getattr(config, "CHAIN_ID", 42161)))
+    uid = user_id if (isinstance(user_id, int) and user_id > 0) else (plan.get("user_id") if plan else None)
+    if isinstance(uid, int) and uid > 0:
+        try:
+            from database import load_all_bot_settings, resolve_user_contract_address
+            u_settings = load_all_bot_settings(user_id=uid) or {}
+            resolved = resolve_user_contract_address(u_settings, cid)
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+    cfg_addr = str(_cfg("ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
+    if cfg_addr:
+        return cfg_addr
+    return str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
+
+
+def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optional[Dict[str, Any]] = None):
+    """Build verified 8-field DexArbitrage.ArbitrageParams tuple + token/router metadata."""
+    base_sym, quote_sym, base_tok, quote_tok = _resolve_tokens(plan, chain_id=cid)
+    dec = int(quote_tok["decimals"])
+    buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
+    is_valid_routers, router_reason, _ = config.validate_chain_dex_routers(cid)
+    if not is_valid_routers:
+        raise ValueError(router_reason)
+    routers_map = config.CHAIN_REGISTRY.get(cid, {}).get("routers", getattr(config, "DEX_ROUTERS", {}))
+    if buy_dex not in routers_map or sell_dex not in routers_map:
+        raise ValueError(f"One or both DEX routers ({buy_dex}, {sell_dex}) not supported on chain {cid}.")
+    if buy_dex == sell_dex or routers_map.get(buy_dex, "").lower() == routers_map.get(sell_dex, "").lower():
+        raise ValueError("Arbitrage unavailable: fewer than two valid DEX routers configured.")
+
+    router_buy = Web3.to_checksum_address(routers_map[buy_dex])
+    router_sell = Web3.to_checksum_address(routers_map[sell_dex])
+    token_in = Web3.to_checksum_address(quote_tok["address"])
+    token_out = Web3.to_checksum_address(base_tok["address"])
+
+    from dex_engine import to_raw_units
+    amount_in_f = float(plan["amount_in"])
+    amount_in_raw = to_raw_units(plan["amount_in"], dec)
+    if amount_in_raw <= 0:
+        raise ValueError("amount_in rounds to zero.")
+
+    gas_cost_est_usd = float(plan.get("gas_cost_usdt", 0.0))
+    margin_usd = float((user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01)))
+    min_profit_raw = max(1, int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * (10 ** dec)))
+
+    slippage_pct = float((user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
+    slippage_bps = int(max(1, min(5000, round(slippage_pct * 100))))
+    base_dec = int(base_tok.get("decimals", 18))
+    leg1_expected_raw = int(plan.get("leg1_output_raw") or 0)
+    if leg1_expected_raw <= 0:
+        buy_price = float(plan.get("buy_price") or 0.0)
+        if buy_price > 0:
+            leg1_expected_raw = int((amount_in_f / buy_price) * (10 ** base_dec))
+    min_amount_out_leg1 = max(1, int((leg1_expected_raw * (10000 - slippage_bps)) // 10000))
+
+    deadline = int(time.time()) + int(_cfg("LIVE_DEADLINE_SEC", 20))
+    params = (router_buy, router_sell, token_in, token_out, amount_in_raw, min_amount_out_leg1, min_profit_raw, deadline)
+    return params, {
+        "base_sym": base_sym,
+        "quote_sym": quote_sym,
+        "base_tok": base_tok,
+        "quote_tok": quote_tok,
+        "dec": dec,
+        "router_buy": router_buy,
+        "router_sell": router_sell,
+        "token_in": token_in,
+        "token_out": token_out,
+        "amount_in_f": amount_in_f,
+        "amount_in_raw": amount_in_raw,
+        "min_amount_out_leg1": min_amount_out_leg1,
+        "min_profit_raw": min_profit_raw,
+        "deadline": deadline,
+        "gas_cost_est_usd": gas_cost_est_usd,
+    }
+
+
+def build_unsigned_arbitrage_tx(
+    plan: Dict[str, Any],
+    chain_id: Optional[int] = None,
+    contract_address: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Encode unsigned DexArbitrage.executeArbitrage(params) tx after on-chain simulation & gas check."""
+    if not _HAS_WEB3:
+        return _fail("WEB3_REQUIRED", "web3 / eth-account not installed.")
+
+    cid = int(chain_id if chain_id is not None else plan.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    if cid not in config.CHAIN_REGISTRY:
+        return _fail("UNSUPPORTED_CHAIN", f"Chain ID {cid} is not configured in CHAIN_REGISTRY.")
+
+    uid = user_id if (isinstance(user_id, int) and user_id > 0) else plan.get("user_id")
+    user_settings: Dict[str, Any] = {}
+    if isinstance(uid, int) and uid > 0:
+        try:
+            from database import load_all_bot_settings
+            user_settings = load_all_bot_settings(user_id=uid) or {}
+        except Exception:
+            user_settings = {}
+
+    contract_addr = _resolve_contract_address(plan, chain_id=cid, contract_address=contract_address, user_id=uid)
+    if not contract_addr or not config.is_valid_ethereum_address(contract_addr):
+        return _fail("REQUIRES_DEPLOYED_CONTRACT", f"No DexArbitrage contract address configured for chain {cid}.")
+
+    try:
+        contract_addr = Web3.to_checksum_address(contract_addr)
+        params, meta = _build_arb_params_tuple(plan, cid, user_settings=user_settings)
+    except ValueError as exc:
+        return _fail("TRADE_SKIPPED", str(exc))
+
+    try:
+        w3 = get_w3(chain_id=cid)
+        arb = w3.eth.contract(address=contract_addr, abi=ARB_ABI)
+        raw_sender = str(plan.get("wallet_address") or user_settings.get("wallet_address") or "").strip()
+        call_tx: Dict[str, Any] = {}
+        if config.is_valid_ethereum_address(raw_sender):
+            call_tx["from"] = Web3.to_checksum_address(raw_sender)
+
+        try:
+            sim_res = arb.functions.simulateArbitrage(params).call(call_tx)
+            profitable, exp_profit_raw, leg1_raw, leg2_raw = sim_res
+        except Exception as exc:
+            return _fail("SIMULATION_FAILED", f"On-chain simulateArbitrage failed: {exc}")
+
+        dec = meta["dec"]
+        exp_profit_usd = max(0.0, float(exp_profit_raw) / (10 ** dec))
+        if not profitable or int(exp_profit_raw) < int(meta["min_profit_raw"]):
+            return _fail(
+                "SIMULATION_FAILED",
+                f"On-chain router simulation unprofitable: expected ${exp_profit_usd:.4f} < required ${meta['min_profit_raw'] / (10 ** dec):.4f}."
+            )
+
+        try:
+            gas_est = int(arb.functions.executeArbitrage(params).estimate_gas(call_tx))
+        except Exception as exc:
+            return _fail("GAS_ESTIMATION_FAILED", f"eth_estimateGas reverted; nothing prepared. Detail: {exc}")
+
+        gas_limit = int(gas_est * float(_cfg("LIVE_GAS_LIMIT_BUFFER", 1.3)))
+        try:
+            gas_price_wei = int(w3.eth.gas_price)
+        except Exception:
+            gas_price_wei = 10_000_000
+        eth_price = float(plan.get("eth_price_usdt") or plan.get("buy_price") or 3000.0)
+        est_gas_usd = ((gas_est * gas_price_wei) / 1e18) * eth_price
+        if cid in (42161, 8453, 84532):
+            est_gas_usd += float(_cfg("LIVE_L1_FEE_USD", 0.015))
+
+        if hasattr(arb, "encode_abi"):
+            calldata = arb.encode_abi("executeArbitrage", args=[params])
+        else:
+            calldata = arb.encodeABI(fn_name="executeArbitrage", args=[params])
+
+        return {
+            "success": True,
+            "status": "UNSIGNED_TX_READY",
+            "message": f"Unsigned executeArbitrage transaction prepared for chain {cid}.",
+            "unsigned_tx": {
+                "to": contract_addr,
+                "data": calldata,
+                "value": "0x0",
+                "gas": hex(gas_limit),
+                "chainId": cid,
+                "params": {
+                    "routerBuy": meta["router_buy"],
+                    "routerSell": meta["router_sell"],
+                    "tokenIn": meta["token_in"],
+                    "tokenOut": meta["token_out"],
+                    "amountIn": str(meta["amount_in_raw"]),
+                    "minAmountOutLeg1": str(meta["min_amount_out_leg1"]),
+                    "minProfit": str(meta["min_profit_raw"]),
+                    "deadline": meta["deadline"],
+                },
+                "expected_profit_usd": round(exp_profit_usd, 6),
+                "gas_cost_usd": round(est_gas_usd, 6),
+            },
+            "simulation": {
+                "profitable": bool(profitable),
+                "expected_profit_usd": round(exp_profit_usd, 6),
+                "leg1_output_raw": str(leg1_raw),
+                "leg2_output_raw": str(leg2_raw),
+                "gas_estimate": gas_est,
+                "gas_limit": gas_limit,
+                "gas_cost_usd": round(est_gas_usd, 6),
+            },
+        }
+    except Exception as exc:
+        return _fail("UNSIGNED_TX_BUILD_ERROR", f"{type(exc).__name__}: {exc}")
 
 
 # ----------------------------------------------------------------------------
 # Setup / pre-flight (call from the CLI helper or the API before the first live trade)
 # ----------------------------------------------------------------------------
-def preflight(quote_sym: Optional[str] = None) -> Dict[str, Any]:
+def preflight(
+    quote_sym: Optional[str] = None,
+    chain_id: Optional[int] = None,
+    contract_address: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> Dict[str, Any]:
     """Checks everything that can be checked WITHOUT spending money."""
     problems = []
     info: Dict[str, Any] = {}
+    cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
+    chain_info = config.CHAIN_REGISTRY.get(cid, {})
     try:
-        w3 = get_w3()
+        w3 = get_w3(chain_id=cid)
         rpc_chain = w3.eth.chain_id
         info["rpc_chain_id"] = rpc_chain
-        if rpc_chain != config.CHAIN_ID:
-            problems.append(f"RPC is chain {rpc_chain} but CHAIN_ID={config.CHAIN_ID}")
+        if rpc_chain != cid:
+            problems.append(f"RPC is chain {rpc_chain} but target CHAIN_ID={cid}")
     except Exception as exc:
         return {"ok": False, "problems": [f"RPC unreachable: {exc}"], "info": info}
 
@@ -179,13 +406,13 @@ def preflight(quote_sym: Optional[str] = None) -> Dict[str, Any]:
     if configured and configured.lower() != acct.address.lower():
         problems.append(f"WALLET_ADDRESS {configured} does not match the PRIVATE_KEY address {acct.address}")
 
-    contract_addr = _cfg("ARBITRAGE_CONTRACT_ADDRESS", "").strip()
+    contract_addr = _resolve_contract_address(chain_id=cid, contract_address=contract_address, user_id=user_id)
     if not contract_addr:
         problems.append("ARBITRAGE_CONTRACT_ADDRESS is empty - deploy contracts/DexArbitrage.sol first.")
     else:
         contract_addr = Web3.to_checksum_address(contract_addr)
         if len(w3.eth.get_code(contract_addr)) == 0:
-            problems.append(f"No contract code at {contract_addr} on chain {config.CHAIN_ID}.")
+            problems.append(f"No contract code at {contract_addr} on chain {cid}.")
         else:
             c = w3.eth.contract(address=contract_addr, abi=ARB_ABI)
             try:
@@ -204,7 +431,8 @@ def preflight(quote_sym: Optional[str] = None) -> Dict[str, Any]:
         problems.append(f"Signer has only {eth_bal:.6f} native ETH for gas.")
 
     if quote_sym:
-        tok = config.TOKEN_REGISTRY.get(quote_sym)
+        reg = chain_info.get("tokens") or config.TOKEN_REGISTRY
+        tok = reg.get(quote_sym)
         if tok and contract_addr:
             t = w3.eth.contract(address=Web3.to_checksum_address(tok["address"]), abi=ERC20_MIN_ABI)
             wallet_bal = t.functions.balanceOf(acct.address).call() / 10 ** tok["decimals"]
@@ -258,17 +486,32 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
     if getattr(config, "EMERGENCY_STOP", True):
         return _fail("BLOCKED_EMERGENCY_STOP", "Emergency stop is active; live transaction submission blocked.")
 
-    mode = getattr(config, "TRADING_MODE", "MOCK")
+    uid = plan.get("user_id")
+    user_settings: Dict[str, Any] = {}
+    if isinstance(uid, int) and uid > 0:
+        try:
+            from database import load_all_bot_settings
+            user_settings = load_all_bot_settings(user_id=uid) or {}
+        except Exception:
+            user_settings = {}
+    if user_settings and bool(user_settings.get("emergency_stop", False)):
+        return _fail("BLOCKED_EMERGENCY_STOP", "User Emergency Stop is active; live transaction submission blocked.")
+
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    mode = str(plan.get("trading_mode") or (user_settings.get("trading_mode") if global_mode == "MOCK" and user_settings.get("trading_mode") else global_mode)).upper()
     if mode not in ("LIVE", "TESTNET"):
         return _fail("INVALID_MODE", f"Cannot execute live transaction in {mode} mode.")
 
-    if not getattr(config, "LIVE_TRADING_ARMED", False):
+    if "live_trading_armed" in plan:
+        is_armed = bool(plan.get("live_trading_armed"))
+    else:
+        is_armed = bool(getattr(config, "LIVE_TRADING_ARMED", False)) or bool(user_settings.get("live_trading_armed", False))
+    if not is_armed:
         return _fail("NOT_ARMED", f"{mode} trading is not armed. Enable LIVE_TRADING_ARMED to submit transactions.")
 
     # Phase 4 Mandate: Daily loss limit check in final executor
     if mode == "LIVE":
         from arbitrage import daily_loss_limit_reached
-        uid = plan.get("user_id")
         if daily_loss_limit_reached(user_id=uid):
             return _fail("DAILY_LOSS_LIMIT_REACHED", "Daily net loss limit reached; live execution blocked.")
 
@@ -278,8 +521,9 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
     if not _HAS_WEB3:
         return _fail("LIVE_SIGNER_REQUIRED", "web3 / eth-account not installed.")
+    cid = int(plan.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
     pk = _cfg("PRIVATE_KEY", "").strip()
-    contract_addr = _cfg("ARBITRAGE_CONTRACT_ADDRESS", "").strip()
+    contract_addr = _resolve_contract_address(plan, chain_id=cid, user_id=uid)
     if not pk:
         return _fail("LIVE_SIGNER_REQUIRED", "PRIVATE_KEY not configured for server-side signing.")
     try:
@@ -291,8 +535,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
         return _fail("REQUIRES_DEPLOYED_CONTRACT", "Set ARBITRAGE_CONTRACT_ADDRESS to your deployed DexArbitrage.sol.")
 
     try:
-        w3 = get_w3()
-        cid = int(plan.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        w3 = get_w3(chain_id=cid)
         raw_chain_id = getattr(w3.eth, "chain_id", None)
         from unittest.mock import Mock, MagicMock, DEFAULT
         if isinstance(raw_chain_id, (Mock, MagicMock)):
@@ -312,7 +555,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
         if rpc_chain != cid:
             return _fail("NETWORK_MISMATCH", f"Connected RPC chain ID ({rpc_chain}) does not match trade chain ID ({cid}). Execution blocked.")
-        if getattr(config, "CHAIN_ID", None) and int(config.CHAIN_ID) == 42161 and rpc_chain != 42161:
+        if plan.get("chain_id") is None and getattr(config, "CHAIN_ID", None) and int(config.CHAIN_ID) == 42161 and rpc_chain != 42161:
             return _fail("NETWORK_MISMATCH", f"Connected RPC chain ID ({rpc_chain}) does not match configured Arbitrum One CHAIN_ID (42161). Execution blocked.")
 
         configured_wallet = _cfg("WALLET_ADDRESS", "").strip()
@@ -320,7 +563,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             return _fail("WALLET_MISMATCH", f"Configured WALLET_ADDRESS {configured_wallet} does not match signer {acct.address}. Execution blocked.")
 
         contract_addr = Web3.to_checksum_address(contract_addr)
-        base_sym, quote_sym, base_tok, quote_tok = _resolve_tokens(plan)
+        base_sym, quote_sym, base_tok, quote_tok = _resolve_tokens(plan, chain_id=cid)
         dec = int(quote_tok["decimals"])
 
         buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
@@ -507,7 +750,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 pass
 
         timing_line = {
-            "ts": datetime.now(timezone.utc).isoformat(), "tx_hash": tx_hash.hex(), "chain_id": config.CHAIN_ID,
+            "ts": datetime.now(timezone.utc).isoformat(), "tx_hash": tx_hash.hex(), "chain_id": cid,
             "route": f"{buy_dex}->{sell_dex}", "amount_in": amount_in_f,
             "detect_to_broadcast_ms": round(sent_wall - detect_ts, 1) if detect_ts else None,
             "stages_ms": {k: round(v, 1) for k, v in t.items()},
@@ -562,7 +805,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             "gas_price_gwei": round(eff_price / 1e9, 6), "gas_cost_usdt": round(gas_usd, 6),
             "price_impact": float(plan.get("max_price_impact_pct", 0.0)), "slippage": float(_cfg("SLIPPAGE_PCT", 0.5)),
             "status": "CONFIRMED" if net_profit > 0 else "FAILED",
-            "mode": _cfg("TRADING_MODE", "LIVE"), "created_at": datetime.now().astimezone().isoformat(),
+            "mode": mode, "created_at": datetime.now().astimezone().isoformat(),
             "timings_ms": {k: round(v, 1) for k, v in t.items()},
         }
         return {

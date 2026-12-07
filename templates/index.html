@@ -1234,19 +1234,44 @@
                             <small id="cfgPrivateKeyStatus" style="color:var(--text-muted); font-size:11px;">Preferred: set signing key in environment (.env). Never persisted in SQLite. If left blank, trades execute non-custodially via MetaMask.</small>
                         </div>
 
-                        <div class="form-group">
-                            <label>API Authentication Token (<span style="color:#10b981; font-weight:normal;">API_AUTH_TOKEN</span>)</label>
-                            <div style="display:flex; gap:8px;">
-                                <input type="password" id="cfgApiAuthToken" class="form-control" placeholder="Enter API_AUTH_TOKEN from .env">
-                                <button type="button" class="btn btn-secondary" onclick="saveApiTokenFromSettings()" style="white-space:nowrap;">Save Token</button>
-                                <button type="button" class="btn btn-secondary" onclick="testApiTokenFromSettings()" style="white-space:nowrap;">Verify</button>
+                        <div class="form-group" id="platformApiAccessCard">
+                            <label>Platform API Access (<span style="color:#10b981; font-weight:normal;">Self-Service Developer Keys</span>)</label>
+                            <div style="background:rgba(15, 23, 42, 0.7); border:1px solid rgba(56, 189, 248, 0.2); border-radius:8px; padding:12px;">
+                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+                                    <small id="cfgApiTokenStatus" style="color:var(--text-muted); font-size:11px;">Sign in to generate personal API keys for external bots or scripts.</small>
+                                    <button type="button" class="btn btn-secondary" onclick="loadPlatformApiKeys()" style="padding:4px 10px; font-size:11px;">Refresh Keys</button>
+                                </div>
+                                <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px;">
+                                    <input type="text" id="apiKeyLabel" class="form-control" placeholder="Key Label (e.g. Trading Script)" style="flex:1; min-width:160px;">
+                                    <select id="apiKeyScopes" class="form-control" style="width:150px;">
+                                        <option value="read,trade" selected>Read &amp; Trade</option>
+                                        <option value="read">Read Only</option>
+                                    </select>
+                                    <button type="button" id="btnGenerateApiKey" class="btn btn-primary" onclick="generatePlatformApiKey()" style="white-space:nowrap;">+ Generate Key</button>
+                                </div>
+                                <div id="newApiKeyBanner" style="display:none; background:rgba(16, 185, 129, 0.12); border:1px solid rgba(16, 185, 129, 0.45); border-radius:6px; padding:10px; margin-bottom:10px;">
+                                    <div style="font-size:11px; color:#34d399; font-weight:700; margin-bottom:4px;">New API Key Created — Copy now (shown only once):</div>
+                                    <div style="display:flex; gap:8px; align-items:center;">
+                                        <code id="newApiKeyValue" style="flex:1; background:#020617; color:#f8fafc; padding:6px 8px; border-radius:4px; font-size:11px; word-break:break-all;"></code>
+                                        <button type="button" class="btn btn-secondary" onclick="copyNewApiKey()" style="white-space:nowrap; font-size:11px;">Copy Key</button>
+                                    </div>
+                                </div>
+                                <div id="platformApiKeysList" style="font-size:11px; color:var(--text-muted); margin-bottom:8px;">No API keys loaded yet.</div>
+                                <details style="font-size:11px; color:var(--text-muted);">
+                                    <summary style="cursor:pointer; color:#38bdf8;">Quick API Usage Examples (curl / Python)</summary>
+                                    <pre style="background:#020617; padding:8px; border-radius:6px; overflow-x:auto; margin-top:6px; color:#cbd5e1; font-size:10px;">curl -H "X-API-Key: YOUR_DEX_KEY" http://127.0.0.1:5000/api/market
+curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:5000/api/trade</pre>
+                                </details>
                             </div>
-                            <small id="cfgApiTokenStatus" style="color:var(--text-muted); font-size:11px;">Stored securely in your local browser session to authenticate protected API requests.</small>
                         </div>
 
                         <div class="form-group">
                             <label>Arbitrage Smart Contract Address</label>
-                            <input type="text" id="cfgContractAddress" class="form-control" placeholder="0x... (DexArbitrage.sol deployed address)">
+                            <div style="display:flex; gap:8px;">
+                                <input type="text" id="cfgContractAddress" class="form-control" placeholder="0x... (DexArbitrage.sol deployed address)">
+                                <button type="button" id="btnDeployContractMetaMask" class="btn btn-secondary" onclick="deployContractWithMetaMask()" style="white-space:nowrap;">Deploy Contract (MetaMask)</button>
+                            </div>
+                            <small id="cfgDeployContractStatus" style="color:var(--text-muted); font-size:11px;">Stored per chain ID so switching Mainnets keeps each deployed contract address.</small>
                         </div>
                     </div>
 
@@ -1576,6 +1601,6 @@
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=2.7"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=2.9"></script>
 </body>
 </html>

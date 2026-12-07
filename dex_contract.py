@@ -4,7 +4,8 @@ Provides complete ABI definitions, 4-byte selectors, and encoding/decoding
 utilities for Uniswap V2, SushiSwap V2, ERC-20 tokens, and DexArbitrage.sol.
 """
 import json
-from typing import Dict, Any, List
+import os
+from typing import Dict, Any, List, Optional
 
 # ============================================================
 # ERC-20 ABI
@@ -501,3 +502,35 @@ TREASURY_ABI = [
     {"inputs": [], "name": "revenueBps", "outputs": [{"internalType": "uint256", "name": "", "type": "uint256"}], "stateMutability": "view", "type": "function"},
     {"inputs": [], "name": "paused", "outputs": [{"internalType": "bool", "name": "", "type": "bool"}], "stateMutability": "view", "type": "function"}
 ]
+
+
+def load_dex_arbitrage_artifact(artifact_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load compiled DexArbitrage.sol ABI and bytecode from build/DexArbitrage.json."""
+    target = artifact_path or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "build",
+        "DexArbitrage.json",
+    )
+    if not os.path.isfile(target):
+        raise FileNotFoundError(
+            f"Compiled artifact not found at {target}. Run: python scripts/compile_contract.py"
+        )
+    with open(target, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+
+    abi = data.get("abi")
+    bytecode = str(data.get("bytecode") or "").strip()
+    if not isinstance(abi, list) or len(abi) == 0:
+        raise ValueError(f"Invalid compiled artifact at {target}: missing non-empty ABI.")
+    if not bytecode or bytecode in ("0x", "0X"):
+        raise ValueError(f"Invalid compiled artifact at {target}: missing non-empty bytecode.")
+    if not bytecode.startswith("0x"):
+        bytecode = f"0x{bytecode}"
+
+    return {
+        "contractName": str(data.get("contractName") or "DexArbitrage"),
+        "compilerVersion": str(data.get("compilerVersion") or ""),
+        "sourceHash": str(data.get("sourceHash") or ""),
+        "abi": abi,
+        "bytecode": bytecode,
+    }
