@@ -399,6 +399,7 @@ _acquire_auto_trader_lock = acquire_auto_trader_lock
 _auto_trader_thread: Optional[threading.Thread] = None
 _auto_trader_start_lock = threading.Lock()
 _stop_auto_trader_event = threading.Event()
+_wake_auto_trader_event = threading.Event()
 
 
 def run_auto_trader_cycle() -> Dict[str, Any]:
@@ -432,12 +433,27 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 continue
 
             raw_cid = user_settings.get("chain_id")
-            symbol_str = str(user_settings.get("symbol") or "").strip()
-            try:
-                cid = int(raw_cid) if raw_cid is not None else 0
-            except (TypeError, ValueError):
-                cid = 0
-            if cid not in config.CHAIN_REGISTRY or "/" not in symbol_str:
+            if raw_cid is None or str(raw_cid).strip() == "":
+                cid = int(getattr(config, "CHAIN_ID", 8453))
+            else:
+                try:
+                    cid = int(raw_cid)
+                except (TypeError, ValueError):
+                    cid = 0
+            if cid not in config.CHAIN_REGISTRY:
+                user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
+                skipped.append((uid, "INVALID_CONFIG"))
+                continue
+
+            raw_sym = str(user_settings.get("symbol") or "").strip()
+            if not raw_sym:
+                symbol_str = str(
+                    config.CHAIN_REGISTRY[cid].get("default_symbol")
+                    or getattr(config, "SYMBOL", "WETH/USDT")
+                ).strip()
+            else:
+                symbol_str = raw_sym
+            if "/" not in symbol_str:
                 user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
                 skipped.append((uid, "INVALID_CONFIG"))
                 continue
@@ -563,6 +579,7 @@ def start_background_auto_trader() -> bool:
             return False
 
         _stop_auto_trader_event.clear()
+        _wake_auto_trader_event.clear()
 
     def auto_trader_loop():
         print("[DEX Auto-Trader] Background loop started.", flush=True)
@@ -573,7 +590,8 @@ def start_background_auto_trader() -> bool:
             except Exception as err:
                 print(f"[DEX Auto-Trader Error]: {err}", flush=True)
 
-            _stop_auto_trader_event.wait(getattr(config, "REFRESH_INTERVAL", 2))
+            _wake_auto_trader_event.wait(getattr(config, "REFRESH_INTERVAL", 2))
+            _wake_auto_trader_event.clear()
 
     def auto_trader_runner():
         global _auto_trader_thread
@@ -597,6 +615,7 @@ def stop_background_auto_trader(timeout: float = 3.0) -> bool:
     """Gracefully signal the background auto-trader loop to stop and release lock."""
     global _auto_trader_thread
     _stop_auto_trader_event.set()
+    _wake_auto_trader_event.set()
     if _auto_trader_thread and _auto_trader_thread.is_alive():
         _auto_trader_thread.join(timeout=timeout)
     with _auto_trader_start_lock:
@@ -1089,7 +1108,7 @@ def market_api():
         base_engine_status = get_engine_status(active_cid, user_id=uid)
 
         if (
-            bool(user_settings.get("auto_trade", False))
+            bool(user_settings.get("auto_trade", user_settings.get("auto_trade_enabled", False)))
             and not is_emergency
             and not base_engine_status.startswith("STANDBY -")
             and not base_engine_status.startswith("BLOCKED")
@@ -2574,6 +2593,8 @@ def settings_api():
             if "auto_trade" in data or "auto_trade_enabled" in data:
                 val = bool(data["auto_trade"] if "auto_trade" in data else data["auto_trade_enabled"])
                 save_bot_setting("auto_trade", val, user_id=uid)
+                if val:
+                    _wake_auto_trader_event.set()
 
             if "trading_mode" in data and str(data["trading_mode"]).upper() in {"MOCK", "TESTNET", "LIVE"}:
                 val = str(data["trading_mode"]).upper()
@@ -2769,7 +2790,14 @@ def auto_trade_api():
         new_val = not bool(user_settings.get("auto_trade", False))
 
     save_bot_setting("auto_trade", new_val, user_id=uid)
-    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 8453)))
+    if new_val:
+        if user_settings.get("chain_id") is None:
+            save_bot_setting("chain_id", active_cid, user_id=uid)
+        if not str(user_settings.get("symbol") or "").strip():
+            default_sym = str(config.CHAIN_REGISTRY.get(active_cid, {}).get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+            save_bot_setting("symbol", default_sym, user_id=uid)
+        _wake_auto_trader_event.set()
     exec_status = get_engine_status(chain_id=active_cid, user_id=uid)
     user_execution_statuses[uid] = exec_status
     return jsonify({

@@ -2422,6 +2422,13 @@ async function quickToggleAutoTrade(enabled) {
         if (json.success) {
             showToast(`Auto Trade ${enabled ? "Activated" : "Deactivated"}`, enabled ? "success" : "info");
             if (typeof fetchMarketData === "function") fetchMarketData();
+            if (enabled) {
+                setTimeout(() => {
+                    if (typeof fetchMarketData === "function") fetchMarketData();
+                    if (typeof loadTrades === "function") loadTrades();
+                    if (typeof loadExecutionLogs === "function") loadExecutionLogs();
+                }, 1500);
+            }
         } else {
             showToast(json.message || "Failed to update Auto Trade.", "warning");
         }

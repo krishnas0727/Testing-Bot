@@ -486,6 +486,48 @@ class Step5Tests(unittest.TestCase):
         self.assertEqual(data["total_trades"], 1)
         self.assertAlmostEqual(data["total_net_profit"], 0.9, places=4)
 
+    def test_ui_auto_trade_toggle_executes_mock_cycle_without_explicit_symbol(self):
+        """Regression test: fresh user / user missing 'symbol' in bot_settings who turns
+        Emergency Stop OFF and toggles Auto-Trade ON via POST /api/auto-trade must execute
+        a SIMULATED trade in MOCK mode (matching manual trade fallback behavior).
+        """
+        reg_user = database.register_user_atomic("fresh_auto_user", "fresh_auto@example.com", auth.hash_password("SecurePass123!"))
+        fresh_uid = reg_user["id"]
+        # Seeded defaults must keep fail-closed safety flags while providing valid chain_id & symbol
+        seeded = database.load_all_bot_settings(user_id=fresh_uid)
+        self.assertEqual(seeded.get("trading_mode"), "MOCK")
+        self.assertFalse(seeded.get("auto_trade"))
+        self.assertTrue(seeded.get("emergency_stop"))
+        self.assertIn(int(seeded.get("chain_id")), config.CHAIN_REGISTRY)
+        self.assertIn("/", str(seeded.get("symbol")))
+
+        # Now test the exact production edge case (uid lacking 'symbol' in bot_settings, e.g. pre-fix accounts)
+        conn = database.get_connection()
+        try:
+            conn.execute("DELETE FROM bot_settings WHERE user_id = ? AND key = 'symbol'", (fresh_uid,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        client, hdrs = self._login_client(fresh_uid, "fresh_auto_user")
+        r_es = client.post("/api/emergency-stop", json={"active": False}, headers=hdrs)
+        self.assertEqual(r_es.status_code, 200)
+        self.assertFalse(r_es.get_json()["emergency_stop"])
+
+        r_at = client.post("/api/auto-trade", json={"enabled": True}, headers=hdrs)
+        self.assertEqual(r_at.status_code, 200)
+        at_json = r_at.get_json()
+        self.assertTrue(at_json["auto_trade"])
+        self.assertIn("AUTO-TRADING", at_json["execution_status"])
+
+        cycle = app_module.run_auto_trader_cycle()
+        self.assertTrue(cycle["ran"])
+        self.assertIn(fresh_uid, cycle["executed"])
+        trades = database.get_all_trades(user_id=fresh_uid)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["status"], "SIMULATED")
+        self.assertEqual(trades[0]["mode"], "MOCK")
+
 
 if __name__ == "__main__":
     unittest.main()

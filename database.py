@@ -1093,10 +1093,16 @@ def register_user_atomic(username: str, email: Optional[str], password_hash: str
         new_uid = cursor.lastrowid
 
         # Provision safe non-custodial user defaults strictly scoped to new_uid
+        default_cid = int(getattr(config, "CHAIN_ID", 8453))
+        if default_cid not in config.CHAIN_REGISTRY:
+            default_cid = 8453
+        default_sym = str(config.CHAIN_REGISTRY.get(default_cid, {}).get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
         cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'trading_mode', 'MOCK')", (new_uid,))
         cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'auto_trade', 'false')", (new_uid,))
         cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'live_trading_armed', 'false')", (new_uid,))
         cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'emergency_stop', 'true')", (new_uid,))
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'chain_id', ?)", (new_uid, str(default_cid)))
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'symbol', ?)", (new_uid, json.dumps(default_sym)))
 
         conn.commit()
         return {"id": new_uid, "username": norm_user, "email": norm_email, "role": "USER"}
