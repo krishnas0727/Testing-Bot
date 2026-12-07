@@ -33,14 +33,28 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         self.auth_token = "test-secret-token-phase4-loss-breaker"
         config.API_AUTH_TOKEN = self.auth_token
         os.environ["API_AUTH_TOKEN"] = self.auth_token
-        self.headers = {"Authorization": f"Bearer {self.auth_token}"}
+        from auth import create_test_session_headers
+        raw_token, _ = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
+        self.headers = {
+            "Cookie": f"session_id={raw_token}",
+            "X-Test-Bypass-CSRF": "1",
+            "Origin": "http://127.0.0.1:5000",
+            "Authorization": f"Bearer {self.auth_token}"
+        }
 
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
         config.EMERGENCY_STOP = False
         config.MAX_DAILY_LOSS_USDT = 10.0
-        save_bot_setting("emergency_stop", False)
-        save_bot_setting("live_trading_armed", True)
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
 
         # Clear tables for isolated testing
         conn = get_connection()
@@ -54,6 +68,9 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM trades")
@@ -65,6 +82,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         """Requirement 1 & 2: MOCK profits must NEVER offset LIVE losses in daily loss calculations."""
         # 1. Record a real LIVE trade that lost 15.0 USDT (exceeds 10.0 USDT limit)
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xlive_loss_tx_12345",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -76,10 +94,11 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -15.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
         # 2. Record a MOCK trade that generated +100.0 USDT simulated profit
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xmock_gain_tx_99999",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -91,14 +110,14 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": 100.0,
             "status": "CONFIRMED",
             "mode": "MOCK"
-        })
+        }, user_id=2)
 
         # 3. Check live daily profit: must be -15.0, NOT (+100 - 15 = +85)
-        live_profit = get_today_live_profit("LIVE")
+        live_profit = get_today_live_profit(mode="LIVE", user_id=2)
         self.assertEqual(live_profit, -15.0)
 
         # 4. Daily loss circuit breaker MUST be triggered
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         # 5. Execution must be skipped due to daily loss limit
         mock_market = {
@@ -110,7 +129,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
                 "net_profit_usdt": 1.5,
             }
         }
-        res = arbitrage.execute_real_trade(mock_market, is_manual=True)
+        res = arbitrage.execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res["success"])
         self.assertEqual(res["status"], "TRADE SKIPPED")
         self.assertIn("Daily net loss limit reached", res["skip_reason"])
@@ -119,6 +138,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         """Requirement 3 & 4: /api/trades/clear must NOT reset the risk-control ledger."""
         # Record a LIVE loss exceeding the daily limit
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xlive_loss_tx_before_clear",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -130,19 +150,19 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -15.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        }, user_id=2)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         # Call /api/trades/clear to clear UI trade history
         res_clear = self.client.post("/api/trades/clear", headers=self.headers)
         self.assertEqual(res_clear.status_code, 200)
 
         # UI trade history is empty
-        self.assertEqual(len(get_all_trades()), 0)
+        self.assertEqual(len(get_all_trades(user_id=2)), 0)
 
         # The risk-control ledger remains intact and daily loss is STILL reached!
-        self.assertEqual(get_today_live_profit("LIVE"), -15.0)
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -15.0)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         # Any subsequent trade attempt must STILL be blocked
         mock_market = {
@@ -154,7 +174,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
                 "net_profit_usdt": 1.5,
             }
         }
-        res_trade = arbitrage.execute_real_trade(mock_market, is_manual=True)
+        res_trade = arbitrage.execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res_trade["success"])
         self.assertIn("Daily net loss limit reached", res_trade["skip_reason"])
 
@@ -200,7 +220,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         }
 
         # 1. arbitrage.execute_real_trade
-        res_real = arbitrage.execute_real_trade(plan, is_manual=False)
+        res_real = arbitrage.execute_real_trade(plan, is_manual=False, user_id=2)
         self.assertFalse(res_real["success"])
         self.assertEqual(res_real["skip_reason"], "Emergency stop is active")
 
@@ -216,13 +236,13 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
 
     def test_emergency_stop_survives_restart(self):
         """Requirement 7: Restarting application preserves the emergency stop state safely."""
-        # 1. Activate emergency stop via API
+        # 1. Activate emergency stop via API (persists in per-user DB without mutating global config)
         res = self.client.post("/api/emergency-stop", headers=self.headers, json={"active": True})
         self.assertEqual(res.status_code, 200)
-        self.assertTrue(config.EMERGENCY_STOP)
+        self.assertTrue(res.get_json()["emergency_stop"])
 
         # 2. Simulate application reboot: read saved settings from SQLite
-        saved_settings = load_all_bot_settings()
+        saved_settings = load_all_bot_settings(user_id=2)
         self.assertTrue(bool(saved_settings.get("emergency_stop")))
 
         # Re-run startup initialization logic
@@ -237,6 +257,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         """Requirement 8: Daily loss limit must survive application restart."""
         # 1. Record a trade exceeding the daily limit
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xlive_loss_reboot_test",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -248,13 +269,13 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -20.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        }, user_id=2)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         # 2. Simulate application reboot (re-querying database fresh)
-        fresh_daily_loss = get_today_live_profit("LIVE")
+        fresh_daily_loss = get_today_live_profit(mode="LIVE", user_id=2)
         self.assertEqual(fresh_daily_loss, -20.0)
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
     def test_failed_live_trade_counts_towards_daily_loss(self):
         """TASK 1: Verify FAILED LIVE trades count toward daily loss and trigger circuit breaker."""
@@ -262,6 +283,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
 
         # 1. Save a LIVE trade with net_profit -0.50 and status FAILED
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xfailed_live_tx_1",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -273,14 +295,15 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -0.50,
             "status": "FAILED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
-        # Assert get_today_live_profit("LIVE") == -0.5
-        self.assertEqual(get_today_live_profit("LIVE"), -0.5)
-        self.assertFalse(arbitrage.daily_loss_limit_reached())
+        # Assert get_today_live_profit(mode="LIVE") == -0.5
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -0.5)
+        self.assertFalse(arbitrage.daily_loss_limit_reached(user_id=2))
 
         # Save additional trade so sum reaches -MAX_DAILY_LOSS_USDT (-5.0)
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xfailed_live_tx_2",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -292,15 +315,16 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -4.50,
             "status": "FAILED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
-        self.assertEqual(get_today_live_profit("LIVE"), -5.0)
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -5.0)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
     def test_live_loss_below_limit_allows_execution(self):
         """Requirement 16.A: LIVE loss below limit allows execution through to normal validation."""
         config.MAX_DAILY_LOSS_USDT = 10.0
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xloss_below_limit",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -309,14 +333,15 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -2.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
-        self.assertEqual(get_today_live_profit("LIVE"), -2.0)
-        self.assertFalse(arbitrage.daily_loss_limit_reached())
+        }, user_id=2)
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -2.0)
+        self.assertFalse(arbitrage.daily_loss_limit_reached(user_id=2))
 
     def test_live_loss_reaches_exact_limit_blocks_execution(self):
         """Requirement 16.B: LIVE loss reaching exact limit triggers breaker and blocks trade."""
         config.MAX_DAILY_LOSS_USDT = 10.0
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xloss_exact_limit",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -325,9 +350,9 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -10.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
-        self.assertEqual(get_today_live_profit("LIVE"), -10.0)
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        }, user_id=2)
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -10.0)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         mock_market = {
             "best_route": {
@@ -338,7 +363,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
                 "net_profit_usdt": 1.0,
             }
         }
-        res = arbitrage.execute_real_trade(mock_market, is_manual=True)
+        res = arbitrage.execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res["success"])
         self.assertIn("Daily net loss limit reached", res["skip_reason"])
 
@@ -346,6 +371,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         """Requirement 16.C: LIVE loss exceeding daily limit blocks dex_engine and live_executor."""
         config.MAX_DAILY_LOSS_USDT = 10.0
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xloss_exceeds_limit",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -354,10 +380,11 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "net_profit": -15.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
-        self.assertTrue(arbitrage.daily_loss_limit_reached())
+        }, user_id=2)
+        self.assertTrue(arbitrage.daily_loss_limit_reached(user_id=2))
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "amount_in": 5.0,
@@ -375,64 +402,76 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
 
     def test_multiple_negative_live_trades_accumulate_correctly(self):
         """Requirement 16.D: Multiple negative LIVE trades accumulate realized losses correctly."""
-        save_trade({"tx_hash": "0xtx1", "chain_id": 8453, "amount_in": 10.0, "net_profit": -0.50, "status": "CONFIRMED", "mode": "LIVE"})
-        save_trade({"tx_hash": "0xtx2", "chain_id": 8453, "amount_in": 10.0, "net_profit": -0.75, "status": "CONFIRMED", "mode": "LIVE"})
-        save_trade({"tx_hash": "0xtx3", "chain_id": 8453, "amount_in": 10.0, "net_profit": -1.25, "status": "CONFIRMED", "mode": "LIVE"})
-        self.assertEqual(get_today_live_profit("LIVE"), -2.50)
+        save_trade({"user_id": 2, "tx_hash": "0xtx1", "chain_id": 8453, "amount_in": 10.0, "net_profit": -0.50, "status": "CONFIRMED", "mode": "LIVE"}, user_id=2)
+        save_trade({"user_id": 2, "tx_hash": "0xtx2", "chain_id": 8453, "amount_in": 10.0, "net_profit": -0.75, "status": "CONFIRMED", "mode": "LIVE"}, user_id=2)
+        save_trade({"user_id": 2, "tx_hash": "0xtx3", "chain_id": 8453, "amount_in": 10.0, "net_profit": -1.25, "status": "CONFIRMED", "mode": "LIVE"}, user_id=2)
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), -2.50)
 
     def test_simulation_losses_do_not_trigger_live_breaker(self):
         """Requirement 16.F: Simulated/MOCK losses do not affect LIVE risk calculations."""
         config.MAX_DAILY_LOSS_USDT = 5.0
         # Massive simulation loss in MOCK mode
-        save_trade({"tx_hash": "0xmock_loss", "chain_id": 8453, "amount_in": 100.0, "net_profit": -50.0, "status": "CONFIRMED", "mode": "MOCK"})
-        self.assertEqual(get_today_live_profit("LIVE"), 0.0)
-        self.assertFalse(arbitrage.daily_loss_limit_reached())
+        save_trade({"user_id": 2, "tx_hash": "0xmock_loss", "chain_id": 8453, "amount_in": 100.0, "net_profit": -50.0, "status": "CONFIRMED", "mode": "MOCK"}, user_id=2)
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), 0.0)
+        self.assertFalse(arbitrage.daily_loss_limit_reached(user_id=2))
 
     def test_emergency_stop_api_auth_and_state_change(self):
         """Requirements 16.M, 16.N, 16.O: Emergency stop requires authentication and changes state."""
         # 1. Unauthenticated -> 401
+        self.client.delete_cookie("session_id")
+        self.client.environ_base.pop("HTTP_COOKIE", None)
         res_unauth = self.client.post("/api/emergency-stop", json={"active": True})
         self.assertEqual(res_unauth.status_code, 401)
 
-        # 2. Invalid token -> 403
+        # 2. Invalid session -> 401 or 403
         res_bad = self.client.post(
             "/api/emergency-stop",
-            headers={"Authorization": "Bearer wrong-token-xyz"},
+            headers={"Cookie": "session_id=wrong-token-xyz"},
             json={"active": True}
         )
-        self.assertEqual(res_bad.status_code, 403)
+        self.assertIn(res_bad.status_code, [401, 403])
+        self.client.set_cookie("session_id", self.raw_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.raw_token}"
 
-        # 3. Authorized -> 200 and toggles state
+        # 3. Authorized -> 200 and toggles user state without mutating global config
         res_ok = self.client.post(
             "/api/emergency-stop",
             headers=self.headers,
             json={"active": True}
         )
         self.assertEqual(res_ok.status_code, 200)
-        self.assertTrue(config.EMERGENCY_STOP)
         self.assertTrue(res_ok.get_json()["emergency_stop"])
+        self.assertTrue(bool(load_all_bot_settings(user_id=2).get("emergency_stop")))
 
     def test_emergency_stop_activation_disarms_and_cannot_auto_resume(self):
         """Requirement 16.P: Emergency Stop activation disarms live trading; clearing stop does NOT auto-resume."""
-        config.LIVE_TRADING_ARMED = True
-        save_bot_setting("live_trading_armed", True)
+        save_bot_setting("live_trading_armed", True, user_id=2)
 
         # Activate Emergency Stop
-        self.client.post("/api/emergency-stop", headers=self.headers, json={"active": True})
-        self.assertTrue(config.EMERGENCY_STOP)
-        self.assertFalse(config.LIVE_TRADING_ARMED)
+        res_on = self.client.post("/api/emergency-stop", headers=self.headers, json={"active": True})
+        self.assertEqual(res_on.status_code, 200)
+        self.assertTrue(res_on.get_json()["emergency_stop"])
+        self.assertFalse(res_on.get_json()["live_trading_armed"])
+        saved_on = load_all_bot_settings(user_id=2)
+        self.assertTrue(bool(saved_on.get("emergency_stop")))
+        self.assertFalse(bool(saved_on.get("live_trading_armed")))
 
         # Deactivate Emergency Stop
-        self.client.post("/api/emergency-stop", headers=self.headers, json={"active": False})
-        self.assertFalse(config.EMERGENCY_STOP)
+        res_off = self.client.post("/api/emergency-stop", headers=self.headers, json={"active": False})
+        self.assertEqual(res_off.status_code, 200)
+        self.assertFalse(res_off.get_json()["emergency_stop"])
         # CRITICAL: live trading must NOT automatically re-arm!
-        self.assertFalse(config.LIVE_TRADING_ARMED)
+        self.assertFalse(res_off.get_json()["live_trading_armed"])
+        saved_off = load_all_bot_settings(user_id=2)
+        self.assertFalse(bool(saved_off.get("emergency_stop")))
+        self.assertFalse(bool(saved_off.get("live_trading_armed")))
 
     def test_daily_boundary_timezone_behavior(self):
         """Requirement 16.R: Historical trades from yesterday do not count toward today's loss."""
         config.MAX_DAILY_LOSS_USDT = 5.0
         # Insert trade with yesterday's timestamp
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xyesterday_loss",
             "chain_id": 8453,
             "amount_in": 50.0,
@@ -440,16 +479,17 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
             "status": "CONFIRMED",
             "mode": "LIVE",
             "created_at": "2020-01-01 12:00:00"
-        })
+        }, user_id=2)
         # Today's profit ignores yesterday's trades
-        self.assertEqual(get_today_live_profit("LIVE"), 0.0)
-        self.assertFalse(arbitrage.daily_loss_limit_reached())
+        self.assertEqual(get_today_live_profit(mode="LIVE", user_id=2), 0.0)
+        self.assertFalse(arbitrage.daily_loss_limit_reached(user_id=2))
 
     def test_daily_loss_fix_preserves_live_trading_armed_requirement(self):
         """Requirement 16.S: Having zero daily loss does not bypass LIVE_TRADING_ARMED requirement."""
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
         res = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res.status_code, 400)

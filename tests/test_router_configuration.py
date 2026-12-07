@@ -46,7 +46,14 @@ class TestRouterConfiguration(unittest.TestCase):
         self.orig_token = getattr(config, "API_AUTH_TOKEN", "")
         if not config.API_AUTH_TOKEN:
             config.API_AUTH_TOKEN = "test_phase8_token"
-        self.auth_headers = {"Authorization": f"Bearer {config.API_AUTH_TOKEN}"}
+        from auth import create_test_session_headers
+        self.auth_token, self.auth_headers = create_test_session_headers(user_id=2)
+        self.client.set_cookie("session_id", self.auth_token)
+        import database
+        database.save_bot_setting("emergency_stop", False, user_id=2)
+        database.save_bot_setting("trading_mode", "MOCK", user_id=2)
+        database.save_bot_setting("live_trading_armed", False, user_id=2)
+        database.save_bot_setting("chain_id", 8453, user_id=2)
 
     def tearDown(self):
         config.set_active_chain(self.orig_chain_id)
@@ -56,6 +63,8 @@ class TestRouterConfiguration(unittest.TestCase):
         config.EMERGENCY_STOP = self.orig_emergency_stop
         config.LIVE_TRADING_ARMED = self.orig_armed
         config.API_AUTH_TOKEN = self.orig_token
+        import database
+        database.save_bot_setting("chain_id", 8453, user_id=2)
 
     # ------------------------------------------------------------------
     # 1. Address Validation Helper Tests
@@ -208,7 +217,7 @@ class TestRouterConfiguration(unittest.TestCase):
                 "is_profitable": True,
             }
         }
-        res = execute_real_trade(market, is_manual=True)
+        res = execute_real_trade(market, is_manual=True, user_id=2)
         self.assertFalse(res.get("success", False))
         self.assertIn("Arbitrage unavailable: fewer than two valid DEX routers configured.", res.get("skip_reason", ""))
 
@@ -265,7 +274,7 @@ class TestRouterConfiguration(unittest.TestCase):
     def test_api_verify_profit_blocked_on_base_sepolia(self):
         """API /api/trade/verify-profit returns arbitrage_available=False on Base Sepolia."""
         config.set_active_chain(84532)
-        res = self.client.post("/api/trade/verify-profit", json={"trade_amount": 5.0, "chain_id": 84532})
+        res = self.client.post("/api/trade/verify-profit", json={"trade_amount": 5.0, "chain_id": 84532}, headers=self.auth_headers)
         data = res.get_json()
         self.assertFalse(data.get("is_profitable"))
         self.assertFalse(data.get("arbitrage_available"))
@@ -293,8 +302,9 @@ class TestRouterConfiguration(unittest.TestCase):
         self.assertEqual(data.get("message"), "Arbitrage unavailable: fewer than two valid DEX routers configured.")
 
     def test_api_trade_rejects_base_sepolia_request(self):
-        """Requirement 2: /api/trade correctly rejects a Base Sepolia request when only one router exists."""
-        config.set_active_chain(84532)
+        """Requirement 2: /api/trade correctly rejects a Base Sepolia user chain when only one router exists."""
+        import database
+        database.save_bot_setting("chain_id", 84532, user_id=2)
         res = self.client.post(
             "/api/trade",
             json={"trade_amount": 5.0},

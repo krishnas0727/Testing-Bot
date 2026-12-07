@@ -10,7 +10,7 @@ import config
 import arbitrage
 from arbitrage import calculate_dynamic_trade_amount
 from dex_engine import simulate_atomic_arbitrage
-from database import get_total_trades, get_total_profit
+from database import get_total_trades, get_total_profit, create_database, save_bot_setting
 
 
 class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
@@ -30,6 +30,15 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
         config.MIN_PROFIT_USDT = 0.005
         arbitrage.last_trade_time = 0
         arbitrage.last_trade_key = None
+        arbitrage._user_last_trade.clear()
+        create_database()
+        save_bot_setting("chain_id", 8453, user_id=2)
+        save_bot_setting("symbol", "WETH/USDT", user_id=2)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("min_profit", 0.005, user_id=2)
+        save_bot_setting("max_price_impact_pct", 1.0, user_id=2)
 
     def tearDown(self):
         config.TRADING_MODE = self._orig_mode
@@ -40,6 +49,12 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
         config.set_active_chain(self._orig_chain)
         arbitrage.last_trade_time = 0
         arbitrage.last_trade_key = None
+        arbitrage._user_last_trade.clear()
+        save_bot_setting("chain_id", 8453, user_id=2)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("min_profit", 0.005, user_id=2)
 
     def test_dynamic_micro_sizing_helper(self):
         """Test calculate_dynamic_trade_amount handles micro-balances (0.05, 0.1, 0.2, etc.)."""
@@ -90,13 +105,15 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
             "is_profitable": False,
             "is_gas_acceptable": True,
         }
-        result = arbitrage.execute_real_trade(negative_route, is_manual=False)
+        result = arbitrage.execute_real_trade(negative_route, is_manual=False, user_id=2)
         self.assertFalse(result["success"])
         self.assertEqual(result["status"], "TRADE SKIPPED")
         self.assertIn("Unprofitable spread", result["skip_reason"])
 
     def test_zero_balance_shows_actual_required_amount(self):
         """Test diagnostic shows actual minimum required amount and never says 'Need at least $1.00' or 'Need $5'."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
         with patch.object(config, "TRADING_MODE", "LIVE"), patch.object(config, "LIVE_TRADING_ARMED", True), patch("wallet_manager.get_wallet_balances") as mock_wb:
             mock_wb.return_value = {
                 "is_connected": True,
@@ -115,7 +132,7 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
             }
 
             # Case A: with custom amount 5.0 requested (e.g. from UI preview)
-            result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=False)
+            result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=False, user_id=2)
             self.assertFalse(result["success"])
             self.assertEqual(result["status"], "INSUFFICIENT BALANCE")
             self.assertIn("INSUFFICIENT BALANCE", result["skip_reason"])
@@ -124,7 +141,7 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
             self.assertNotIn("Need at least $1.00", result["skip_reason"])
 
             # Case B: without custom amount
-            result_no_amt = arbitrage.execute_real_trade(profitable_route, custom_amount=None, is_manual=False)
+            result_no_amt = arbitrage.execute_real_trade(profitable_route, custom_amount=None, is_manual=False, user_id=2)
             self.assertFalse(result_no_amt["success"])
             self.assertIn("Need at least $0.0001 USDT/USDC", result_no_amt["skip_reason"])
             self.assertNotIn("Need $5", result_no_amt["skip_reason"])
@@ -132,6 +149,8 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
     def test_micro_balance_0_05_executes_dynamically(self):
         """Test wallet with $0.05 USDT executes dynamically using safe percentage without requiring $1 or $5."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
         mock_quotes = {
             "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2700.0},
             "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2800.0}
@@ -174,13 +193,15 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
             with patch("arbitrage.execute_atomic_trade") as mock_exec:
                 mock_exec.return_value = {"success": True, "trade": profitable_route, "tx_hash": "0xabc123"}
-                result = arbitrage.execute_real_trade(profitable_route, custom_amount=None, is_manual=True)
+                result = arbitrage.execute_real_trade(profitable_route, custom_amount=None, is_manual=True, user_id=2)
                 mock_exec.assert_called_once()
                 executed_plan = mock_exec.call_args[0][0]
                 self.assertAlmostEqual(executed_plan["amount_in"], 0.0475, places=4)
 
     def test_micro_balance_0_20_executes_dynamically(self):
         """Test wallet with $0.20 USDT executes dynamically using safe percentage (0.19 USDT)."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
         mock_quotes = {
             "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2700.0},
             "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2800.0}
@@ -223,13 +244,16 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
             with patch("arbitrage.execute_atomic_trade") as mock_exec:
                 mock_exec.return_value = {"success": True, "trade": profitable_route, "tx_hash": "0xdef456"}
-                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True)
+                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True, user_id=2)
                 mock_exec.assert_called_once()
                 executed_plan = mock_exec.call_args[0][0]
                 self.assertAlmostEqual(executed_plan["amount_in"], 0.1900, places=4)
 
     def test_micro_balance_0_01_executes_dynamically(self):
         """Test wallet with $0.01 USDT executes dynamically (0.0095 USDT) without requiring $1 or $5."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        save_bot_setting("min_profit", 0.0001, user_id=2)
         mock_quotes = {
             "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2700.0},
             "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2800.0}
@@ -272,13 +296,15 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
             with patch("arbitrage.execute_atomic_trade") as mock_exec:
                 mock_exec.return_value = {"success": True, "trade": profitable_route, "tx_hash": "0x111222"}
-                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True)
+                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True, user_id=2)
                 mock_exec.assert_called_once()
                 executed_plan = mock_exec.call_args[0][0]
                 self.assertAlmostEqual(executed_plan["amount_in"], 0.0095, places=4)
 
     def test_wallet_with_0_05_and_5_requested_dynamically_scales(self):
         """Test wallet with $0.05 and $5 requested dynamically scales to $0.0475 and never aborts with Need $5."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
         mock_quotes = {
             "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2700.0},
             "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2800.0}
@@ -318,13 +344,15 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
             with patch("arbitrage.execute_atomic_trade") as mock_exec:
                 mock_exec.return_value = {"success": True, "trade": profitable_route, "tx_hash": "0x333444"}
-                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True)
+                result = arbitrage.execute_real_trade(profitable_route, custom_amount=5.00, is_manual=True, user_id=2)
                 mock_exec.assert_called_once()
                 executed_plan = mock_exec.call_args[0][0]
                 self.assertAlmostEqual(executed_plan["amount_in"], 0.0475, places=4)
 
     def test_insufficient_gas_blocks_transaction(self):
         """Test that if wallet has tokens but insufficient ETH for gas, it blocks with INSUFFICIENT BALANCE."""
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
         with patch.object(config, "TRADING_MODE", "LIVE"), patch.object(config, "LIVE_TRADING_ARMED", True), patch("wallet_manager.get_wallet_balances") as mock_wb:
             mock_wb.return_value = {
                 "is_connected": True,
@@ -342,7 +370,7 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
                 "is_gas_acceptable": True,
             }
 
-            result = arbitrage.execute_real_trade(profitable_route, is_manual=False)
+            result = arbitrage.execute_real_trade(profitable_route, is_manual=False, user_id=2)
             self.assertFalse(result["success"])
             self.assertEqual(result["status"], "INSUFFICIENT BALANCE")
             self.assertIn("INSUFFICIENT BALANCE", result["skip_reason"])
@@ -378,8 +406,10 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
 
     def test_zero_faking_when_insufficient_balance(self):
         """Verify that insufficient balance does not fake or increment atomic trades or net profit."""
-        initial_trades = get_total_trades(mode="LIVE")
-        initial_profit = get_total_profit(mode="LIVE")
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        initial_trades = get_total_trades(user_id=2, mode="LIVE")
+        initial_profit = get_total_profit(user_id=2, mode="LIVE")
 
         with patch.object(config, "TRADING_MODE", "LIVE"), patch.object(config, "LIVE_TRADING_ARMED", True), patch("wallet_manager.get_wallet_balances") as mock_wb:
             mock_wb.return_value = {
@@ -395,11 +425,11 @@ class ProfitThresholdAndSkipReasonTests(unittest.TestCase):
                 "net_profit_usdt": 0.005,
                 "is_profitable": True,
             }
-            result = arbitrage.execute_real_trade(profitable_route, is_manual=False)
+            result = arbitrage.execute_real_trade(profitable_route, is_manual=False, user_id=2)
             self.assertEqual(result["status"], "INSUFFICIENT BALANCE")
 
-        after_trades = get_total_trades(mode="LIVE")
-        after_profit = get_total_profit(mode="LIVE")
+        after_trades = get_total_trades(user_id=2, mode="LIVE")
+        after_profit = get_total_profit(user_id=2, mode="LIVE")
         self.assertEqual(initial_trades, after_trades, "Total trades must not change on insufficient balance")
         self.assertEqual(initial_profit, after_profit, "Total profit must not change on insufficient balance")
 

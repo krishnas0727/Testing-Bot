@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 import database
 from app import app
+from auth import create_test_session_headers
 
 
 class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
@@ -36,13 +37,30 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         database.DATABASE_NAME = self.db_path
         database.create_database()
 
+        # Create active test user (User 1 is quarantined legacy owner)
+        conn = database.get_connection()
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO users (username, email, password_hash, role, is_active) VALUES ('test_truthful_treasury_user', 'truthful_treasury@test.local', 'fake_hash', 'trader', 1)")
+        self.user_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+        database.save_bot_setting("emergency_stop", False, user_id=self.user_id)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.user_id)
+
         self.client = app.test_client()
         app.config["TESTING"] = True
 
         self.test_token = "test-auth-token-treasury-phase5"
         self.orig_token = getattr(config, "API_AUTH_TOKEN", "")
         config.API_AUTH_TOKEN = self.test_token
-        self.headers = {"Authorization": f"Bearer {self.test_token}"}
+        self.raw_token, self.headers = create_test_session_headers(user_id=self.user_id)
+        self.client.set_cookie("session_id", self.raw_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.raw_token}"
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {self.test_token}" 
 
         self.orig_mode = getattr(config, "TRADING_MODE", "MOCK")
         config.TRADING_MODE = "LIVE"
@@ -84,7 +102,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
             "net_profit": profit,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
     def test_missing_wallet_or_contract_returns_not_configured_error(self):
         """Requirement 5: If real blockchain withdrawal cannot be performed, return clear error."""
@@ -156,7 +174,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
                 "recipient_address": self.SAMPLE_RECIPIENT,
                 "status": "CONFIRMED",
                 "mode": "LIVE"
-            })
+            }, user_id=self.user_id)
         self.assertIn("Cannot record withdrawal as CONFIRMED without a verified 66-character EVM transaction hash", str(ctx.exception))
 
         # 2. Database level guard: empty hash cannot be marked CONFIRMED
@@ -167,7 +185,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
                 "recipient_address": self.SAMPLE_RECIPIENT,
                 "status": "CONFIRMED",
                 "mode": "LIVE"
-            })
+            }, user_id=self.user_id)
 
         # 3. API level guard: passing a fake hash format is rejected with INVALID_TX_HASH
         res = self.client.post(
@@ -228,7 +246,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data["withdrawable_profit_usdt"], 60.0)
 
         # Verify database record
-        withdrawals = database.get_treasury_withdrawals(limit=1, mode="LIVE")
+        withdrawals = database.get_treasury_withdrawals(limit=1, mode="LIVE", user_id=self.user_id)
         self.assertEqual(len(withdrawals), 1)
         self.assertEqual(withdrawals[0]["tx_hash"], verified_hash)
         self.assertEqual(withdrawals[0]["status"], "CONFIRMED")
@@ -268,10 +286,10 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertIn("reverted on-chain", data["message"])
 
         # Check database: status is FAILED and total_withdrawn is NOT deducted
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 100.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 100.0)
 
-        withdrawals = database.get_treasury_withdrawals(limit=5, mode="LIVE")
+        withdrawals = database.get_treasury_withdrawals(limit=5, mode="LIVE", user_id=self.user_id)
         failed_records = [w for w in withdrawals if w["status"] == "FAILED"]
         self.assertEqual(len(failed_records), 1)
         self.assertEqual(failed_records[0]["tx_hash"], failed_tx_hash)
@@ -291,7 +309,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
             "net_profit": 50.0,
             "status": "CONFIRMED",
             "mode": "MOCK"
-        })
+        }, user_id=self.user_id)
 
         res = self.client.post(
             "/api/treasury/withdraw",
@@ -314,7 +332,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data["withdrawal"]["mode"], "MOCK")
 
         # Verify live withdrawable profit is NOT affected by simulation
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 0.0)
 
     def test_emergency_stop_blocks_live_withdrawal(self):
         """Emergency stop must block treasury withdrawal execution."""
@@ -366,7 +384,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data["status"], "INSUFFICIENT_CONTRACT_BALANCE")
         self.assertIn("Contract token balance", data["message"])
         # No withdrawal recorded, total withdrawn remains 0
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 0.0)
 
     def test_full_and_partial_simulated_withdrawal_accounting(self):
         """Verify full & partial withdrawal accounting in MOCK mode (exact user-reported bug scenario)."""
@@ -383,12 +401,12 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
             "net_profit": 0.0359,
             "status": "CONFIRMED",
             "mode": "MOCK"
-        })
+        }, user_id=self.user_id)
 
         # Initial state before any withdrawal
-        self.assertEqual(database.get_total_profit(mode="MOCK"), 0.0359)
-        self.assertEqual(database.get_total_withdrawn(mode="MOCK"), 0.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="MOCK"), 0.0359)
+        self.assertEqual(database.get_total_profit(mode="MOCK", user_id=self.user_id), 0.0359)
+        self.assertEqual(database.get_total_withdrawn(mode="MOCK", user_id=self.user_id), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="MOCK", user_id=self.user_id), 0.0359)
 
         # 1. Partial withdrawal of $0.0100
         res1 = self.client.post(
@@ -409,8 +427,8 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data1["withdrawable_profit_usdt"], 0.0259)
 
         # Verify DB directly
-        self.assertEqual(database.get_total_withdrawn(mode="MOCK"), 0.0100)
-        self.assertEqual(database.get_withdrawable_profit(mode="MOCK"), 0.0259)
+        self.assertEqual(database.get_total_withdrawn(mode="MOCK", user_id=self.user_id), 0.0100)
+        self.assertEqual(database.get_withdrawable_profit(mode="MOCK", user_id=self.user_id), 0.0259)
 
         # 2. Second withdrawal of remaining $0.0259 (Full withdrawal)
         res2 = self.client.post(
@@ -429,8 +447,8 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data2["withdrawable_profit_usdt"], 0.0)
 
         # Direct DB check: exactly 0.0 remaining
-        self.assertEqual(database.get_total_withdrawn(mode="MOCK"), 0.0359)
-        self.assertEqual(database.get_withdrawable_profit(mode="MOCK"), 0.0)
+        self.assertEqual(database.get_total_withdrawn(mode="MOCK", user_id=self.user_id), 0.0359)
+        self.assertEqual(database.get_withdrawable_profit(mode="MOCK", user_id=self.user_id), 0.0)
 
         # 3. Third withdrawal attempt when balance is 0.0 must be rejected
         res3 = self.client.post(
@@ -447,8 +465,8 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(res3.get_json()["status"], "INSUFFICIENT_PROFIT")
 
         # 4. Invariant: LIVE accounting must remain completely untouched (0.0)
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 0.0)
 
     @patch("dex_engine.rpc_call")
     def test_duplicate_confirmation_is_idempotent_and_never_double_deducts(self, mock_rpc):
@@ -517,8 +535,8 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         self.assertEqual(data["status"], "PENDING")
 
         # Must NOT deduct from withdrawable profit
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 50.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 50.0)
 
     def test_zero_on_chain_balance_reporting_and_separation(self):
         """Requirement 8: Keep on-chain balance separate and accurately report 0.0 when contract has no tokens."""

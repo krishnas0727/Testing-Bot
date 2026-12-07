@@ -17,6 +17,14 @@ class DEXSafetyGuardTests(unittest.TestCase):
         config.AUTO_TRADE_ENABLED = False
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        database.create_database()
+        database.save_bot_setting("chain_id", 8453, user_id=2)
+        database.save_bot_setting("symbol", "WETH/USDT", user_id=2)
+        database.save_bot_setting("trading_mode", "MOCK", user_id=2)
+        database.save_bot_setting("emergency_stop", False, user_id=2)
+        database.save_bot_setting("live_trading_armed", False, user_id=2)
+        database.save_bot_setting("max_price_impact_pct", 1.0, user_id=2)
+        arbitrage._user_last_trade.pop(2, None)
 
     def tearDown(self):
         config.TRADING_MODE = self._orig_mode
@@ -25,14 +33,29 @@ class DEXSafetyGuardTests(unittest.TestCase):
     def test_emergency_stop_blocks_execution(self):
         with tempfile.TemporaryDirectory() as data_dir:
             with patch.dict(os.environ, {"DATA_DIR": data_dir}, clear=False):
-                with patch.object(config, "EMERGENCY_STOP", True):
+                # 1. User-level emergency_stop=True blocks MOCK execution
+                database.save_bot_setting("emergency_stop", True, user_id=2)
+                result_mock = arbitrage.execute_real_trade({
+                    "buy_dex": "Uniswap_V2",
+                    "sell_dex": "SushiSwap_V2",
+                    "amount_in": 5.0,
+                    "net_profit_usdt": 0.25,
+                    "is_profitable": True,
+                }, user_id=2)
+                self.assertFalse(result_mock["success"])
+                self.assertEqual(result_mock["skip_reason"], "Emergency stop is active")
+
+                # 2. Global EMERGENCY_STOP=True blocks LIVE execution even if user emergency_stop=False
+                database.save_bot_setting("emergency_stop", False, user_id=2)
+                database.save_bot_setting("trading_mode", "LIVE", user_id=2)
+                with patch.object(config, "TRADING_MODE", "LIVE"), patch.object(config, "EMERGENCY_STOP", True):
                     result = arbitrage.execute_real_trade({
                         "buy_dex": "Uniswap_V2",
                         "sell_dex": "SushiSwap_V2",
-                        "amount_in": 100.0,
-                        "net_profit_usdt": 2.50,
+                        "amount_in": 5.0,
+                        "net_profit_usdt": 0.25,
                         "is_profitable": True,
-                    })
+                    }, user_id=2)
                     self.assertFalse(result["success"])
                     self.assertEqual(result["skip_reason"], "Emergency stop is active")
 
@@ -80,7 +103,7 @@ class DEXSafetyGuardTests(unittest.TestCase):
                 "net_profit_usdt": 2.50,
                 "max_price_impact_pct": 3.5,  # Exceeds 1.0% limit
                 "is_profitable": True,
-            })
+            }, user_id=2)
             self.assertFalse(result["success"])
             self.assertIn("Price impact", result["skip_reason"])
 
@@ -94,7 +117,7 @@ class DEXSafetyGuardTests(unittest.TestCase):
                         "amount_in": 100.0,
                         "net_profit_usdt": 1.5,
                         "is_profitable": True,
-                    })
+                    }, user_id=2)
                     self.assertFalse(result["success"])
                     self.assertIn("Daily net loss", result["skip_reason"])
 

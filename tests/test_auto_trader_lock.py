@@ -408,10 +408,10 @@ class TestAutoTraderLock(unittest.TestCase):
             "gas_cost_usdt": 10.0,
             "status": "REVERTED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
 
         from app import daily_loss_limit_reached
-        self.assertTrue(daily_loss_limit_reached())
+        self.assertTrue(daily_loss_limit_reached(user_id=1))
 
     def test_lock_recovery_does_not_reset_risk_state(self):
         """Requirement 17: Recovering a stale lock preserves risk ledger, emergency stop, and arming."""
@@ -431,7 +431,7 @@ class TestAutoTraderLock(unittest.TestCase):
             "gas_cost_usdt": 5.0,
             "status": "REVERTED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
 
         # Simulate stale lock
         dead_pid = 99999999
@@ -444,7 +444,7 @@ class TestAutoTraderLock(unittest.TestCase):
         # Invariants must remain intact
         self.assertTrue(config.EMERGENCY_STOP)
         self.assertTrue(config.LIVE_TRADING_ARMED)
-        self.assertEqual(database.get_today_live_profit(), -50.0)
+        self.assertEqual(database.get_today_live_profit(user_id=1), -50.0)
 
         release_auto_trader_lock(self.lock_path)
 

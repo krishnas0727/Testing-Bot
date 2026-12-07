@@ -5,6 +5,7 @@
 
 import os
 import re
+import secrets
 from typing import Dict, Any, Optional, List, Tuple
 
 def load_and_sanitize_dotenv(dotenv_path: Optional[str] = None):
@@ -521,6 +522,62 @@ HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "5000"))
 DEBUG = os.getenv("DEBUG", "false").lower() == "true"
 API_AUTH_TOKEN = os.getenv("API_AUTH_TOKEN", "").strip()
+
+def is_production_mode() -> bool:
+    env = os.getenv("ENVIRONMENT", "").strip().lower()
+    flask_env = os.getenv("FLASK_ENV", "").strip().lower()
+    return env == "production" or flask_env == "production"
+
+IS_PRODUCTION = is_production_mode()
+
+def _validate_and_load_secret_key() -> str:
+    secret = os.getenv("SECRET_KEY", "").strip()
+    placeholder_secrets = {
+        "change-this-in-production", "secret", "default", "secret_key",
+        "secretkey", "12345678", "password", "supersecret", "admin"
+    }
+    if IS_PRODUCTION:
+        if not secret or len(secret) < 32 or secret.lower() in placeholder_secrets:
+            raise RuntimeError(
+                "CRITICAL SECURITY CONFIGURATION ERROR: Running in production with missing, "
+                "weak, or placeholder SECRET_KEY. You must configure a secure, random SECRET_KEY "
+                "of at least 32 characters in environment variables."
+            )
+        return secret
+    if not secret:
+        # Persist dev-only fallback secret under data/ so dev restarts don't invalidate open browser CSRF tokens
+        dev_secret_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", ".dev_secret_key")
+        try:
+            if os.path.exists(dev_secret_path):
+                with open(dev_secret_path, "r", encoding="utf-8") as f:
+                    cached = f.read().strip()
+                if len(cached) >= 32 and cached.lower() not in placeholder_secrets:
+                    return cached
+            secret = secrets.token_hex(32)
+            os.makedirs(os.path.dirname(dev_secret_path), exist_ok=True)
+            with open(dev_secret_path, "w", encoding="utf-8") as f:
+                f.write(secret)
+        except Exception:
+            secret = secrets.token_hex(32)
+    return secret
+
+SECRET_KEY = _validate_and_load_secret_key()
+SESSION_COOKIE_NAME = "session_id"
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_SECURE = IS_PRODUCTION
+TRUSTED_PROXIES = [p.strip() for p in os.getenv("TRUSTED_PROXIES", "").split(",") if p.strip()]
+
+# Explicit Allowed Origins Whitelist (Never uses request.host_url or Host headers)
+_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5000,http://127.0.0.1:5000").split(",")
+ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in _raw_origins if o.strip()}
+
+AUTH_MAX_LOGIN_ATTEMPTS_PER_IP = int(os.getenv("AUTH_MAX_LOGIN_ATTEMPTS_PER_IP", "20"))
+AUTH_MAX_LOGIN_ATTEMPTS_PER_USER_IP = int(os.getenv("AUTH_MAX_LOGIN_ATTEMPTS_PER_USER_IP", "5"))
+AUTH_MAX_REGISTRATION_ATTEMPTS_PER_IP = int(os.getenv("AUTH_MAX_REGISTRATION_ATTEMPTS_PER_IP", "3"))
+AUTH_LOGIN_WINDOW_SECONDS = int(os.getenv("AUTH_LOGIN_WINDOW_SECONDS", "900"))
+AUTH_REGISTRATION_WINDOW_SECONDS = int(os.getenv("AUTH_REGISTRATION_WINDOW_SECONDS", "3600"))
+
 
 
 # ============================================================

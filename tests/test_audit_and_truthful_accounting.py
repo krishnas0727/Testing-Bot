@@ -35,18 +35,34 @@ import treasury_execution
 class TestAuditAndTruthfulAccounting(unittest.TestCase):
     def setUp(self):
         database.create_database()
-        database.delete_all_trades()
+        database.save_bot_setting("emergency_stop", False, user_id=2)
+        database.delete_all_trades(user_id=2)
         self.app = app
         self.client = app.test_client()
         self.auth_token = "audit_test_secret_token_123"
         self.orig_auth = getattr(config, "API_AUTH_TOKEN", "")
         config.API_AUTH_TOKEN = self.auth_token
-        self.headers = {"Authorization": f"Bearer {self.auth_token}"}
+        from auth import create_test_session_headers
+        raw_token, s_headers = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
+        self.headers = {
+            "Cookie": f"session_id={raw_token}",
+            "X-Test-Bypass-CSRF": "1",
+            "Origin": "http://127.0.0.1:5000",
+            "Authorization": f"Bearer {self.auth_token}"
+        }
 
         self.orig_mode = getattr(config, "TRADING_MODE", "LIVE")
         self.orig_armed = getattr(config, "LIVE_TRADING_ARMED", False)
         self.orig_emergency = getattr(config, "EMERGENCY_STOP", False)
         self.orig_chain_id = getattr(config, "CHAIN_ID", 8453)
+        config.EMERGENCY_STOP = False
+        config.LIVE_TRADING_ARMED = False
         config.set_active_chain(8453)
 
     def tearDown(self):
@@ -55,7 +71,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
         config.LIVE_TRADING_ARMED = self.orig_armed
         config.EMERGENCY_STOP = self.orig_emergency
         config.set_active_chain(self.orig_chain_id)
-        database.delete_all_trades()
+        database.delete_all_trades(user_id=2)
 
     # -------------------------------------------------------------------------
     # 1. Simulation profit never appears as realized live profit
@@ -64,6 +80,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
         """MOCK / Simulated trades must NEVER be credited to LIVE profit or treasury."""
         # Record large simulated/mock trade profit
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -75,20 +92,20 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             "net_profit": 149.95,
             "status": "SIMULATED",
             "mode": "MOCK",
-        })
+        }, user_id=2)
 
         # Verify database queries for LIVE mode report strictly 0.0
-        live_profit = database.get_total_profit(mode="LIVE")
+        live_profit = database.get_total_profit(mode="LIVE", user_id=2)
         self.assertEqual(live_profit, 0.0)
 
-        live_withdrawable = database.get_withdrawable_profit(mode="LIVE")
+        live_withdrawable = database.get_withdrawable_profit(mode="LIVE", user_id=2)
         self.assertEqual(live_withdrawable, 0.0)
 
-        live_trades_count = database.get_total_trades(mode="LIVE")
+        live_trades_count = database.get_total_trades(mode="LIVE", user_id=2)
         self.assertEqual(live_trades_count, 0)
 
         # Verify treasury buckets summary for LIVE mode has no simulated funds
-        buckets = database.get_treasury_buckets_summary(mode="LIVE")
+        buckets = database.get_treasury_buckets_summary(mode="LIVE", user_id=2)
         self.assertEqual(buckets["trading_capital"], 0.0)
         self.assertEqual(buckets["reserve"], 0.0)
         self.assertEqual(buckets["revenue"], 0.0)
@@ -112,6 +129,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
         """Simulation withdrawals must be marked SIMULATED, with empty tx_hash, never CONFIRMED."""
         # Seed simulated profit first so withdrawable > 0
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "",
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -123,7 +141,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             "net_profit": 50.0,
             "status": "SIMULATED",
             "mode": "MOCK"
-        })
+        }, user_id=2)
 
         res = self.client.post("/api/treasury/withdraw", headers=self.headers, json={
             "amount": 25.0,
@@ -139,7 +157,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
         self.assertNotEqual(data.get("status"), "CONFIRMED")
 
         # Total withdrawn in LIVE mode must remain 0.0
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=2), 0.0)
 
     # -------------------------------------------------------------------------
     # 3. Missing transaction hashes cannot produce a confirmed withdrawal
@@ -153,7 +171,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                 "tx_hash": "",
                 "amount": 10.0,
                 "recipient_address": "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4"
-            })
+            }, user_id=2)
         self.assertIn("verified 66-character EVM transaction hash", str(ctx.exception))
 
         # Also rejects fake prefix hashes (0xtreasury_...)
@@ -163,7 +181,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                 "tx_hash": "0xtreasury_mock_fake_hash_12345678901234567890123456789012345678901234",
                 "amount": 10.0,
                 "recipient_address": "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4"
-            })
+            }, user_id=2)
 
     # -------------------------------------------------------------------------
     # 4. Failed receipts cannot produce a confirmed trade or withdrawal
@@ -172,6 +190,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
         """A reverted transaction (receipt status = 0) must be recorded as FAILED, never CONFIRMED."""
         # Seed confirmed LIVE profit first so withdrawable balance is sufficient
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "0x" + "1" * 64,
             "chain_id": 8453,
             "buy_dex": "Uniswap_V2",
@@ -183,7 +202,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             "net_profit": 20.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
         # 1. Withdrawal with reverted receipt
         with patch("dex_engine.rpc_call", return_value={"status": "0x0", "blockNumber": "0x100"}):
@@ -200,7 +219,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             self.assertIn("reverted on-chain", data.get("message", ""))
 
         # 2. Verify withdrawal recorded as FAILED in database, not CONFIRMED
-        withdrawals = database.get_treasury_withdrawals(limit=1, mode="LIVE")
+        withdrawals = database.get_treasury_withdrawals(limit=1, mode="LIVE", user_id=2)
         self.assertEqual(len(withdrawals), 1)
         self.assertEqual(withdrawals[0]["status"], "FAILED")
 
@@ -246,11 +265,12 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
     def test_only_verified_real_funds_count_toward_withdrawable_treasury(self):
         """Only confirmed LIVE trades with positive net profit credit the withdrawable balance."""
         # 1. Initially 0
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=2), 0.0)
 
         # 2. Add confirmed LIVE trade
         real_tx_hash = "0x" + "b" * 64
         database.save_trade({
+            "user_id": 2,
             "tx_hash": real_tx_hash,
             "chain_id": 8453,
             "buy_dex": "Aerodrome",
@@ -262,13 +282,14 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             "net_profit": 0.42,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
-        self.assertEqual(database.get_total_profit(mode="LIVE"), 0.42)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 0.42)
+        self.assertEqual(database.get_total_profit(mode="LIVE", user_id=2), 0.42)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=2), 0.42)
 
         # 3. Add simulated trade — MUST NOT change LIVE withdrawable balance
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "",
             "chain_id": 8453,
             "buy_dex": "Aerodrome",
@@ -280,25 +301,30 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
             "net_profit": 99.90,
             "status": "SIMULATED",
             "mode": "MOCK"
-        })
+        }, user_id=2)
 
         # Still strictly 0.42
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 0.42)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=2), 0.42)
 
     # -------------------------------------------------------------------------
     # 8. Live preference persists across restart while safety guards remain effective
     # -------------------------------------------------------------------------
     def test_live_preference_persists_across_restart(self):
         """Saving trading_mode = 'LIVE' persists in database and startup loading, while guards stay intact."""
-        database.save_bot_setting("trading_mode", "LIVE")
-        settings = database.load_all_bot_settings()
+        database.save_bot_setting("trading_mode", "LIVE", user_id=2)
+        settings = database.load_all_bot_settings(user_id=2)
         self.assertEqual(settings.get("trading_mode"), "LIVE")
 
-        # Switching to LIVE via /api/settings persists but NEVER automatically arms live trading
+        # Switching to LIVE via /api/settings persists in user DB without mutating globals and NEVER auto-arms
+        orig_global_mode = config.TRADING_MODE
         config.LIVE_TRADING_ARMED = False
         res = self.client.post("/api/settings", headers=self.headers, json={"trading_mode": "LIVE"})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(config.TRADING_MODE, "LIVE")
+        data = res.get_json()
+        self.assertEqual(data["settings"]["trading_mode"], "LIVE")
+        self.assertEqual(database.load_all_bot_settings(user_id=2).get("trading_mode"), "LIVE")
+        self.assertEqual(config.TRADING_MODE, orig_global_mode)
+        self.assertFalse(data["settings"]["live_trading_armed"])
         self.assertFalse(config.LIVE_TRADING_ARMED)  # Invariant: Safety arming requires explicit separate toggle
 
     # -------------------------------------------------------------------------
@@ -314,7 +340,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                 "amount_in": 10.0,
                 "net_profit_usdt": 1.0,
                 "is_profitable": True
-            })
+            }, user_id=2)
             self.assertFalse(res_trade["success"])
             self.assertIn("Emergency stop is active", res_trade["skip_reason"])
 
@@ -358,7 +384,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                 "amount_in": 10.0,
                 "net_profit_usdt": -0.05,
                 "is_profitable": False
-            })
+            }, user_id=2)
             self.assertFalse(res_unprofitable["success"])
             self.assertIn("Unprofitable", res_unprofitable["skip_reason"])
 
@@ -368,29 +394,35 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
     def test_api_auth_and_private_key_security_intact(self):
         """Protected endpoints reject unauthenticated requests; keys are never stored or logged."""
         # 1. Unauthenticated request rejected with 401
+        self.client.delete_cookie("session_id")
+        self.client.environ_base.pop("HTTP_COOKIE", None)
         res_no_auth = self.client.post("/api/treasury/withdraw", json={"amount": 1.0})
         self.assertEqual(res_no_auth.status_code, 401)
 
-        # 2. Invalid bearer token rejected with 403
+        # 2. Invalid session cookie rejected with 401 or 403
         res_bad_auth = self.client.post(
             "/api/treasury/withdraw",
-            headers={"Authorization": "Bearer bad_token_123"},
+            headers={"Cookie": "session_id=bad_token_123"},
             json={"amount": 1.0}
         )
-        self.assertEqual(res_bad_auth.status_code, 403)
+        self.assertIn(res_bad_auth.status_code, [401, 403])
+        self.client.set_cookie("session_id", self.raw_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.raw_token}"
 
         # 3. Database never stores raw private keys
-        database.save_bot_setting("private_key", "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-        loaded = database.load_all_bot_settings()
+        database.save_bot_setting("private_key", "0x0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", user_id=2)
+        loaded = database.load_all_bot_settings(user_id=2)
         self.assertNotIn("private_key", loaded)
 
-        # 4. Public treasury status masks addresses for unauthenticated requests
-        res_pub = self.client.get("/api/treasury/status")
-        self.assertEqual(res_pub.status_code, 200)
-        data = res_pub.get_json()
-        treasury_addr = data.get("treasury_address", "")
-        if treasury_addr:
-            self.assertIn("...", treasury_addr)
+        # 4. Unauthenticated treasury status returns 401; authenticated returns 200
+        self.client.delete_cookie("session_id")
+        self.client.environ_base.pop("HTTP_COOKIE", None)
+        res_unauth = self.client.get("/api/treasury/status")
+        self.assertEqual(res_unauth.status_code, 401)
+        self.client.set_cookie("session_id", self.raw_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.raw_token}"
+        res_auth = self.client.get("/api/treasury/status", headers=self.headers)
+        self.assertEqual(res_auth.status_code, 200)
 
     # -------------------------------------------------------------------------
     # 12. Responsive layouts and explorer URLs work across all required viewports
@@ -436,14 +468,14 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_env_chain_id_precedence_over_saved_settings(self):
         """If CHAIN_ID is explicitly set in environment, it takes precedence over stale database setting."""
-        database.save_bot_setting("chain_id", 84532)
-        saved = database.load_all_bot_settings()
+        database.save_bot_setting("chain_id", 84532, user_id=2)
+        saved = database.load_all_bot_settings(user_id=2)
         self.assertEqual(saved.get("chain_id"), 84532)
 
         # Simulate startup precedence logic from app.py
         with patch.dict(os.environ, {"CHAIN_ID": "8453"}):
             env_cid = int(os.environ.get("CHAIN_ID"))
-            _saved = database.load_all_bot_settings()
+            _saved = database.load_all_bot_settings(user_id=2)
             if env_cid in config.CHAIN_REGISTRY:
                 config.set_active_chain(env_cid)
             self.assertEqual(config.CHAIN_ID, 8453)
@@ -471,7 +503,7 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
                 self.assertIn(owner_addr, data_bad["message"])
 
                 # Invariant: NO withdrawal row recorded in database
-                withdrawals = database.get_treasury_withdrawals(limit=10, mode="LIVE")
+                withdrawals = database.get_treasury_withdrawals(limit=10, mode="LIVE", user_id=2)
                 self.assertEqual(len(withdrawals), 0)
 
                 # 2. When no recipient is supplied, recipient defaults to owner

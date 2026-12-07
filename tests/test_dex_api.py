@@ -9,6 +9,7 @@ import database
 
 class DEXApiTests(unittest.TestCase):
     def setUp(self):
+        database.create_database()
         self.client = app.test_client()
         self.client.testing = True
         self.test_token = "dex-api-test-token"
@@ -21,9 +22,21 @@ class DEXApiTests(unittest.TestCase):
         config.TRADING_MODE = "MOCK"
         config.EMERGENCY_STOP = False
         config.API_AUTH_TOKEN = self.test_token
+        from auth import create_test_session_headers
+        raw_token, _ = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
         self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {self.test_token}"
         config.WALLET_ADDRESS = ""
-        database.save_bot_setting("wallet_address", "")
+        database.save_bot_setting("wallet_address", "", user_id=2)
+        database.save_bot_setting("emergency_stop", False, user_id=2)
+        database.save_bot_setting("trading_mode", "MOCK", user_id=2)
+        database.save_bot_setting("chain_id", 8453, user_id=2)
+        config.set_active_chain(8453)
 
     def tearDown(self):
         config.API_AUTH_TOKEN = self.orig_token
@@ -114,7 +127,7 @@ class DEXApiTests(unittest.TestCase):
         # 1. Disconnected wallet test
         orig_wallet = config.WALLET_ADDRESS
         config.WALLET_ADDRESS = ""
-        database.save_bot_setting("wallet_address", "")
+        database.save_bot_setting("wallet_address", "", user_id=2)
         try:
             res = self.client.get("/api/market")
             if res.status_code == 200:
@@ -124,7 +137,7 @@ class DEXApiTests(unittest.TestCase):
                 self.assertEqual(summary["total_trades"], 0)
         finally:
             config.WALLET_ADDRESS = orig_wallet
-            database.save_bot_setting("wallet_address", orig_wallet)
+            database.save_bot_setting("wallet_address", orig_wallet, user_id=2)
 
         # 2. Emergency stop active test
         self.client.post("/api/emergency-stop", json={"active": True})
@@ -141,17 +154,19 @@ class DEXApiTests(unittest.TestCase):
         import database
         # Insert a simulated trade and a live trade
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "0xsimulated123",
             "mode": "SIMULATION",
             "net_profit": 1.5,
             "status": "CONFIRMED"
-        })
+        }, user_id=2)
         database.save_trade({
+            "user_id": 2,
             "tx_hash": "0xlive456",
             "mode": "LIVE",
             "net_profit": 2.5,
             "status": "CONFIRMED"
-        })
+        }, user_id=2)
 
         live_res = self.client.get("/api/trades?mode=LIVE").get_json()
         sim_res = self.client.get("/api/trades?mode=SIMULATION").get_json()
@@ -166,7 +181,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertNotIn("0xlive456", sim_hashes)
 
         # Clean up
-        database.delete_all_trades()
+        database.delete_all_trades(user_id=2)
 
     def test_wallet_connect_and_disconnect(self):
         # Test valid connect
@@ -178,10 +193,9 @@ class DEXApiTests(unittest.TestCase):
         self.assertTrue(data["success"])
         self.assertEqual(data["wallet"]["wallet_address"], "0x71C8BF422005A3Db0782F434914f6b15Ac5c0c6E")
         self.assertTrue(data["wallet"]["is_connected"])
-        self.assertEqual(config.WALLET_ADDRESS, "0x71C8BF422005A3Db0782F434914f6b15Ac5c0c6E")
 
-        # Verify persistence in SQLite bot_settings
-        saved_settings = database.load_all_bot_settings()
+        # Verify persistence in SQLite bot_settings (per-user isolation; no global config.WALLET_ADDRESS)
+        saved_settings = database.load_all_bot_settings(user_id=2)
         self.assertEqual(saved_settings.get("wallet_address"), "0x71C8BF422005A3Db0782F434914f6b15Ac5c0c6E")
 
         # Test disconnect
@@ -190,8 +204,7 @@ class DEXApiTests(unittest.TestCase):
         dc_data = res_dc.get_json()
         self.assertTrue(dc_data["success"])
         self.assertFalse(dc_data["wallet"]["is_connected"])
-        self.assertEqual(config.WALLET_ADDRESS, "")
-        saved_settings_dc = database.load_all_bot_settings()
+        saved_settings_dc = database.load_all_bot_settings(user_id=2)
         self.assertEqual(saved_settings_dc.get("wallet_address"), "")
 
         # Test /api/market synchronizes address query param across workers
@@ -220,25 +233,28 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("USDT", base_info["tokens"])
 
     def test_chain_switch_endpoint(self):
-        """Test on-the-fly network switching via /api/chain/switch."""
+        """Test on-the-fly network switching via /api/chain/switch without mutating global config.CHAIN_ID."""
+        orig_global_cid = config.CHAIN_ID
         # Switch to Arbitrum (42161)
         res_arb = self.client.post("/api/chain/switch", json={"chain_id": 42161})
         self.assertEqual(res_arb.status_code, 200)
         data_arb = res_arb.get_json()
         self.assertTrue(data_arb["success"])
         self.assertEqual(data_arb["chain_id"], 42161)
-        self.assertEqual(config.CHAIN_ID, 42161)
+        self.assertEqual(database.load_all_bot_settings(user_id=2).get("chain_id"), 42161)
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
         # Switch to Polygon (137)
         res_poly = self.client.post("/api/chain/switch", json={"chain_id": 137})
         self.assertEqual(res_poly.status_code, 200)
-        self.assertEqual(config.CHAIN_ID, 137)
+        self.assertEqual(database.load_all_bot_settings(user_id=2).get("chain_id"), 137)
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
         # Switch back to Base L2 (8453)
         res_base = self.client.post("/api/chain/switch", json={"chain_id": 8453})
         self.assertEqual(res_base.status_code, 200)
-        self.assertEqual(config.CHAIN_ID, 8453)
-        self.assertEqual(config.DEFAULT_CHAIN, "base")
+        self.assertEqual(database.load_all_bot_settings(user_id=2).get("chain_id"), 8453)
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
         # Test invalid chain rejection
         res_invalid = self.client.post("/api/chain/switch", json={"chain_id": 999999})
@@ -277,7 +293,8 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
             data = res.get_json()
             self.assertTrue(data["success"])
-            self.assertEqual(config.SYMBOL, "WETH/USDT")
+            self.assertEqual(data["symbol"], "WETH/USDT")
+            self.assertEqual(database.load_all_bot_settings(user_id=2).get("symbol"), "WETH/USDT")
         finally:
             config.SYMBOL = orig_symbol
 
@@ -479,16 +496,17 @@ class DEXApiTests(unittest.TestCase):
             config.ARBITRAGE_CONTRACT_ADDRESS = orig_addr
 
     def test_settings_private_key_handling(self):
-        """Verify saving and clearing private_key in /api/settings."""
+        """Verify /api/settings rejects private_key submission and safely clears legacy key."""
         test_pk = "0x" + "1" * 64
         try:
             res = self.client.post("/api/settings", json={"private_key": test_pk})
-            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.status_code, 400)
             data = res.get_json()
-            self.assertTrue(data["settings"]["has_private_key"])
-            self.assertEqual(config.PRIVATE_KEY, test_pk)
+            self.assertFalse(data["success"])
+            self.assertNotIn(test_pk, res.get_data(as_text=True))
 
             # Clear private key
+            config.PRIVATE_KEY = test_pk
             res_clear = self.client.post("/api/settings", json={"private_key": ""})
             self.assertEqual(res_clear.status_code, 200)
             data_clear = res_clear.get_json()

@@ -23,26 +23,47 @@ class TestLiveTradingArming(unittest.TestCase):
         self.auth_token = "test-secret-token-live-arming-12345"
         config.API_AUTH_TOKEN = self.auth_token
         os.environ["API_AUTH_TOKEN"] = self.auth_token
-        self.headers = {"Authorization": f"Bearer {self.auth_token}"}
+        from auth import create_test_session_headers
+        raw_token, s_headers = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
+        self.headers = {
+            "Cookie": f"session_id={raw_token}",
+            "X-Test-Bypass-CSRF": "1",
+            "Origin": "http://127.0.0.1:5000",
+            "Authorization": f"Bearer {self.auth_token}"
+        }
 
         # Reset states to clean defaults before each test
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
-        save_bot_setting("trading_mode", "MOCK")
-        save_bot_setting("live_trading_armed", False)
-        save_bot_setting("emergency_stop", False)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("chain_id", 8453, user_id=2)
+        save_bot_setting("symbol", "WETH/USDT", user_id=2)
 
     def tearDown(self):
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("chain_id", 8453, user_id=2)
 
     def test_live_not_armed_trade_rejected_via_api(self):
         """Requirement 10.1: LIVE + not armed = trade rejected via API."""
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
         res = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res.status_code, 400)
@@ -56,6 +77,8 @@ class TestLiveTradingArming(unittest.TestCase):
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
         mock_market = {
             "best_route": {
@@ -66,7 +89,7 @@ class TestLiveTradingArming(unittest.TestCase):
                 "net_profit_usdt": 1.5,
             }
         }
-        result = arbitrage.execute_real_trade(mock_market, is_manual=True)
+        result = arbitrage.execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(result["success"])
         self.assertEqual(result["status"], "TRADE SKIPPED")
         self.assertIn("not armed", result["skip_reason"].lower())
@@ -76,6 +99,9 @@ class TestLiveTradingArming(unittest.TestCase):
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
 
         res = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         data = res.get_json()
@@ -112,9 +138,9 @@ class TestLiveTradingArming(unittest.TestCase):
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
     def test_emergency_stop_disarms_live_trading(self):
-        """Activating emergency stop automatically disarms live trading."""
-        config.LIVE_TRADING_ARMED = True
-        save_bot_setting("live_trading_armed", True)
+        """Activating emergency stop automatically disarms live trading for the user without mutating global config."""
+        config.LIVE_TRADING_ARMED = False
+        save_bot_setting("live_trading_armed", True, user_id=2)
 
         res = self.client.post(
             "/api/emergency-stop",
@@ -122,7 +148,14 @@ class TestLiveTradingArming(unittest.TestCase):
             json={"active": True}
         )
         self.assertEqual(res.status_code, 200)
-        self.assertTrue(config.EMERGENCY_STOP)
+        data = res.get_json()
+        self.assertTrue(data["emergency_stop"])
+        self.assertFalse(data["live_trading_armed"])
+        saved = load_all_bot_settings(user_id=2)
+        self.assertTrue(bool(saved.get("emergency_stop")))
+        self.assertFalse(bool(saved.get("live_trading_armed")))
+        # Per-user HTTP action must NOT mutate shared config globals
+        self.assertFalse(config.EMERGENCY_STOP)
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
     def test_changing_mode_to_live_does_not_arm(self):
@@ -157,34 +190,38 @@ class TestLiveTradingArming(unittest.TestCase):
     def test_restart_does_not_silently_arm(self):
         """Requirement 10.5: Restart does not silently arm even if DB has armed=True."""
         # Simulate previous run that wrote live_trading_armed = True to DB
-        save_bot_setting("live_trading_armed", True)
-        settings = load_all_bot_settings()
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        settings = load_all_bot_settings(user_id=2)
         self.assertTrue(bool(settings.get("live_trading_armed")))
 
         # Simulate application reboot startup logic
         config.LIVE_TRADING_ARMED = False
         try:
-            save_bot_setting("live_trading_armed", False)
+            save_bot_setting("live_trading_armed", False, user_id=2)
         except Exception:
             pass
 
         self.assertFalse(config.LIVE_TRADING_ARMED)
-        refreshed_settings = load_all_bot_settings()
+        refreshed_settings = load_all_bot_settings(user_id=2)
         self.assertFalse(bool(refreshed_settings.get("live_trading_armed")))
 
     def test_arm_requires_authentication(self):
         """Requirement 4: Only an authenticated request can arm live trading."""
-        # Unauthenticated request (no token)
+        # Unauthenticated request (no token/cookie)
+        self.client.delete_cookie("session_id")
+        self.client.environ_base.pop("HTTP_COOKIE", None)
         res = self.client.post("/api/trade/arm", json={"arm": True, "confirm_live": True})
         self.assertEqual(res.status_code, 401)
 
-        # Invalid token
+        # Invalid token / cookie
         res2 = self.client.post(
             "/api/trade/arm",
-            headers={"Authorization": "Bearer wrong-token"},
+            headers={"Cookie": "session_id=invalid-session-token"},
             json={"arm": True, "confirm_live": True}
         )
-        self.assertEqual(res2.status_code, 403)
+        self.assertIn(res2.status_code, [401, 403])
+        self.client.set_cookie("session_id", self.raw_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.raw_token}"
 
     def test_arm_requires_explicit_confirmation(self):
         """Requirement 5: Arming requires explicit confirmation (confirm_live=True)."""
@@ -212,11 +249,14 @@ class TestLiveTradingArming(unittest.TestCase):
         data2 = res2.get_json()
         self.assertTrue(data2["success"])
         self.assertEqual(data2["status"], "ARMED")
-        self.assertTrue(config.LIVE_TRADING_ARMED)
+        self.assertTrue(data2["live_trading_armed"])
+        self.assertTrue(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
+        # Per-user arming must NOT mutate shared global config.LIVE_TRADING_ARMED
+        self.assertFalse(config.LIVE_TRADING_ARMED)
 
     def test_disarm_endpoint_works_without_confirmation(self):
-        """Disarming live trading is always permitted."""
-        config.LIVE_TRADING_ARMED = True
+        """Disarming live trading is always permitted and updates user DB without mutating globals."""
+        save_bot_setting("live_trading_armed", True, user_id=2)
 
         res = self.client.post(
             "/api/trade/arm",
@@ -227,6 +267,8 @@ class TestLiveTradingArming(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data["success"])
         self.assertEqual(data["status"], "DISARMED")
+        self.assertFalse(data["live_trading_armed"])
+        self.assertFalse(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
     def test_mock_mode_with_armed_state_never_executes_live(self):
@@ -260,8 +302,9 @@ class TestLiveTradingArming(unittest.TestCase):
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
 
-        # 1. Arm with explicit confirmation
+        # 1. Arm with explicit confirmation (stored per-user, global config untouched)
         res = self.client.post(
             "/api/trade/arm",
             headers=self.headers,
@@ -269,15 +312,16 @@ class TestLiveTradingArming(unittest.TestCase):
         )
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.get_json()["success"])
-        self.assertTrue(config.LIVE_TRADING_ARMED)
+        self.assertTrue(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
+        self.assertFalse(config.LIVE_TRADING_ARMED)
 
-        # 2. If Emergency Stop is toggled ON, live trade is blocked despite armed state
+        # 2. If global Emergency Stop floor is toggled ON, live trade is blocked despite armed user state
         config.EMERGENCY_STOP = True
         res_blocked = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res_blocked.status_code, 400)
         self.assertEqual(res_blocked.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
 
-        # 3. If mode is switched away from LIVE, arming must not allow live trade
+        # 3. If global mode floor is MOCK, arming must not allow live trade
         config.EMERGENCY_STOP = False
         config.TRADING_MODE = "MOCK"
         res_mock = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
@@ -287,12 +331,12 @@ class TestLiveTradingArming(unittest.TestCase):
             self.assertEqual(data_mock["trade"]["mode"], "MOCK")
 
     def test_chain_switch_disarms_live_trading(self):
-        """Requirement 6: Switching chain must not silently arm, and safely disarms."""
-        config.LIVE_TRADING_ARMED = True
-        save_bot_setting("live_trading_armed", True)
+        """Requirement 6: Switching chain must not silently arm, and safely disarms user setting."""
+        save_bot_setting("live_trading_armed", True, user_id=2)
 
         res = self.client.post("/api/chain/switch", headers=self.headers, json={"chain_id": 42161})
         self.assertEqual(res.status_code, 200)
+        self.assertFalse(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
     def test_live_executor_final_gate_rejects_unarmed_or_mock(self):

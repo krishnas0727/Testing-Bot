@@ -27,14 +27,28 @@ class MultiChainVerificationTests(unittest.TestCase):
         config.API_AUTH_TOKEN = self.test_token
         config.TRADING_MODE = "MOCK"
         self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {self.test_token}"
+        from auth import create_test_session_headers
+        self.auth_token, auth_headers = create_test_session_headers(user_id=2)
+        self.client.set_cookie("session_id", self.auth_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
         # Always start from Base L2
         config.set_active_chain(8453)
+        from database import save_bot_setting
+        save_bot_setting("chain_id", 8453, user_id=2)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
     def tearDown(self):
         config.API_AUTH_TOKEN = self.orig_token
         config.TRADING_MODE = self.orig_mode
         # Reset back to Base L2
         config.set_active_chain(8453)
+        from database import save_bot_setting
+        save_bot_setting("chain_id", 8453, user_id=2)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
     def test_base_mainnet_configuration(self):
         """Verify Base Mainnet (8453) configuration and address isolation."""
@@ -131,15 +145,18 @@ class MultiChainVerificationTests(unittest.TestCase):
         self.assertIn(1, chain_ids)
 
     def test_api_chain_switch_success(self):
-        """Verify /api/chain/switch switches configuration dynamically."""
+        """Verify /api/chain/switch switches per-user DB chain without mutating shared config.CHAIN_ID."""
+        from database import load_all_bot_settings
+        orig_global_cid = config.CHAIN_ID
         # Switch to Base Sepolia
         res = self.client.post("/api/chain/switch", json={"chain_id": 84532})
         self.assertEqual(res.status_code, 200)
         data = json.loads(res.data)
         self.assertTrue(data["success"])
         self.assertEqual(data["chain_id"], 84532)
-        self.assertEqual(config.CHAIN_ID, 84532)
-        self.assertEqual(config.DEFAULT_CHAIN, "base_sepolia")
+        self.assertEqual(data["chain"]["name"], "base_sepolia")
+        self.assertEqual(load_all_bot_settings(user_id=2).get("chain_id"), 84532)
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
         # Switch to Sepolia
         res = self.client.post("/api/chain/switch", json={"chain_id": 11155111})
@@ -147,8 +164,9 @@ class MultiChainVerificationTests(unittest.TestCase):
         data = json.loads(res.data)
         self.assertTrue(data["success"])
         self.assertEqual(data["chain_id"], 11155111)
-        self.assertEqual(config.CHAIN_ID, 11155111)
-        self.assertEqual(config.DEFAULT_CHAIN, "sepolia")
+        self.assertEqual(data["chain"]["name"], "sepolia")
+        self.assertEqual(load_all_bot_settings(user_id=2).get("chain_id"), 11155111)
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
     def test_api_chain_switch_unsupported_returns_400(self):
         """Verify /api/chain/switch returns HTTP 400 for unsupported chains."""
@@ -161,7 +179,8 @@ class MultiChainVerificationTests(unittest.TestCase):
         self.assertEqual(config.CHAIN_ID, 8453)
 
     def test_api_wallet_connect_auto_switches_chain(self):
-        """Verify connecting wallet with a supported chain_id automatically aligns config."""
+        """Verify connecting wallet with a supported chain_id updates user DB without mutating global config."""
+        orig_global_cid = config.CHAIN_ID
         res = self.client.post("/api/wallet/connect", json={
             "address": "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4",
             "chain_id": 84532
@@ -169,8 +188,12 @@ class MultiChainVerificationTests(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = json.loads(res.data)
         self.assertTrue(data["success"])
-        self.assertEqual(config.CHAIN_ID, 84532)
-        self.assertEqual(config.WALLET_ADDRESS, "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4")
+        self.assertEqual(data["chain_id"], 84532)
+        from database import load_all_bot_settings
+        saved = load_all_bot_settings(user_id=2)
+        self.assertEqual(saved.get("chain_id"), 84532)
+        self.assertEqual(saved.get("wallet_address"), "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4")
+        self.assertEqual(config.CHAIN_ID, orig_global_cid)
 
     def test_api_market_all_pairs_chain_context(self):
         """Verify /api/market/all-pairs respects chain_id parameter and isolates pairs."""
@@ -321,16 +344,25 @@ class MultiChainVerificationTests(unittest.TestCase):
             self.assertIn("BASE L2 MAINNET", status)
 
     def test_settings_api_preserves_armed_state_on_mode_change(self):
-        """Verify switching mode via /api/settings does not automatically arm LIVE (Phase 2 mandate)."""
+        """Verify switching mode via /api/settings does not automatically arm LIVE (Phase 2 mandate) and keeps globals untouched."""
+        from database import load_all_bot_settings
+        orig_global_mode = config.TRADING_MODE
         # Switch to TESTNET without explicit live_trading_armed
         res = self.client.post("/api/settings", json={"trading_mode": "TESTNET"})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(config.TRADING_MODE, "TESTNET")
+        self.assertEqual(res.get_json()["settings"]["trading_mode"], "TESTNET")
+        self.assertEqual(load_all_bot_settings(user_id=2).get("trading_mode"), "TESTNET")
+        self.assertEqual(config.TRADING_MODE, orig_global_mode)
 
         # Switch to LIVE - Phase 2 mandate: must NOT auto-arm
         res = self.client.post("/api/settings", json={"trading_mode": "LIVE"})
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(config.TRADING_MODE, "LIVE")
+        data = res.get_json()
+        self.assertEqual(data["settings"]["trading_mode"], "LIVE")
+        self.assertFalse(data["settings"]["live_trading_armed"])
+        self.assertEqual(load_all_bot_settings(user_id=2).get("trading_mode"), "LIVE")
+        self.assertFalse(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
+        self.assertEqual(config.TRADING_MODE, orig_global_mode)
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
 

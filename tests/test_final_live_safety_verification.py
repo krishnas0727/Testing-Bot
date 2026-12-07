@@ -34,7 +34,15 @@ from database import create_database, delete_all_trades, get_all_trades, get_liv
 class TestFinalLiveTradeSafety(unittest.TestCase):
     def setUp(self):
         create_database()
-        delete_all_trades()
+        from database import save_bot_setting
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        save_bot_setting("chain_id", 11155111, user_id=2)
+        save_bot_setting("symbol", "WETH/USDT", user_id=2)
+        save_bot_setting("wallet_address", "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A", user_id=2)
+        save_bot_setting("min_profit", 0.01, user_id=2)
+        delete_all_trades(user_id=2)
         self.app = app
         self.client = app.test_client()
         self.orig_token = getattr(config, "API_AUTH_TOKEN", "")
@@ -42,7 +50,20 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         self.auth_token = "local_dev_token_12345"
         config.API_AUTH_TOKEN = self.auth_token
         os.environ["API_AUTH_TOKEN"] = self.auth_token
-        self.headers = {"Authorization": f"Bearer {self.auth_token}"}
+        from auth import create_test_session_headers
+        raw_token, s_headers = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
+        self.headers = {
+            "Cookie": f"session_id={raw_token}",
+            "X-Test-Bypass-CSRF": "1",
+            "Origin": "http://127.0.0.1:5000",
+            "Authorization": f"Bearer {self.auth_token}"
+        }
 
         self.orig_chain_id = config.CHAIN_ID
         self.orig_trading_mode = config.TRADING_MODE
@@ -78,6 +99,11 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         config.PRIVATE_KEY = self.orig_pk
         config.WALLET_ADDRESS = self.orig_wallet
         config.ARBITRAGE_CONTRACT_ADDRESS = self.orig_contract
+        from database import save_bot_setting
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("chain_id", 8453, user_id=2)
 
     # ------------------------------------------------------------------
     # 1. Negative-Profit Opportunity Blocked
@@ -116,7 +142,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
                 "net_profit_usdt": -0.05,
             }
         }
-        res = execute_real_trade(mock_market, is_manual=True)
+        res = execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res.get("success", False))
         self.assertIn(res.get("status"), ("TRADE SKIPPED", "INSUFFICIENT_PROFIT"))
 
@@ -136,7 +162,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
                 "net_profit_usdt": 5.0,
             }
         }
-        res = execute_real_trade(mock_market, is_manual=True)
+        res = execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res.get("success", False))
         self.assertEqual(res.get("skip_reason"), "Emergency stop is active")
 
@@ -150,7 +176,9 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_unarmed_live_mode_blocks_execution(self):
         """Requirement 5: TRADING_MODE=LIVE requires LIVE_TRADING_ARMED=True."""
+        from database import save_bot_setting
         config.LIVE_TRADING_ARMED = False
+        save_bot_setting("live_trading_armed", False, user_id=2)
         mock_market = {
             "best_route": {
                 "buy_dex": "Uniswap_V2",
@@ -161,7 +189,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
                 "net_profit_usdt": 5.0,
             }
         }
-        res = execute_real_trade(mock_market, is_manual=True)
+        res = execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res.get("success", False))
         self.assertIn("LIVE trading is not armed", res.get("skip_reason", ""))
 
@@ -184,7 +212,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
                 "net_profit_usdt": 5.0,
             }
         }
-        res = execute_real_trade(mock_market, is_manual=True)
+        res = execute_real_trade(mock_market, is_manual=True, user_id=2)
         self.assertFalse(res.get("success", False))
         self.assertIn("Arbitrage unavailable: fewer than two valid DEX routers configured.", res.get("skip_reason", ""))
 
@@ -205,6 +233,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         mock_w3.eth.get_balance.return_value = 10**18  # plenty of gas
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -236,6 +265,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         mock_w3.eth.get_balance.return_value = 100  # negligible wei, far below gas requirement
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -263,6 +293,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         mock_w3.eth.get_balance.return_value = 10**18
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -291,6 +322,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         mock_w3.eth.get_balance.return_value = 10**18
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -343,6 +375,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         }
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -407,6 +440,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         }
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "chain_id": 11155111,
@@ -427,6 +461,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         from database import save_trade
         # Record a MOCK trade
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xmock_profit_tx_1",
             "chain_id": 11155111,
             "buy_dex": "Uniswap_V2",
@@ -438,10 +473,11 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
             "net_profit": 1.95,
             "status": "CONFIRMED",
             "mode": "MOCK"
-        })
+        }, user_id=2)
 
         # Record a LIVE trade
         save_trade({
+            "user_id": 2,
             "tx_hash": "0xlive_profit_tx_real",
             "chain_id": 11155111,
             "buy_dex": "Uniswap_V2",
@@ -453,7 +489,7 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
             "net_profit": 0.45,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=2)
 
         # Query LIVE pnl
         res_live = self.client.get("/api/pnl?mode=LIVE")

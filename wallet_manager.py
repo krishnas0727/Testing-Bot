@@ -23,17 +23,17 @@ _BALANCE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _BALANCE_CACHE_TTL = 3.0  # 3 seconds cache TTL to prevent RPC congestion
 
 
-def get_wallet_address() -> str:
-    """Return configured non-custodial wallet address."""
-    addr = getattr(config, "WALLET_ADDRESS", "").strip()
-    if addr and addr.startswith("0x") and len(addr) == 42:
-        return addr
+def get_wallet_address(*, user_id: Optional[int] = None) -> str:
+    """Return configured non-custodial wallet address strictly scoped to user_id."""
+    if not isinstance(user_id, int) or user_id <= 0:
+        return ""
     try:
         from database import load_all_bot_settings
-        saved = load_all_bot_settings()
+        saved = load_all_bot_settings(user_id=user_id)
+        if not saved:
+            return ""
         saved_addr = (saved.get("wallet_address") or "").strip()
         if saved_addr and saved_addr.startswith("0x") and len(saved_addr) == 42:
-            config.WALLET_ADDRESS = saved_addr
             return saved_addr
     except Exception:
         pass
@@ -140,6 +140,9 @@ def get_wallet_balances(
     eth_price_usdt: float = 3000.0,
     wallet_address: Optional[str] = None,
     chain_id: Optional[int] = None,
+    *,
+    user_id: Optional[int] = None,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Retrieve actual on-chain wallet balance report for the specified chain.
 
@@ -147,13 +150,31 @@ def get_wallet_balances(
     Sepolia ETH is always read from Sepolia RPC, Base ETH from Base RPC, etc.
     Never mixes chains. Never returns fake or mock balances.
     """
+    user_settings = {}
+    if isinstance(user_id, int) and user_id > 0:
+        try:
+            from database import load_all_bot_settings
+            user_settings = load_all_bot_settings(user_id=user_id) or {}
+        except Exception:
+            user_settings = {}
+
     if wallet_address is not None:
         user_addr = wallet_address.strip()
     else:
-        user_addr = get_wallet_address()
+        user_addr = get_wallet_address(user_id=user_id)
 
-    # Determine which chain to query — prefer explicit chain_id param, fallback to config
-    active_chain_id = chain_id if chain_id and chain_id in config.CHAIN_REGISTRY else config.CHAIN_ID
+    # Determine which chain to query — prefer explicit chain_id param, then user settings, then config default
+    resolved_cid = None
+    if chain_id and chain_id in config.CHAIN_REGISTRY:
+        resolved_cid = chain_id
+    elif user_settings and user_settings.get("chain_id") is not None:
+        try:
+            ucid = int(user_settings.get("chain_id"))
+            if ucid in config.CHAIN_REGISTRY:
+                resolved_cid = ucid
+        except (TypeError, ValueError):
+            pass
+    active_chain_id = resolved_cid if resolved_cid is not None else config.CHAIN_ID
     chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
     native_currency = chain_info.get("currency", "ETH")
 
@@ -185,8 +206,8 @@ def get_wallet_balances(
         }
 
     now = time.time()
-    cache_key = f"{user_addr.lower()}_{active_chain_id}"
-    if cache_key in _BALANCE_CACHE:
+    cache_key = f"{user_id if isinstance(user_id, int) and user_id > 0 else 'direct'}_{user_addr.lower()}_{active_chain_id}"
+    if not force_refresh and cache_key in _BALANCE_CACHE:
         cached_time, cached_bal = _BALANCE_CACHE[cache_key]
         if now - cached_time < _BALANCE_CACHE_TTL:
             res = dict(cached_bal)

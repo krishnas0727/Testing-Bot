@@ -371,6 +371,7 @@ class TestFeeAndProfitabilityAccuracy(unittest.TestCase):
             "chain_id": config.CHAIN_ID,
             "eth_price_usdt": 3000.0,
             "gas_cost_usdt": 0.005,
+            "user_id": 2,
         }
 
         with patch("live_executor.config.validate_chain_dex_routers", return_value=(True, "", ["Uniswap_V2", "SushiSwap_V2"])):
@@ -418,6 +419,7 @@ class TestFeeAndProfitabilityAccuracy(unittest.TestCase):
             "chain_id": config.CHAIN_ID,
             "eth_price_usdt": 0.0,
             "buy_price": 0.0,
+            "user_id": 2,
         }
 
         with patch("live_executor.config.validate_chain_dex_routers", return_value=(True, "", ["Uniswap_V2", "SushiSwap_V2"])):

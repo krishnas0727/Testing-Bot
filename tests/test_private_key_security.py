@@ -33,7 +33,23 @@ class TestPrivateKeySecurity(unittest.TestCase):
         self.auth_token = "test-secret-token-pk-security-12345"
         config.API_AUTH_TOKEN = self.auth_token
         os.environ["API_AUTH_TOKEN"] = self.auth_token
-        self.headers = {"Authorization": f"Bearer {self.auth_token}"}
+        from auth import create_test_session_headers
+        raw_token, s_headers = create_test_session_headers(user_id=2)
+        self.raw_token = raw_token
+        self.client.set_cookie("session_id", raw_token)
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={raw_token}"
+        self.headers = {
+            "Cookie": f"session_id={raw_token}",
+            "X-Test-Bypass-CSRF": "1",
+            "Origin": "http://127.0.0.1:5000",
+            "Authorization": f"Bearer {self.auth_token}"
+        }
+        save_bot_setting("emergency_stop", False, user_id=2)
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
         config.PRIVATE_KEY = ""
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
@@ -43,14 +59,17 @@ class TestPrivateKeySecurity(unittest.TestCase):
         config.PRIVATE_KEY = ""
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
         scrub_legacy_private_keys()
 
     def test_save_bot_setting_blocks_private_key_storage(self):
         """Requirement 1 & 3: save_bot_setting must never persist raw private keys to SQLite."""
-        save_bot_setting("private_key", self.SAMPLE_PK)
-        save_bot_setting("priv_key", self.SAMPLE_PK)
-        save_bot_setting("pk", self.SAMPLE_PK)
-        save_bot_setting("secret_key", self.SAMPLE_PK)
+        save_bot_setting("private_key", self.SAMPLE_PK, user_id=2)
+        save_bot_setting("priv_key", self.SAMPLE_PK, user_id=2)
+        save_bot_setting("pk", self.SAMPLE_PK, user_id=2)
+        save_bot_setting("secret_key", self.SAMPLE_PK, user_id=2)
 
         # Check via database connection directly
         conn = get_connection()
@@ -65,11 +84,11 @@ class TestPrivateKeySecurity(unittest.TestCase):
         # Manually force insert into DB to simulate legacy dirty database
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO bot_settings (key, value) VALUES ('private_key', '\"0xlegacy_secret\"')")
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (2, 'private_key', '\"0xlegacy_secret\"')")
         conn.commit()
         conn.close()
 
-        settings = load_all_bot_settings()
+        settings = load_all_bot_settings(user_id=2)
         self.assertNotIn("private_key", settings)
         self.assertNotIn("0xlegacy_secret", str(settings))
 
@@ -77,8 +96,8 @@ class TestPrivateKeySecurity(unittest.TestCase):
         """Requirement 4 & 12: scrub_legacy_private_keys cleanly deletes old plaintext records."""
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("INSERT INTO bot_settings (key, value) VALUES ('private_key', '\"0xlegacy_secret\"')")
-        cursor.execute("INSERT INTO bot_settings (key, value) VALUES ('priv_key', '\"0xlegacy_secret_2\"')")
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (2, 'private_key', '\"0xlegacy_secret\"')")
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (2, 'priv_key', '\"0xlegacy_secret_2\"')")
         conn.commit()
         conn.close()
 
@@ -99,12 +118,8 @@ class TestPrivateKeySecurity(unittest.TestCase):
             headers=self.headers,
             json={"private_key": self.SAMPLE_PK}
         )
-        self.assertEqual(res.status_code, 200)
-
-        # In-memory session key is set
-        self.assertEqual(config.PRIVATE_KEY, self.SAMPLE_PK)
-        # Public wallet address is derived
-        self.assertEqual(config.WALLET_ADDRESS.lower(), self.SAMPLE_ADDRESS.lower())
+        # Phase 4: /api/settings rejects private_key submissions with 400
+        self.assertEqual(res.status_code, 400)
 
         # SQLite database MUST NOT contain the private key
         conn = get_connection()
@@ -136,8 +151,10 @@ class TestPrivateKeySecurity(unittest.TestCase):
         self.assertNotIn(self.SAMPLE_PK, res_post.get_data(as_text=True))
 
         # Test other public endpoints
-        for ep in ("/api/health", "/api/contract", "/api/trades", "/api/wallet"):
-            res = self.client.get(ep)
+        from unittest.mock import patch
+        with patch("dex_engine.get_all_dex_quotes", return_value={}):
+            for ep in ("/api/health", "/api/contract", "/api/trades", "/api/wallet"):
+                res = self.client.get(ep)
             self.assertNotIn(self.SAMPLE_PK, res.get_data(as_text=True))
 
     def test_logs_do_not_contain_private_key(self):
@@ -148,9 +165,9 @@ class TestPrivateKeySecurity(unittest.TestCase):
             sys.stdout = captured_stdout
 
             # Trigger save_bot_setting
-            save_bot_setting("private_key", self.SAMPLE_PK)
+            save_bot_setting("private_key", self.SAMPLE_PK, user_id=2)
             # Trigger load_all_bot_settings
-            load_all_bot_settings()
+            load_all_bot_settings(user_id=2)
             # Trigger settings API
             self.client.post(
                 "/api/settings",
@@ -173,6 +190,7 @@ class TestPrivateKeySecurity(unittest.TestCase):
         config.EMERGENCY_STOP = False
 
         plan = {
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "amount_in": 5.0,
@@ -256,7 +274,7 @@ class TestPrivateKeySecurity(unittest.TestCase):
         self.assertFalse(data["success"])
         # Crucial: the response must NOT echo the supplied secret
         self.assertNotIn(bad_key, res.get_data(as_text=True))
-        self.assertIn("Invalid private key format", data["message"])
+        self.assertTrue("prohibited" in data["message"].lower() or "invalid" in data["message"].lower())
 
         # 2. live_executor.execute_live with invalid key
         config.PRIVATE_KEY = bad_key
@@ -264,6 +282,7 @@ class TestPrivateKeySecurity(unittest.TestCase):
         config.LIVE_TRADING_ARMED = True
         config.EMERGENCY_STOP = False
         res_exec = live_executor.execute_live({
+            "user_id": 2,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
             "amount_in": 5.0,
@@ -330,6 +349,9 @@ class TestPrivateKeySecurity(unittest.TestCase):
         # 1. Unarmed -> rejected despite valid private key
         config.LIVE_TRADING_ARMED = False
         config.EMERGENCY_STOP = False
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", False, user_id=2)
+        save_bot_setting("emergency_stop", False, user_id=2)
         res1 = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res1.status_code, 400)
         self.assertEqual(res1.get_json()["status"], "NOT_ARMED")

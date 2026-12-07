@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 import database
 from app import app
+from auth import create_test_session_headers
 
 
 class TreasurySystemTests(unittest.TestCase):
@@ -25,12 +26,30 @@ class TreasurySystemTests(unittest.TestCase):
         config.DATABASE_NAME = self.db_path
         database.create_database()
 
+        # Create active test user (User 1 is quarantined legacy owner)
+        conn = database.get_connection()
+        cursor = conn.cursor()
+        cursor.execute("INSERT INTO users (username, email, password_hash, role, is_active) VALUES ('test_treasury_user', 'treasury@test.local', 'fake_hash', 'trader', 1)")
+        self.user_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+
+        database.save_bot_setting("emergency_stop", False, user_id=self.user_id)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.user_id)
+
         self.client = app.test_client()
         app.config["TESTING"] = True
         self.test_token = "treasury-test-token"
         self.orig_token = getattr(config, "API_AUTH_TOKEN", "")
         config.API_AUTH_TOKEN = self.test_token
         self.client.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {self.test_token}"
+
+        self.auth_token, self.headers = create_test_session_headers(user_id=self.user_id)
+        self.client.set_cookie("session_id", self.auth_token)
+        self.client.environ_base["HTTP_COOKIE"] = f"session_id={self.auth_token}"
+        self.client.environ_base["HTTP_ORIGIN"] = "http://127.0.0.1:5000"
+        self.client.environ_base["HTTP_X_TEST_BYPASS_CSRF"] = "1"
+        self.client.environ_base["HTTP_X_CSRF_TOKEN"] = "test_csrf"
 
         self.orig_mode = getattr(config, "TRADING_MODE", "MOCK")
         config.TRADING_MODE = "LIVE"
@@ -50,8 +69,8 @@ class TreasurySystemTests(unittest.TestCase):
 
     def test_withdrawable_profit_calculation(self):
         # 0 profit initially
-        self.assertEqual(database.get_total_profit(mode="LIVE"), 0.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 0.0)
+        self.assertEqual(database.get_total_profit(mode="LIVE", user_id=self.user_id), 0.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 0.0)
 
         # Save a confirmed live trade with 10.50 profit
         database.save_trade({
@@ -66,10 +85,10 @@ class TreasurySystemTests(unittest.TestCase):
             "net_profit": 10.50,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
-        self.assertEqual(database.get_total_profit(mode="LIVE"), 10.50)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 10.50)
+        self.assertEqual(database.get_total_profit(mode="LIVE", user_id=self.user_id), 10.50)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 10.50)
 
         # Withdraw 4.00
         database.record_treasury_withdrawal({
@@ -80,10 +99,10 @@ class TreasurySystemTests(unittest.TestCase):
             "recipient_address": "0x9cb6b2c1205a16ba947b783ed99569234decfcc0",
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 4.0)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 6.50)
+        self.assertEqual(database.get_total_withdrawn(mode="LIVE", user_id=self.user_id), 4.0)
+        self.assertEqual(database.get_withdrawable_profit(mode="LIVE", user_id=self.user_id), 6.50)
 
     def test_treasury_status_api(self):
         # Add trade profit
@@ -99,7 +118,7 @@ class TreasurySystemTests(unittest.TestCase):
             "net_profit": 5.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
         res = self.client.get("/api/treasury/status")
         self.assertEqual(res.status_code, 200)
@@ -150,7 +169,7 @@ class TreasurySystemTests(unittest.TestCase):
             "net_profit": 25.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
         recipient = "0x9cb6b2c1205a16ba947b783ed99569234decfcc0"
         tx_hash = "0x" + "b" * 64
@@ -193,7 +212,7 @@ class TreasurySystemTests(unittest.TestCase):
             "net_profit": 20.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
         recipient = "0x9cb6b2c1205a16ba947b783ed99569234decfcc0"
         tx1 = "0x" + "1" * 64
@@ -261,7 +280,7 @@ class TreasurySystemTests(unittest.TestCase):
             "net_profit": 30.0,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=self.user_id)
 
         recipient = "0x9cb6b2c1205a16ba947b783ed99569234decfcc0"
         shared_tx = "0x" + "e" * 64

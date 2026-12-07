@@ -5,9 +5,12 @@ via Web3 JSON-RPC. Completely eliminates all centralized exchange code, APIs,
 and credentials. Supports MOCK, TESTNET, and LIVE trading modes.
 """
 import functools
+import hashlib
 import hmac
+import math
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -68,8 +71,26 @@ def load_and_sanitize_dotenv(dotenv_path: Optional[str] = None):
 
 load_and_sanitize_dotenv()
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, g
 
+from auth import (
+    authenticate_user,
+    hash_password,
+    validate_password_nist,
+    validate_username,
+    get_client_ip,
+    validate_strict_origin,
+    generate_pre_auth_csrf,
+    verify_pre_auth_csrf,
+    generate_post_auth_csrf,
+    verify_post_auth_csrf,
+    create_session_for_user,
+    validate_session_token,
+    rotate_session,
+    revoke_current_session,
+    revoke_all_sessions,
+    require_user_auth,
+)
 
 import config
 from arbitrage import (
@@ -78,6 +99,7 @@ from arbitrage import (
     daily_loss_limit_reached,
     emergency_stop_active,
     execute_real_trade,
+    is_effective_emergency_stop,
 )
 from dex_engine import (
     get_block_number,
@@ -89,6 +111,7 @@ from live_verification import get_live_verification_status, run_live_verificatio
 from market_stream import public_bbo_stream
 from wallet_manager import get_wallet_balances
 from trader_lock import acquire_auto_trader_lock, release_auto_trader_lock
+import database
 from database import (
     create_database,
     get_all_trades,
@@ -107,9 +130,17 @@ from database import (
     get_withdrawable_profit,
     get_treasury_buckets_summary,
     get_treasury_allocations,
+    get_auto_trade_enabled_users,
 )
 
 app = Flask(__name__)
+app.secret_key = getattr(config, "SECRET_KEY", None)
+app.config.update(
+    SESSION_COOKIE_NAME=getattr(config, "SESSION_COOKIE_NAME", "session_id"),
+    SESSION_COOKIE_HTTPONLY=getattr(config, "SESSION_COOKIE_HTTPONLY", True),
+    SESSION_COOKIE_SAMESITE=getattr(config, "SESSION_COOKIE_SAMESITE", "Lax"),
+    SESSION_COOKIE_SECURE=getattr(config, "SESSION_COOKIE_SECURE", False),
+)
 SERVER_STARTED_AT = time.time()
 
 def get_cors_allowed_origins() -> set:
@@ -174,7 +205,7 @@ def handle_cors_preflight():
             resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             resp.headers["Access-Control-Allow-Headers"] = (
                 "Authorization, Content-Type, X-API-Token, X-API-Key, X-Auth-Token, "
-                "X-Requested-With, Accept, Origin"
+                "X-CSRF-Token, X-Requested-With, Accept, Origin"
             )
             resp.headers["Access-Control-Max-Age"] = "86400"
             resp.headers["Vary"] = "Origin"
@@ -194,7 +225,7 @@ def add_cors_and_security_headers(response):
             response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
             response.headers["Access-Control-Allow-Headers"] = (
                 "Authorization, Content-Type, X-API-Token, X-API-Key, X-Auth-Token, "
-                "X-Requested-With, Accept, Origin"
+                "X-CSRF-Token, X-Requested-With, Accept, Origin"
             )
             response.headers["Access-Control-Max-Age"] = "86400"
             response.headers["Vary"] = "Origin"
@@ -212,116 +243,48 @@ print(f"[DEX App] Database initialized: {config.DATABASE_NAME}", flush=True)
 if getattr(config, "ON_CHAIN_STREAM_ENABLED", True):
     public_bbo_stream.start()
 
-# Restore saved settings from database
+# Auto-scrub any legacy plaintext private keys from SQLite
 try:
-    _saved = load_all_bot_settings()
-    if "auto_trade" in _saved:
-        config.AUTO_TRADE_ENABLED = bool(_saved["auto_trade"])
-    if "trading_mode" in _saved:
-        config.TRADING_MODE = str(_saved["trading_mode"]).upper()
-        if config.TRADING_MODE == "LIVE":
-            print("[DEX App] WARNING: LIVE mode restored; trading remains DISARMED until /api/trade/arm is called", flush=True)
-    if "min_profit" in _saved:
-        saved_min_profit = float(_saved["min_profit"])
-        if saved_min_profit >= 0.50:
-            config.MIN_PROFIT_USDT = 0.005
-            save_bot_setting("min_profit", 0.005)
-        else:
-            config.MIN_PROFIT_USDT = saved_min_profit
-    if "trade_amount" in _saved:
-        saved_trade_amount = float(_saved["trade_amount"])
-        if saved_trade_amount >= 50.0:
-            config.DEFAULT_TRADE_AMOUNT = 5.0
-            save_bot_setting("trade_amount", 5.0)
-        else:
-            config.DEFAULT_TRADE_AMOUNT = saved_trade_amount
-    if "min_profit_percent" in _saved:
-        saved_min_pct = float(_saved["min_profit_percent"])
-        if saved_min_pct >= 0.05:
-            config.MIN_PROFIT_PERCENT = 0.005
-            save_bot_setting("min_profit_percent", 0.005)
-        else:
-            config.MIN_PROFIT_PERCENT = saved_min_pct
-    if "slippage_pct" in _saved:
-        config.SLIPPAGE_PCT = float(_saved["slippage_pct"])
-    if "max_price_impact_pct" in _saved:
-        config.MAX_PRICE_IMPACT_PCT = float(_saved["max_price_impact_pct"])
-    if "rpc_url" in _saved and _saved["rpc_url"]:
-        config.RPC_URL = str(_saved["rpc_url"]).strip()
-    if "wallet_address" in _saved and _saved["wallet_address"]:
-        config.WALLET_ADDRESS = str(_saved["wallet_address"]).strip()
-    # Phase 3 Security Mandate: PRIVATE_KEY is loaded exclusively from environment (.env), never SQLite.
-    _env_pk = getattr(config, "PRIVATE_KEY", "").strip()
-    if _env_pk and not getattr(config, "WALLET_ADDRESS", "").strip():
-        try:
-            from eth_account import Account
-            _acct = Account.from_key(_env_pk)
-            config.WALLET_ADDRESS = _acct.address
-        except Exception:
-            pass
-    # Auto-scrub any legacy plaintext private keys from SQLite
-    try:
-        from database import scrub_legacy_private_keys
-        scrub_legacy_private_keys()
-    except Exception:
-        pass
-
-    # Startup inspection: validate DEX routers across all registered chains
-    try:
-        config.validate_all_chain_configurations()
-    except Exception as _r_err:
-        print(f"[DEX App] Router configuration check warning: {_r_err}", flush=True)
-    if "contract_address" in _saved and _saved["contract_address"]:
-        config.ARBITRAGE_CONTRACT_ADDRESS = str(_saved["contract_address"]).strip()
-    env_chain_id = os.environ.get("CHAIN_ID")
-    if env_chain_id:
-        try:
-            env_cid = int(env_chain_id)
-            if env_cid in config.CHAIN_REGISTRY:
-                if "chain_id" in _saved and int(_saved["chain_id"]) != env_cid:
-                    print(
-                        f"[DEX App] WARNING: Saved chain_id {_saved['chain_id']} ignored; "
-                        f"CHAIN_ID in environment ({env_cid}) takes precedence.",
-                        flush=True
-                    )
-                config.set_active_chain(env_cid)
-        except (ValueError, TypeError):
-            pass
-    elif "chain_id" in _saved:
-        try:
-            cid = int(_saved["chain_id"])
-            if cid in config.CHAIN_REGISTRY:
-                config.set_active_chain(cid)
-        except Exception:
-            pass
-    if "emergency_stop" in _saved:
-        config.EMERGENCY_STOP = bool(_saved["emergency_stop"]) or getattr(config, "EMERGENCY_STOP", False)
-except Exception as _e:
-    print(f"⚠️ Error restoring saved DEX settings: {_e}", flush=True)
-
-# LIVE trading MUST NEVER start armed on application startup or restart.
-# Independent safety control: requires an explicit authenticated arm action after every boot.
-config.LIVE_TRADING_ARMED = False
-try:
-    save_bot_setting("live_trading_armed", False)
+    from database import scrub_legacy_private_keys
+    scrub_legacy_private_keys()
 except Exception:
     pass
 
-# Safety Invariant (Phase 4): Emergency stop takes precedence over all settings
-if config.EMERGENCY_STOP:
-    config.LIVE_TRADING_ARMED = False
+# Startup inspection: validate DEX routers across all registered chains
+try:
+    config.validate_all_chain_configurations()
+except Exception as _r_err:
+    print(f"[DEX App] Router configuration check warning: {_r_err}", flush=True)
+
+# Phase 4 Mandatory Runtime Safety Controls:
+# All automated and live trading features remain disarmed by default at startup.
+config.AUTO_TRADE_ENABLED = False
+config.LIVE_TRADING_ARMED = False
+config.EMERGENCY_STOP = True
+config.TRADING_MODE = "MOCK"
 
 
 # =====================================================
-# BACKGROUND AUTO TRADER & EXECUTION AUDIT LOG
+# BACKGROUND AUTO TRADER & USER-ISOLATED AUDIT LOG
 # =====================================================
 
-last_background_trade_result = None
-last_execution_status = "STANDBY - AUTO TRADE DISABLED"
-
-# Rolling in-memory execution diagnostics and skip events log (latest 50 events)
-execution_audit_logs: list = []
+# Rolling in-memory execution diagnostics & status scoped strictly per user_id
+user_execution_audit_logs: Dict[int, list] = {}
+user_last_trade_results: Dict[int, Optional[Dict[str, Any]]] = {}
+user_execution_statuses: Dict[int, str] = {}
 MAX_AUDIT_LOGS = 50
+
+
+def get_user_execution_status(user_id: int, chain_id: Optional[int] = None) -> str:
+    """Return latest execution status strictly scoped to user_id with safe idle default."""
+    if user_id in user_execution_statuses:
+        return user_execution_statuses[user_id]
+    return get_engine_status(chain_id=chain_id, user_id=user_id)
+
+
+def get_user_last_trade_result(user_id: int) -> Optional[Dict[str, Any]]:
+    """Return latest trade execution result strictly scoped to user_id."""
+    return user_last_trade_results.get(user_id)
 
 
 def record_execution_event(
@@ -331,12 +294,28 @@ def record_execution_event(
     net_profit: float,
     status: str,
     reason: str,
-    tx_hash: str = ""
+    tx_hash: str = "",
+    *,
+    user_id: Optional[int] = None
 ):
-    """Record execution or skip event in rolling in-memory audit log for real-time debugging."""
-    global execution_audit_logs
+    """Record execution or skip event in rolling in-memory audit log strictly scoped to user_id."""
+    if user_id is None:
+        try:
+            from flask import g
+            if hasattr(g, "user_id") and isinstance(g.user_id, int):
+                user_id = g.user_id
+        except Exception:
+            pass
+    if not isinstance(user_id, int) or user_id <= 0:
+        return
+
+    global user_execution_audit_logs
+    if user_id not in user_execution_audit_logs:
+        user_execution_audit_logs[user_id] = []
+
+    logs = user_execution_audit_logs[user_id]
     entry = {
-        "id": len(execution_audit_logs) + 1,
+        "id": len(logs) + 1,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
         "event_type": event_type,
         "route": route,
@@ -345,33 +324,47 @@ def record_execution_event(
         "status": status,
         "reason": reason,
         "tx_hash": tx_hash or "",
+        "user_id": user_id
     }
-    execution_audit_logs.insert(0, entry)
-    if len(execution_audit_logs) > MAX_AUDIT_LOGS:
-        execution_audit_logs = execution_audit_logs[:MAX_AUDIT_LOGS]
+    logs.insert(0, entry)
+    if len(logs) > MAX_AUDIT_LOGS:
+        user_execution_audit_logs[user_id] = logs[:MAX_AUDIT_LOGS]
 
 
-def get_engine_status(chain_id: Optional[int] = None) -> str:
+def get_engine_status(chain_id: Optional[int] = None, user_id: Optional[int] = None) -> str:
     """Return truthful engine state reflecting current environment, mode, and selected chain."""
-    if emergency_stop_active():
+    user_settings = load_all_bot_settings(user_id=user_id) if isinstance(user_id, int) and user_id > 0 else {}
+    global_mode = getattr(config, "TRADING_MODE", "MOCK").upper()
+    if user_settings:
+        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        is_emerg = is_effective_emergency_stop(user_settings, mode=mode)
+    else:
+        mode = global_mode
+        is_emerg = emergency_stop_active()
+    if is_emerg:
         return "BLOCKED - EMERGENCY STOP ACTIVE"
-    mode = getattr(config, "TRADING_MODE", "MOCK").upper()
-    if mode == "LIVE" and daily_loss_limit_reached():
+
+    if isinstance(user_id, int) and user_id > 0 and daily_loss_limit_reached(user_id=user_id, mode=mode):
         return "BLOCKED - DAILY LOSS LIMIT REACHED"
     if not getattr(config, "AUTO_TRADE_ENABLED", False):
         return "STANDBY - AUTO TRADE DISABLED"
+    if isinstance(user_id, int) and user_id > 0 and not bool(user_settings.get("auto_trade", False)):
+        return "STANDBY - AUTO TRADE DISABLED"
 
-    cid = chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161)
+    cid = chain_id if chain_id is not None else int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
     chain_info = config.CHAIN_REGISTRY.get(cid, {})
     is_testnet = bool(chain_info.get("is_testnet", False))
     chain_label = chain_info.get("label", f"Chain {cid}")
+    is_armed = bool(user_settings.get("live_trading_armed", False)) if user_settings else bool(getattr(config, "LIVE_TRADING_ARMED", False))
+    user_wallet = str(user_settings.get("wallet_address", "")) if user_settings else str(getattr(config, "WALLET_ADDRESS", ""))
 
     if mode == "TESTNET":
         if not is_testnet:
             return f"STANDBY - CHAIN MISMATCH: Testnet mode active but {chain_label} is Mainnet (Switch to Sepolia)"
-        if not getattr(config, "LIVE_TRADING_ARMED", False):
+        if not is_armed:
             return "STANDBY - TESTNET TRADING NOT ARMED"
-        has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(getattr(config, "WALLET_ADDRESS", "").strip())
+        has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(user_wallet.strip())
         if not has_signer:
             return "STANDBY - CONNECT WALLET FOR TESTNET EXECUTION"
         return f"ACTIVE - SCANNING {chain_label.upper()} POOLS"
@@ -379,9 +372,9 @@ def get_engine_status(chain_id: Optional[int] = None) -> str:
     if mode == "LIVE":
         if is_testnet:
             return f"STANDBY - CHAIN MISMATCH: Live mode active but {chain_label} is Testnet (Switch to Mainnet)"
-        if not getattr(config, "LIVE_TRADING_ARMED", False):
+        if not is_armed:
             return "STANDBY - LIVE TRADING NOT ARMED"
-        has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(getattr(config, "WALLET_ADDRESS", "").strip())
+        has_signer = bool(getattr(config, "PRIVATE_KEY", "").strip()) or bool(user_wallet.strip())
         if not has_signer:
             return "STANDBY - CONNECT WALLET FOR LIVE EXECUTION"
         return f"ACTIVE - SCANNING {chain_label.upper()} POOLS"
@@ -396,6 +389,121 @@ _auto_trader_start_lock = threading.Lock()
 _stop_auto_trader_event = threading.Event()
 
 
+def run_auto_trader_cycle() -> Dict[str, Any]:
+    """Execute one strictly isolated per-user background auto-trade cycle in MOCK mode only."""
+    if not getattr(config, "AUTO_TRADE_ENABLED", False):
+        return {"ran": False, "reason": "AUTO_TRADE_DISABLED", "executed": [], "skipped": []}
+    if emergency_stop_active():
+        return {"ran": False, "reason": "EMERGENCY_STOP", "executed": [], "skipped": []}
+    if str(getattr(config, "TRADING_MODE", "MOCK")).upper() != "MOCK":
+        return {"ran": False, "reason": "NON_MOCK_BLOCKED", "executed": [], "skipped": []}
+
+    executed = []
+    skipped = []
+    user_ids = get_auto_trade_enabled_users()
+
+    for uid in user_ids:
+        try:
+            user_settings = load_all_bot_settings(user_id=uid)
+            if not user_settings:
+                user_execution_statuses[uid] = "STANDBY - MISSING USER SETTINGS"
+                skipped.append((uid, "MISSING_SETTINGS"))
+                continue
+
+            if not bool(user_settings.get("auto_trade", False)):
+                continue
+
+            if bool(user_settings.get("emergency_stop", True)):
+                user_execution_statuses[uid] = "BLOCKED - EMERGENCY STOP ACTIVE"
+                skipped.append((uid, "EMERGENCY_STOP"))
+                continue
+
+            user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+            if user_mode != "MOCK":
+                user_execution_statuses[uid] = "STANDBY - BACKGROUND AUTO-TRADE MOCK ONLY"
+                skipped.append((uid, "NON_MOCK_MODE"))
+                continue
+
+            raw_cid = user_settings.get("chain_id")
+            symbol_str = str(user_settings.get("symbol") or "").strip()
+            try:
+                cid = int(raw_cid) if raw_cid is not None else 0
+            except (TypeError, ValueError):
+                cid = 0
+            if cid not in config.CHAIN_REGISTRY or "/" not in symbol_str:
+                user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
+                skipped.append((uid, "INVALID_CONFIG"))
+                continue
+
+            if daily_loss_limit_reached(user_id=uid, mode="MOCK"):
+                user_execution_statuses[uid] = "BLOCKED - DAILY LOSS LIMIT REACHED"
+                record_execution_event(
+                    event_type="CIRCUIT_BREAKER",
+                    route=symbol_str,
+                    amount_in=0.0,
+                    net_profit=0.0,
+                    status="BLOCKED",
+                    reason="Daily net loss limit reached",
+                    user_id=uid,
+                )
+                skipped.append((uid, "DAILY_LOSS_LIMIT"))
+                continue
+
+            req_amt = user_settings.get("trade_amount")
+            market = analyze_market(
+                custom_amount=req_amt,
+                chain_id=cid,
+                user_id=uid,
+                symbol=symbol_str,
+                trading_mode="MOCK",
+            )
+            if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
+                user_execution_statuses[uid] = "STANDBY - SCANNING POOLS (NO PROFITABLE SPREAD)"
+                skipped.append((uid, "NO_PROFITABLE_OPPORTUNITY"))
+                continue
+
+            result = execute_real_trade(market, custom_amount=req_amt, is_manual=False, user_id=uid)
+            user_last_trade_results[uid] = result
+            best = market.get("best_route") or {}
+            route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
+            amt = float(req_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+            np = float(best.get("net_profit_usdt", 0.0))
+
+            if result.get("success"):
+                user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
+                t = result.get("trade", {})
+                record_execution_event(
+                    event_type="TRADE_FILLED",
+                    route=route_name,
+                    amount_in=amt,
+                    net_profit=np,
+                    status="FILLED",
+                    reason=f"Profit: +${t.get('net_profit', 0):.4f} USDT",
+                    tx_hash=t.get("tx_hash", ""),
+                    user_id=uid,
+                )
+                executed.append(uid)
+            else:
+                reason = result.get("skip_reason") or result.get("message") or "Trade skipped"
+                status_label = result.get("status", "SKIPPED")
+                user_execution_statuses[uid] = f"{status_label}: {reason}"
+                record_execution_event(
+                    event_type="TRADE_SKIPPED" if "SKIP" in status_label else "TRADE_FAILED",
+                    route=route_name,
+                    amount_in=amt,
+                    net_profit=np,
+                    status="SKIPPED" if "SKIP" in status_label else "FAILED",
+                    reason=reason,
+                    user_id=uid,
+                )
+                skipped.append((uid, status_label))
+        except Exception as user_err:
+            print(f"[DEX Auto-Trader Error][user={uid}]: {user_err}", flush=True)
+            skipped.append((uid, "ERROR"))
+
+    return {"ran": True, "executed": executed, "skipped": skipped}
+
+
 def start_background_auto_trader() -> bool:
     global _auto_trader_thread
     with _auto_trader_start_lock:
@@ -408,105 +516,13 @@ def start_background_auto_trader() -> bool:
         _stop_auto_trader_event.clear()
 
     def auto_trader_loop():
-        global last_background_trade_result, last_execution_status
         print("[DEX Auto-Trader] Background loop started.", flush=True)
 
         while not _stop_auto_trader_event.is_set():
             try:
-                auto_enabled = getattr(config, "AUTO_TRADE_ENABLED", False)
-                mode = getattr(config, "TRADING_MODE", "MOCK").upper()
-                live_armed = getattr(config, "LIVE_TRADING_ARMED", False)
-                is_armed = (mode == "MOCK") or (mode in ("TESTNET", "LIVE") and live_armed)
-
-                active_cid = getattr(config, "CHAIN_ID", 42161)
-                chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
-                is_chain_testnet = bool(chain_info.get("is_testnet", False))
-                chain_compatible = (mode == "MOCK") or (mode == "TESTNET" and is_chain_testnet) or (mode == "LIVE" and not is_chain_testnet)
-
-                loss_limit_blocked = (mode == "LIVE" and daily_loss_limit_reached())
-
-                if auto_enabled and is_armed and chain_compatible and not emergency_stop_active() and not loss_limit_blocked:
-                    market = analyze_market()
-
-                    if market and market.get("is_profitable"):
-                        result = execute_real_trade(market, is_manual=False)
-                        last_background_trade_result = result
-
-                        if result:
-                            best_r = market.get("best_route") or {}
-                            route_name = f"{best_r.get('buy_dex', 'Uniswap_V2')} -> {best_r.get('sell_dex', 'SushiSwap_V2')}"
-                            amt = float(best_r.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 10.0)))
-                            np = float(best_r.get("net_profit_usdt", 0.0))
-
-                            if result.get("success"):
-                                last_execution_status = "ATOMIC TRADE FILLED"
-                                t = result.get("trade", {})
-                                record_execution_event(
-                                    event_type="TRADE_FILLED",
-                                    route=route_name,
-                                    amount_in=amt,
-                                    net_profit=np,
-                                    status="FILLED",
-                                    reason=f"Profit: +${t.get('net_profit', 0):.4f} USDT",
-                                    tx_hash=t.get("tx_hash", "")
-                                )
-                                print(
-                                    f"[DEX Trade Executed] {t.get('buy_dex')} -> {t.get('sell_dex')} | "
-                                    f"Profit: +${t.get('net_profit', 0):.4f} USDT | Tx: {t.get('tx_hash', '')[:16]}...",
-                                    flush=True
-                                )
-                            elif result.get("status") in ("TRADE SKIPPED", "INSUFFICIENT BALANCE"):
-                                reason = result.get("skip_reason") or result.get("message") or "Condition not met"
-                                clean_reason = reason
-                                for pfx in ("INSUFFICIENT BALANCE:", "SKIP:", "Execution skipped:"):
-                                    if clean_reason.startswith(pfx):
-                                        clean_reason = clean_reason[len(pfx):].strip()
-
-                                is_insufficient = "INSUFFICIENT BALANCE" in reason or result.get("status") == "INSUFFICIENT BALANCE"
-                                record_execution_event(
-                                    event_type="INSUFFICIENT_BALANCE" if is_insufficient else "TRADE_SKIPPED",
-                                    route=route_name,
-                                    amount_in=amt,
-                                    net_profit=np,
-                                    status="INSUFFICIENT_BALANCE" if is_insufficient else "SKIPPED",
-                                    reason=clean_reason
-                                )
-                                if "Cooldown" in reason or "Duplicate" in reason:
-                                    last_execution_status = "ACTIVE - SCANNING FOR NEXT ARBITRAGE"
-                                elif is_insufficient:
-                                    last_execution_status = f"INSUFFICIENT BALANCE: {clean_reason}"
-                                else:
-                                    last_execution_status = f"TRADE SKIPPED: {clean_reason}"
-                            else:
-                                msg = result.get("message", "Execution error")
-                                record_execution_event(
-                                    event_type="TRADE_FAILED",
-                                    route=route_name,
-                                    amount_in=amt,
-                                    net_profit=np,
-                                    status="FAILED",
-                                    reason=msg
-                                )
-                                last_execution_status = f"TRADE FAILED: {msg}"
-                    else:
-                        best = market.get("best_route") if market else None
-                        if best:
-                            net_p = float(best.get("net_profit_usdt", 0.0))
-                            if net_p <= 0:
-                                last_execution_status = f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
-                            elif not best.get("is_gas_acceptable", True):
-                                last_execution_status = "STANDBY: Gas price exceeds ceiling"
-                            elif best.get("max_price_impact_pct", 0) > config.MAX_PRICE_IMPACT_PCT:
-                                last_execution_status = f"STANDBY: Price impact ({best.get('max_price_impact_pct'):.2f}%) exceeds safety limit"
-                            else:
-                                last_execution_status = f"ACTIVE - SCANNING {chain_info.get('label', 'LIQUIDITY').upper()} POOLS"
-                        else:
-                            last_execution_status = f"ACTIVE - SCANNING {chain_info.get('label', 'LIQUIDITY').upper()} POOLS"
-                else:
-                    last_execution_status = get_engine_status(active_cid)
+                run_auto_trader_cycle()
             except Exception as err:
                 print(f"[DEX Auto-Trader Error]: {err}", flush=True)
-                last_execution_status = "ERROR - CHECK ENGINE LOGS"
 
             _stop_auto_trader_event.wait(getattr(config, "REFRESH_INTERVAL", 2))
 
@@ -686,6 +702,246 @@ def mask_sensitive_address(addr: str) -> str:
 
 
 # =====================================================
+# MULTI-USER AUTHENTICATION API ROUTES (PHASE 3)
+# =====================================================
+
+
+@app.route("/api/auth/csrf", methods=["GET"])
+def auth_csrf_api():
+    """Issue pre-auth CSRF nonce cookie and matching HMAC token."""
+    nonce, csrf_token = generate_pre_auth_csrf()
+    resp = jsonify({"success": True, "csrf_token": csrf_token})
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.set_cookie(
+        "pre_csrf",
+        nonce,
+        httponly=True,
+        samesite="Lax",
+        secure=getattr(config, "SESSION_COOKIE_SECURE", False),
+        max_age=1800,
+        path="/"
+    )
+    return resp, 200
+
+
+@app.route("/api/auth/register", methods=["POST"])
+def auth_register_api():
+    """Register a new user identity with safe defaults and atomic rate limiting."""
+    # 1. Strict Origin verification
+    if not validate_strict_origin(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid origin."}), 403
+
+    # 2. Pre-auth CSRF verification (checked before rate-limit consumption so stale-CSRF auto-retries never burn attempts)
+    if not verify_pre_auth_csrf(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
+
+    # 3. Atomic registration rate limit consumption (every verified submission consumes an attempt)
+    client_ip = get_client_ip(request)
+    ip_hash = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+    allowed, retry_after = database.check_and_record_registration_attempt_atomic(
+        ip_hash,
+        max_allowed=getattr(config, "AUTH_MAX_REGISTRATION_ATTEMPTS_PER_IP", 3),
+        window_seconds=getattr(config, "AUTH_REGISTRATION_WINDOW_SECONDS", 3600),
+        lockout_seconds=getattr(config, "AUTH_REGISTRATION_WINDOW_SECONDS", 3600)
+    )
+    if not allowed:
+        resp = jsonify({"success": False, "message": "Too many registration attempts from this IP. Please try again later."})
+        if retry_after:
+            resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    # 4. Input parsing & validation
+    data = request.get_json(silent=True) or {}
+    username = str(data.get("username", "")).strip()
+    raw_email = data.get("email")
+    email = (str(raw_email).strip() if raw_email is not None else "") or None
+    password = str(data.get("password", ""))
+
+    valid_user, user_err = validate_username(username)
+    if not valid_user:
+        return jsonify({"success": False, "message": user_err}), 400
+
+    valid_pwd, pwd_err = validate_password_nist(password, username=username, email=email or "")
+    if not valid_pwd:
+        return jsonify({"success": False, "message": pwd_err}), 400
+
+    # 5. Atomic provisioning
+    pwd_hash = hash_password(password)
+    try:
+        user = database.register_user_atomic(username, email, pwd_hash)
+    except sqlite3.IntegrityError as e:
+        err_msg = str(e).lower()
+        if "username" in err_msg or "users.username" in err_msg:
+            return jsonify({"success": False, "message": "Username is already registered."}), 409
+        if "email" in err_msg or "users.email" in err_msg:
+            return jsonify({"success": False, "message": "Email is already registered."}), 409
+        return jsonify({"success": False, "message": "Account registration collision."}), 409
+
+    return jsonify({"success": True, "user": user}), 201
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def auth_login_api():
+    """Authenticate user with anti-enumeration, dual rate limiting, and session rotation."""
+    # 1. Strict Origin verification
+    if not validate_strict_origin(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid origin."}), 403
+
+    # 2. Pre-auth CSRF verification
+    if not verify_pre_auth_csrf(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
+
+    # 3. Input parsing
+    data = request.get_json(silent=True) or {}
+    username_or_email = str(data.get("username") or data.get("email") or "").strip()
+    password = str(data.get("password") or "")
+
+    client_ip = get_client_ip(request)
+    ip_hash = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+    user_hash = hashlib.sha256(username_or_email.lower().encode("utf-8")).hexdigest()
+
+    # 4. Concurrency-safe dual rate limiting reservation
+    allowed, res_id, retry_after = database.reserve_login_attempt(
+        ip_hash=ip_hash,
+        user_hash=user_hash,
+        ip_max=getattr(config, "AUTH_MAX_LOGIN_ATTEMPTS_PER_IP", 20),
+        pair_max=getattr(config, "AUTH_MAX_LOGIN_ATTEMPTS_PER_USER_IP", 5),
+        window_seconds=getattr(config, "AUTH_LOGIN_WINDOW_SECONDS", 900)
+    )
+    if not allowed:
+        resp = jsonify({"success": False, "message": "Too many failed login attempts. Please try again later."})
+        if retry_after:
+            resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
+
+    # 5. Authentication with universal anti-enumeration
+    user = authenticate_user(username_or_email, password)
+    if not user:
+        if res_id:
+            database.confirm_login_failure(res_id)
+        return jsonify({"success": False, "message": "Invalid username or password."}), 401
+
+    # 6. Release reservation on success (releases only this request's reservation)
+    if res_id:
+        database.release_login_reservation(res_id)
+
+    # 7. Session creation / rotation
+    cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
+    existing_raw_token = request.cookies.get(cookie_name)
+    user_agent = request.headers.get("User-Agent")
+
+    if existing_raw_token:
+        try:
+            raw_token, csrf_token = rotate_session(
+                existing_raw_token,
+                authenticating_user_id=user["id"],
+                client_ip=client_ip,
+                user_agent=user_agent
+            )
+        except Exception:
+            # If rotation fails (e.g. invalid or cross-user old token), establish fresh session
+            raw_token = create_session_for_user(user["id"], client_ip, user_agent)
+            token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+            csrf_token = generate_post_auth_csrf(token_hash)
+    else:
+        raw_token = create_session_for_user(user["id"], client_ip, user_agent)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        csrf_token = generate_post_auth_csrf(token_hash)
+
+    resp = jsonify({
+        "success": True,
+        "csrf_token": csrf_token,
+        "user": {
+            "id": user["id"],
+            "username": user["username"],
+            "email": user["email"],
+            "role": user["role"]
+        }
+    })
+    resp.set_cookie(
+        cookie_name,
+        raw_token,
+        httponly=getattr(config, "SESSION_COOKIE_HTTPONLY", True),
+        samesite=getattr(config, "SESSION_COOKIE_SAMESITE", "Lax"),
+        secure=getattr(config, "SESSION_COOKIE_SECURE", False),
+        max_age=43200,
+        path="/"
+    )
+    resp.delete_cookie("pre_csrf")
+    return resp, 200
+
+
+@app.route("/api/auth/logout", methods=["POST"])
+def auth_logout_api():
+    """Revoke current device session with Origin and CSRF verification."""
+    # 1. Strict Origin verification
+    if not validate_strict_origin(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid origin."}), 403
+
+    cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
+    raw_token = request.cookies.get(cookie_name)
+    if not raw_token:
+        return jsonify({"success": False, "message": "Authentication required."}), 401
+
+    session_info = validate_session_token(raw_token)
+    if not session_info:
+        resp = jsonify({"success": False, "message": "Session invalid or expired."})
+        resp.delete_cookie(cookie_name)
+        return resp, 401
+
+    # 2. Post-auth CSRF verification
+    if not verify_post_auth_csrf(request, session_info["token_hash"]):
+        return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
+
+    revoke_current_session(raw_token)
+    resp = jsonify({"success": True, "message": "Logged out successfully."})
+    resp.delete_cookie(cookie_name)
+    return resp, 200
+
+
+@app.route("/api/auth/logout_all", methods=["POST"])
+def auth_logout_all_api():
+    """Revoke all sessions for current user across all devices."""
+    # 1. Strict Origin verification
+    if not validate_strict_origin(request):
+        return jsonify({"success": False, "message": "Forbidden: Invalid origin."}), 403
+
+    cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
+    raw_token = request.cookies.get(cookie_name)
+    if not raw_token:
+        return jsonify({"success": False, "message": "Authentication required."}), 401
+
+    session_info = validate_session_token(raw_token)
+    if not session_info:
+        resp = jsonify({"success": False, "message": "Session invalid or expired."})
+        resp.delete_cookie(cookie_name)
+        return resp, 401
+
+    # 2. Post-auth CSRF verification
+    if not verify_post_auth_csrf(request, session_info["token_hash"]):
+        return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
+
+    revoke_all_sessions(session_info["user_id"])
+    resp = jsonify({"success": True, "message": "All sessions revoked."})
+    resp.delete_cookie(cookie_name)
+    return resp, 200
+
+
+@app.route("/api/auth/me", methods=["GET"])
+@require_user_auth
+def auth_me_api():
+    """Inspect current authenticated user session and restore session-bound CSRF token."""
+    token_hash = g.current_user.get("token_hash", "")
+    csrf_token = generate_post_auth_csrf(token_hash) if token_hash else ""
+    return jsonify({
+        "success": True,
+        "user": g.current_user,
+        "csrf_token": csrf_token,
+    }), 200
+
+
+# =====================================================
 # FRONTEND PAGES (SPA)
 # =====================================================
 
@@ -703,10 +959,13 @@ def index_page():
 # =====================================================
 
 @app.route("/api/market", methods=["GET"])
+@require_user_auth
 def market_api():
     try:
-        # Synchronize client passed address and chain_id across all workers before analyzing market
-        client_addr = (request.args.get("address") or "").strip()
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+
+        client_addr = (request.args.get("address") or user_settings.get("wallet_address") or "").strip()
         client_chain_id = request.args.get("chain_id")
         target_cid = None
         if client_chain_id:
@@ -714,16 +973,15 @@ def market_api():
                 cid = int(client_chain_id)
                 if cid in config.CHAIN_REGISTRY:
                     target_cid = cid
-                    if cid != config.CHAIN_ID:
-                        config.set_active_chain(cid)
-                        save_bot_setting("chain_id", cid)
+                    save_bot_setting("chain_id", cid, user_id=uid)
             except (ValueError, TypeError):
                 pass
+        if not target_cid:
+            target_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
 
         if client_addr and client_addr.startswith("0x") and len(client_addr) == 42:
-            if config.WALLET_ADDRESS != client_addr:
-                config.WALLET_ADDRESS = client_addr
-                save_bot_setting("wallet_address", client_addr)
+            if user_settings.get("wallet_address") != client_addr:
+                save_bot_setting("wallet_address", client_addr, user_id=uid)
 
         custom_amount = request.args.get("amount") or request.args.get("trade_amount")
         parsed_amount = None
@@ -733,33 +991,37 @@ def market_api():
             except (ValueError, TypeError):
                 parsed_amount = None
 
-        market = analyze_market(custom_amount=parsed_amount, chain_id=target_cid)
+        market = analyze_market(
+            custom_amount=parsed_amount,
+            chain_id=target_cid,
+            user_id=uid,
+            symbol=user_settings.get("symbol"),
+            trading_mode=user_settings.get("trading_mode"),
+        )
         if not market:
             return jsonify({
                 "success": False,
                 "message": "Unable to fetch on-chain DEX reserves. Check RPC node status."
             }), 503
 
-        if not market.get("arbitrage_available", True):
-            market["timestamp"] = time.time() * 1000
-            return jsonify(market), 200
-
         market["timestamp"] = time.time() * 1000
 
         # Calculate live wallet equity
         prices = market.get("prices", {})
         avg_eth_price = sum(prices.values()) / len(prices) if prices else 3000.0
-        wallet = get_wallet_balances(avg_eth_price, wallet_address=client_addr or None, chain_id=target_cid)
+        wallet = get_wallet_balances(avg_eth_price, wallet_address=client_addr or None, chain_id=target_cid, user_id=uid)
 
         # Gating rules:
         # If wallet is disconnected/zero balance or Emergency Stop is active, show 0 trades and 0 profit.
         # Keep Simulation data completely separate from LIVE.
         is_wallet_connected = bool(wallet.get("is_connected")) and bool(wallet.get("wallet_address"))
         total_balance = float(wallet.get("total_equity_usdt", 0.0))
-        is_emergency = emergency_stop_active()
-        mode = getattr(config, "TRADING_MODE", "LIVE")
+        global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        is_emergency = is_effective_emergency_stop(user_settings, mode=mode)
 
-        pnl_stats = get_live_pnl_summary(mode=mode if mode == "LIVE" else None)
+        pnl_stats = get_live_pnl_summary(mode=mode if mode == "LIVE" else None, user_id=uid)
         if not is_wallet_connected or total_balance <= 0.0 or is_emergency:
             display_profit = 0.0
             display_trades = 0
@@ -771,14 +1033,14 @@ def market_api():
             display_roi = float(pnl_stats.get("roi", 0.0))
             display_win_rate = float(pnl_stats.get("win_rate", 0.0))
 
-        latest_trade = get_latest_trade(mode=mode if mode == "LIVE" else None)
+        latest_trade = get_latest_trade(mode=mode if mode == "LIVE" else None, user_id=uid)
 
         # Truthfully evaluate engine status for selected chain & live market conditions
-        active_cid = target_cid or getattr(config, "CHAIN_ID", 42161)
-        base_engine_status = get_engine_status(active_cid)
+        active_cid = target_cid or int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        base_engine_status = get_engine_status(active_cid, user_id=uid)
 
         if (
-            getattr(config, "AUTO_TRADE_ENABLED", False)
+            bool(user_settings.get("auto_trade", False))
             and not is_emergency
             and not base_engine_status.startswith("STANDBY -")
             and not base_engine_status.startswith("BLOCKED")
@@ -799,10 +1061,13 @@ def market_api():
         else:
             current_exec_status = base_engine_status
 
-        last_execution_status = current_exec_status
+        user_execution_statuses[uid] = current_exec_status
+        user_logs = user_execution_audit_logs.get(uid, [])
+        last_trade_res = get_user_last_trade_result(uid)
 
         return jsonify({
             "success": True,
+            "arbitrage_available": bool(market.get("arbitrage_available", True)),
             "data": market,
             "wallet": wallet,
             "summary": {
@@ -823,23 +1088,26 @@ def market_api():
                     for dex in config.SUPPORTED_DEXES
                 }
             },
-            "settings": current_settings(),
+            "settings": current_settings(user_id=uid),
             "latest_trade": latest_trade,
             "execution_status": current_exec_status,
-            "last_execution_result": globals().get("last_background_trade_result"),
+            "last_execution_result": last_trade_res,
             "last_skip_reason": (
-                globals().get("last_background_trade_result", {}).get("skip_reason", "")
-                if globals().get("last_background_trade_result") else ""
+                last_trade_res.get("skip_reason", "")
+                if isinstance(last_trade_res, dict) else ""
             ),
-            "execution_logs": execution_audit_logs[:15],
+            "execution_logs": user_logs[:15],
         })
     except Exception as exc:
         return jsonify({"success": False, "message": f"Server error: {str(exc)}"}), 500
 
 
 @app.route("/api/execution-logs", methods=["GET"])
+@require_user_auth
 def execution_logs_api():
-    """Return rolling execution diagnostics and skip events for real-time debugging."""
+    """Return rolling execution diagnostics and skip events strictly for the authenticated user."""
+    uid = g.user_id
+    user_settings = load_all_bot_settings(user_id=uid)
     cid_param = request.args.get("chain_id")
     target_cid = None
     if cid_param:
@@ -847,16 +1115,18 @@ def execution_logs_api():
             target_cid = int(cid_param)
         except (ValueError, TypeError):
             pass
-    active_cid = target_cid or getattr(config, "CHAIN_ID", 42161)
+    active_cid = target_cid or int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    logs = user_execution_audit_logs.get(uid, [])
     return jsonify({
         "success": True,
-        "logs": execution_audit_logs,
-        "total": len(execution_audit_logs),
-        "execution_status": globals().get("last_execution_status", get_engine_status(active_cid)),
+        "logs": logs,
+        "total": len(logs),
+        "execution_status": get_user_execution_status(uid, chain_id=active_cid),
     })
 
 
 @app.route("/api/trade/verify-profit", methods=["POST"])
+@require_user_auth
 def verify_profit_api():
     """Real-time pre-execution profitability check.
 
@@ -865,20 +1135,22 @@ def verify_profit_api():
     Called by the frontend auto-execute engine immediately before MetaMask signing — never uses stale data.
     """
     try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
         req_data = request.get_json(force=True, silent=True) or {}
-        trade_amount = float(req_data.get("trade_amount") or config.DEFAULT_TRADE_AMOUNT)
+        trade_amount = float(req_data.get("trade_amount") or user_settings.get("trade_amount") or config.DEFAULT_TRADE_AMOUNT)
         chain_id_param = req_data.get("chain_id")
 
-        # Switch to client chain if specified
-        if chain_id_param:
+        # Resolve per-request chain without mutating global config state
+        active_chain_id = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        if chain_id_param is not None:
             try:
                 cid = int(chain_id_param)
-                if cid in config.CHAIN_REGISTRY and cid != config.CHAIN_ID:
-                    config.set_active_chain(cid)
+                if cid in config.CHAIN_REGISTRY:
+                    active_chain_id = cid
             except (ValueError, TypeError):
                 pass
 
-        active_chain_id = getattr(config, "CHAIN_ID", 42161)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
 
         # Phase 8 Router Uniqueness Guard
@@ -892,7 +1164,8 @@ def verify_profit_api():
                 "message": router_reason,
             })
 
-        parts = config.SYMBOL.split("/")
+        symbol_str = str(req_data.get("symbol") or user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+        parts = symbol_str.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
 
@@ -901,7 +1174,7 @@ def verify_profit_api():
         from arbitrage import _calculate_net_profit
 
         try:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym)
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=active_chain_id)
         except Exception as exc:
             return jsonify({
                 "is_profitable": False,
@@ -926,7 +1199,7 @@ def verify_profit_api():
         best_sell_dex = None
 
         avg_eth_price = sum(q["spot_price"] for q in quotes.values()) / len(quotes)
-        gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price)
+        gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_chain_id)
         gas_gwei = gas_info["gas_price_gwei"]
 
         for buy_dex, buy_q in quotes.items():
@@ -1046,28 +1319,31 @@ def get_contract_owner(chain_id: int, contract_address: str) -> Optional[str]:
 
 
 @app.route("/api/treasury/status", methods=["GET"])
+@require_user_auth
 def treasury_status_api():
-    """Retrieve treasury metrics: total profit, withdrawn amount, withdrawable balance, and recent history."""
+    """Retrieve treasury metrics: total profit, withdrawn amount, withdrawable balance, and recent history strictly for authenticated user."""
     try:
-        mode = request.args.get("mode") or getattr(config, "TRADING_MODE", "LIVE")
-        active_cid = getattr(config, "CHAIN_ID", 11155111)
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+        mode = request.args.get("mode") or user_settings.get("trading_mode", "LIVE")
+        active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 11155111)))
         chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
-        contract_addr = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "") or chain_info.get("arbitrage_contract", "")
+        contract_addr = user_settings.get("contract_address", getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")) or chain_info.get("arbitrage_contract", "")
 
-        total_profit = get_total_profit(mode=mode)
-        total_withdrawn = get_total_withdrawn(mode=mode)
-        withdrawable = get_withdrawable_profit(mode=mode)
+        total_profit = get_total_profit(mode=mode, user_id=uid)
+        total_withdrawn = get_total_withdrawn(mode=mode, user_id=uid)
+        withdrawable = get_withdrawable_profit(mode=mode, user_id=uid)
 
         profit_source = "database"
         on_chain_bal = 0.0
         if mode != "MOCK":
-            rpc_url = chain_info.get("rpc_url") or getattr(config, "RPC_URL", "")
+            rpc_url = user_settings.get("rpc_url", chain_info.get("rpc_url", getattr(config, "RPC_URL", "")))
             if contract_addr and rpc_url:
                 try:
                     from treasury_execution import check_contract_balance
                     from web3 import Web3
                     w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 5}))
-                    sym = getattr(config, "SYMBOL", "WETH/USDC")
+                    sym = user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDC"))
                     quote_sym = sym.split("/")[1] if "/" in sym else "USDC"
                     tokens_map = chain_info.get("tokens", {})
                     token_info = tokens_map.get(quote_sym, {})
@@ -1080,29 +1356,25 @@ def treasury_status_api():
                 except Exception:
                     pass
 
-        withdrawals = get_treasury_withdrawals(limit=25, mode=mode)
+        withdrawals = get_treasury_withdrawals(limit=25, mode=mode, user_id=uid)
         for w in withdrawals:
             w["explorer_tx_url"] = get_explorer_tx_url(w.get("chain_id", active_cid), w.get("tx_hash", ""))
-        buckets = get_treasury_buckets_summary(mode=mode)
-        allocations = get_treasury_allocations(limit=15, mode=mode)
+        buckets = get_treasury_buckets_summary(mode=mode, user_id=uid)
+        allocations = get_treasury_allocations(limit=15, mode=mode, user_id=uid)
 
         contract_owner = None
         if contract_addr:
             contract_owner = get_contract_owner(active_cid, contract_addr)
 
+        user_wallet = user_settings.get("wallet_address", "")
         withdrawable_destination = ""
         if mode == "LIVE":
-            withdrawable_destination = contract_owner or getattr(config, "WALLET_ADDRESS", "")
+            withdrawable_destination = contract_owner or user_wallet
         else:
-            withdrawable_destination = getattr(config, "WALLET_ADDRESS", "") or "0xSIMULATED_WALLET"
+            withdrawable_destination = user_wallet or "0xSIMULATED_WALLET"
 
-        treasury_recipient = getattr(config, "WALLET_ADDRESS", "") or getattr(config, "TREASURY_ADDRESS", "")
+        treasury_recipient = user_wallet or getattr(config, "TREASURY_ADDRESS", "")
         resp_contract_addr = contract_addr
-        if not is_request_authenticated():
-            if treasury_recipient:
-                treasury_recipient = mask_sensitive_address(treasury_recipient)
-            if resp_contract_addr:
-                resp_contract_addr = mask_sensitive_address(resp_contract_addr)
 
         return jsonify({
             "success": True,
@@ -1128,18 +1400,13 @@ def treasury_status_api():
 
 
 @app.route("/api/treasury/withdraw", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def treasury_withdraw_api():
-    """Execute or record a truthful profit withdrawal to the user's wallet or designated treasury address.
-    
-    Adheres strictly to Phase 5:
-    - Never invents fake transaction hashes.
-    - Never marks a withdrawal as CONFIRMED without a verified on-chain transaction receipt.
-    - Validates token, recipient address, amount, and contract balance.
-    - If real blockchain withdrawal cannot be performed, returns 400 with 'Real blockchain withdrawal is not configured.'
-    - Simulation mode is kept separate (status = 'SIMULATED', tx_hash = '').
-    """
+    """Execute or record a truthful profit withdrawal strictly scoped to authenticated user."""
     try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+
         data = request.get_json(force=True, silent=True) or {}
         try:
             amount = float(data.get("amount", 0.0))
@@ -1150,7 +1417,7 @@ def treasury_withdraw_api():
         recipient = (data.get("recipient_address") or data.get("wallet_address") or "").strip()
         client_tx_hash = (data.get("tx_hash") or "").strip()
         try:
-            chain_id_val = int(data.get("chain_id") or getattr(config, "CHAIN_ID", 11155111))
+            chain_id_val = int(data.get("chain_id") or user_settings.get("chain_id", getattr(config, "CHAIN_ID", 11155111)))
         except (ValueError, TypeError):
             return jsonify({"success": False, "status": "INVALID_CHAIN_ID", "message": "Withdrawal chain_id must be a valid integer."}), 400
         chain_info = config.CHAIN_REGISTRY.get(chain_id_val, {})
@@ -1158,11 +1425,12 @@ def treasury_withdraw_api():
         # Check trading mode / simulation flag
         req_mode = str(data.get("mode", "")).upper().strip()
         is_simulation = bool(data.get("simulation", False)) or (req_mode == "MOCK")
-        mode = "MOCK" if is_simulation else (req_mode or getattr(config, "TRADING_MODE", "LIVE"))
+        mode = "MOCK" if is_simulation else (req_mode or str(user_settings.get("trading_mode", "LIVE")))
 
         # In LIVE mode, DexArbitrage.withdrawToken pays only the contract owner
         contract_check_addr = (
-            getattr(config, "TREASURY_CONTRACT_ADDRESS", "")
+            user_settings.get("contract_address")
+            or getattr(config, "TREASURY_CONTRACT_ADDRESS", "")
             or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
         ).strip()
 
@@ -1179,7 +1447,7 @@ def treasury_withdraw_api():
                     }), 400
 
         if not recipient:
-            recipient = getattr(config, "WALLET_ADDRESS", "").strip()
+            recipient = str(user_settings.get("wallet_address", "")).strip()
 
         # 1. Validate Amount
         if amount <= 0.0:
@@ -1199,7 +1467,8 @@ def treasury_withdraw_api():
                 }), 400
 
         # 3. Emergency Stop Check (Blocks live withdrawals)
-        if (getattr(config, "EMERGENCY_STOP", False) or emergency_stop_active()) and mode == "LIVE":
+        is_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
+        if is_emerg and mode == "LIVE":
             return jsonify({
                 "success": False,
                 "status": "BLOCKED_EMERGENCY_STOP",
@@ -1208,7 +1477,7 @@ def treasury_withdraw_api():
 
         # 4. Check available withdrawable profit
         target_mode = "MOCK" if (mode == "MOCK" or is_simulation) else "LIVE"
-        withdrawable = get_withdrawable_profit(mode=target_mode)
+        withdrawable = get_withdrawable_profit(mode=target_mode, user_id=uid)
         if amount > withdrawable:
             return jsonify({
                 "success": False,
@@ -1228,9 +1497,9 @@ def treasury_withdraw_api():
                 "status": "SIMULATED",
                 "mode": "MOCK",
                 "notes": f"Paper simulated withdrawal of ${amount:.4f} {token} (No blockchain funds moved)"
-            })
-            new_withdrawable = get_withdrawable_profit(mode="MOCK")
-            new_total_withdrawn = get_total_withdrawn(mode="MOCK")
+            }, user_id=uid)
+            new_withdrawable = get_withdrawable_profit(mode="MOCK", user_id=uid)
+            new_total_withdrawn = get_total_withdrawn(mode="MOCK", user_id=uid)
             return jsonify({
                 "success": True,
                 "status": "SIMULATED",
@@ -1260,7 +1529,7 @@ def treasury_withdraw_api():
                 }), 400
 
             # Prevent duplicate accounting updates when the same transaction is processed more than once
-            existing_rec = get_treasury_withdrawal_by_tx(client_tx_hash)
+            existing_rec = get_treasury_withdrawal_by_tx(client_tx_hash, user_id=uid)
             if existing_rec and existing_rec.get("status") == "CONFIRMED":
                 return jsonify({
                     "success": True,
@@ -1270,8 +1539,8 @@ def treasury_withdraw_api():
                         **existing_rec,
                         "explorer_tx_url": get_explorer_tx_url(existing_rec.get("chain_id", chain_id_val), client_tx_hash)
                     },
-                    "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE"),
-                    "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE")
+                    "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE", user_id=uid),
+                    "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE", user_id=uid)
                 }), 200
             
             # Verify client-provided hash on-chain
@@ -1297,7 +1566,7 @@ def treasury_withdraw_api():
                     "status": "FAILED",
                     "mode": "LIVE",
                     "notes": f"On-chain transaction {client_tx_hash} reverted"
-                })
+                }, user_id=uid)
                 return jsonify({
                     "success": False,
                     "status": "FAILED",
@@ -1315,7 +1584,7 @@ def treasury_withdraw_api():
                 "status": "CONFIRMED",
                 "mode": "LIVE",
                 "notes": f"Confirmed on-chain withdrawal of ${amount:.4f} {token} to {recipient[:6]}...{recipient[-4:]}"
-            })
+            }, user_id=uid)
             return jsonify({
                 "success": True,
                 "status": "CONFIRMED",
@@ -1331,14 +1600,15 @@ def treasury_withdraw_api():
                     "mode": "LIVE",
                     "explorer_tx_url": get_explorer_tx_url(chain_id_val, client_tx_hash)
                 },
-                "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE"),
-                "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE")
+                "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE", user_id=uid),
+                "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE", user_id=uid)
             }), 200
 
         # Subcase B2: Server execution
         # Check if contract and signing key are configured
         contract_address = (
-            getattr(config, "TREASURY_CONTRACT_ADDRESS", "")
+            user_settings.get("contract_address")
+            or getattr(config, "TREASURY_CONTRACT_ADDRESS", "")
             or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
         ).strip()
         private_key = (
@@ -1384,7 +1654,7 @@ def treasury_withdraw_api():
                     "status": "FAILED",
                     "mode": "LIVE",
                     "notes": f"On-chain execution failed: {exec_result.get('message', '')}"
-                })
+                }, user_id=uid)
             return jsonify({
                 "success": False,
                 "status": exec_result.get("status", "FAILED"),
@@ -1403,7 +1673,7 @@ def treasury_withdraw_api():
             "status": "CONFIRMED",
             "mode": "LIVE",
             "notes": f"Confirmed on-chain withdrawal of ${amount:.4f} {token} to {actual_dest[:6]}...{actual_dest[-4:]}"
-        })
+        }, user_id=uid)
 
         return jsonify({
             "success": True,
@@ -1420,8 +1690,8 @@ def treasury_withdraw_api():
                 "mode": "LIVE",
                 "explorer_tx_url": get_explorer_tx_url(chain_id_val, real_tx)
             },
-            "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE"),
-            "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE")
+            "total_withdrawn_usdt": get_total_withdrawn(mode="LIVE", user_id=uid),
+            "withdrawable_profit_usdt": get_withdrawable_profit(mode="LIVE", user_id=uid)
         }), 200
 
     except Exception as exc:
@@ -1429,33 +1699,39 @@ def treasury_withdraw_api():
 
 
 @app.route("/api/prices", methods=["GET"])
-
+@require_user_auth
 def prices_api():
     """Return live prices and reserves for all supported DEXes on the selected chain."""
     try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+        active_chain_id = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
         client_chain_id = request.args.get("chain_id")
         if client_chain_id:
             try:
                 cid = int(client_chain_id)
-                if cid in config.CHAIN_REGISTRY and cid != config.CHAIN_ID:
-                    config.set_active_chain(cid)
-                    save_bot_setting("chain_id", cid)
+                if cid in config.CHAIN_REGISTRY:
+                    active_chain_id = cid
             except (ValueError, TypeError):
                 pass
 
         from dex_engine import get_all_dex_quotes
-        parts = config.SYMBOL.split("/")
+        symbol_str = str(request.args.get("symbol") or user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+        parts = symbol_str.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
-        quotes = get_all_dex_quotes(config.DEFAULT_TRADE_AMOUNT, base_sym, quote_sym)
-        active_chain_id = getattr(config, "CHAIN_ID", 42161)
+        try:
+            trade_amt = float(request.args.get("amount") or user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        except (ValueError, TypeError):
+            trade_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_chain_id)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
         return jsonify({
             "success": True,
             "chain_id": active_chain_id,
             "chain_name": chain_info.get("name", "arbitrum"),
             "chain_label": chain_info.get("label", "Arbitrum One"),
-            "symbol": config.SYMBOL,
+            "symbol": symbol_str,
             "quotes": quotes,
             "prices": {dex: q["spot_price"] for dex, q in quotes.items()},
             "timestamp": time.time() * 1000,
@@ -1469,19 +1745,26 @@ def prices_api():
 # =====================================================
 
 @app.route("/api/trade", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def manual_trade_api():
-    global last_execution_status, last_background_trade_result
     try:
-        if emergency_stop_active():
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+
+        global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+        user_mode = str(user_settings.get("trading_mode") or "MOCK").upper()
+        mode = "MOCK" if global_mode == "MOCK" else user_mode
+
+        is_emerg = is_effective_emergency_stop(user_settings, mode=mode)
+        if is_emerg:
             return jsonify({
                 "success": False,
                 "status": "BLOCKED_EMERGENCY_STOP",
                 "message": "Emergency Stop is active; trading is blocked."
             }), 400
-
-        mode = getattr(config, "TRADING_MODE", "MOCK")
-        if mode == "LIVE" and not getattr(config, "LIVE_TRADING_ARMED", False):
+        is_live_mode = (mode == "LIVE")
+        is_armed = bool(user_settings.get("live_trading_armed", False))
+        if is_live_mode and not is_armed:
             return jsonify({
                 "success": False,
                 "status": "NOT_ARMED",
@@ -1499,20 +1782,6 @@ def manual_trade_api():
             except (TypeError, ValueError):
                 return jsonify({"success": False, "message": "Invalid trade amount."}), 400
 
-        # Sizing guard: If wallet has a positive balance, dynamically calculate the safe trade amount
-        # from whatever USDT/USDC balance is actually available (e.g. 0.01, 0.05, 0.1, etc.)
-        mode = getattr(config, "TRADING_MODE", "MOCK")
-        if mode in ("LIVE", "TESTNET"):
-            try:
-                from wallet_manager import get_wallet_balances
-                wb = get_wallet_balances()
-                if wb.get("is_connected"):
-                    avail_bal = float(wb.get("total_stable_usdt", 0.0))
-                    if avail_bal > 0:
-                        custom_amount = calculate_dynamic_trade_amount(avail_bal, requested_amount=custom_amount)
-            except Exception:
-                pass
-
         # Router validation guard (Phase 8)
         raw_chain_id = req_data.get("chain_id")
         if raw_chain_id is not None:
@@ -1525,7 +1794,24 @@ def manual_trade_api():
                     "message": "Invalid chain_id provided."
                 }), 400
         else:
-            active_cid = int(getattr(config, "CHAIN_ID", 42161))
+            active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+
+        # Sizing guard: If wallet has a positive balance, dynamically calculate the safe trade amount
+        # from whatever USDT/USDC balance is actually available (e.g. 0.01, 0.05, 0.1, etc.)
+        if mode in ("LIVE", "TESTNET"):
+            try:
+                from wallet_manager import get_wallet_balances
+                wb = get_wallet_balances(wallet_address=user_settings.get("wallet_address") or None, chain_id=active_cid, user_id=uid)
+                if wb.get("is_connected"):
+                    avail_bal = float(wb.get("total_stable_usdt", 0.0))
+                    if avail_bal > 0:
+                        custom_amount = calculate_dynamic_trade_amount(
+                            avail_bal,
+                            requested_amount=custom_amount,
+                            max_trade_amount=user_settings.get("max_trade_amount"),
+                        )
+            except Exception:
+                pass
 
         is_routers_valid, router_reason, _ = config.validate_chain_dex_routers(active_cid)
         if not is_routers_valid:
@@ -1535,7 +1821,13 @@ def manual_trade_api():
                 "message": router_reason
             }), 400
 
-        market = analyze_market(custom_amount=custom_amount, chain_id=active_cid)
+        market = analyze_market(
+            custom_amount=custom_amount,
+            chain_id=active_cid,
+            user_id=uid,
+            symbol=user_settings.get("symbol"),
+            trading_mode=mode,
+        )
         if not market:
             return jsonify({"success": False, "message": "Unable to fetch on-chain DEX reserves."}), 503
 
@@ -1546,15 +1838,15 @@ def manual_trade_api():
                 "message": market.get("message", "Arbitrage unavailable: fewer than two valid DEX routers configured.")
             }), 400
 
-        result = execute_real_trade(market, custom_amount=custom_amount, is_manual=True)
-        last_background_trade_result = result
+        result = execute_real_trade(market, custom_amount=custom_amount, is_manual=True, user_id=uid)
+        user_last_trade_results[uid] = result
         best = market.get("best_route") or {}
         route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
         amt = float(custom_amount or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 10.0)))
         np = float(best.get("net_profit_usdt", 0.0))
 
         if result.get("success"):
-            last_execution_status = "ATOMIC TRADE FILLED"
+            user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
             t = result.get("trade", {})
             record_execution_event(
                 event_type="TRADE_FILLED",
@@ -1563,7 +1855,8 @@ def manual_trade_api():
                 net_profit=np,
                 status="FILLED",
                 reason=f"Profit: +${t.get('net_profit', 0):.4f} USDT",
-                tx_hash=t.get("tx_hash", "")
+                tx_hash=t.get("tx_hash", ""),
+                user_id=uid
             )
         elif result.get("status") in ("TRADE SKIPPED", "INSUFFICIENT BALANCE"):
             reason = result.get("skip_reason") or result.get("message") or "Trade conditions not met"
@@ -1574,11 +1867,11 @@ def manual_trade_api():
 
             is_insufficient = "INSUFFICIENT BALANCE" in reason or result.get("status") == "INSUFFICIENT BALANCE"
             if is_insufficient:
-                last_execution_status = f"INSUFFICIENT BALANCE: {clean_reason}"
+                user_execution_statuses[uid] = f"INSUFFICIENT BALANCE: {clean_reason}"
                 event_type = "INSUFFICIENT_BALANCE"
                 audit_status = "INSUFFICIENT_BALANCE"
             else:
-                last_execution_status = f"TRADE SKIPPED: {clean_reason}"
+                user_execution_statuses[uid] = f"TRADE SKIPPED: {clean_reason}"
                 event_type = "TRADE_SKIPPED"
                 audit_status = "SKIPPED"
 
@@ -1588,28 +1881,31 @@ def manual_trade_api():
                 amount_in=amt,
                 net_profit=np,
                 status=audit_status,
-                reason=clean_reason
+                reason=clean_reason,
+                user_id=uid
             )
         elif result.get("status") == "LIVE_SIGNER_REQUIRED":
-            last_execution_status = "ROUTED_TO_METAMASK: Forwarded for client wallet signature"
+            user_execution_statuses[uid] = "ROUTED_TO_METAMASK: Forwarded for client wallet signature"
             record_execution_event(
                 event_type="SIGNER_FORWARD",
                 route=route_name,
                 amount_in=amt,
                 net_profit=np,
                 status="METAMASK",
-                reason="Forwarded to connected MetaMask wallet for non-custodial signature"
+                reason="Forwarded to connected MetaMask wallet for non-custodial signature",
+                user_id=uid
             )
         else:
             msg = result.get("message", "Execution error")
-            last_execution_status = f"TRADE FAILED: {msg}"
+            user_execution_statuses[uid] = f"TRADE FAILED: {msg}"
             record_execution_event(
                 event_type="TRADE_FAILED",
                 route=route_name,
                 amount_in=amt,
                 net_profit=np,
                 status="FAILED",
-                reason=msg
+                reason=msg,
+                user_id=uid
             )
 
         status_code = 200 if (result.get("success") or result.get("status") == "LIVE_SIGNER_REQUIRED") else 400
@@ -1619,16 +1915,15 @@ def manual_trade_api():
 
 
 @app.route("/api/trade/confirm-live", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def confirm_live_trade_api():
-    """Verify and commit a real on-chain transaction executed via MetaMask or direct Web3 wallet.
-    
-    Queries the active blockchain RPC for the transaction receipt (eth_getTransactionReceipt),
-    confirms EVM status == '0x1' (success), computes verified gas fees and actual net profit,
-    and commits the genuine live trade to the database.
-    """
+    """Verify and commit a real on-chain transaction executed via MetaMask or direct Web3 wallet strictly for authenticated user."""
     try:
-        if emergency_stop_active():
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+
+        is_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
+        if is_emerg:
             return jsonify({
                 "success": False,
                 "status": "BLOCKED_EMERGENCY_STOP",
@@ -1643,7 +1938,7 @@ def confirm_live_trade_api():
                 "message": "Invalid transaction hash. Must be a 66-character 0x-prefixed hex string."
             }), 400
 
-        target_chain_id = int(req.get("chain_id") or config.CHAIN_ID)
+        target_chain_id = int(req.get("chain_id") or user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
         is_routers_valid, router_reason, _ = config.validate_chain_dex_routers(target_chain_id)
         if not is_routers_valid:
             return jsonify({
@@ -1651,9 +1946,6 @@ def confirm_live_trade_api():
                 "status": "ARBITRAGE_UNAVAILABLE",
                 "message": router_reason
             }), 400
-
-        if target_chain_id in config.CHAIN_REGISTRY and target_chain_id != config.CHAIN_ID:
-            config.set_active_chain(target_chain_id)
 
         from dex_engine import rpc_call
         receipt = rpc_call("eth_getTransactionReceipt", [tx_hash])
@@ -1674,7 +1966,8 @@ def confirm_live_trade_api():
                 net_profit=0.0,
                 status="REVERTED",
                 reason="Transaction reverted on-chain (EVM status 0x0)",
-                tx_hash=tx_hash
+                tx_hash=tx_hash,
+                user_id=uid
             )
             return jsonify({
                 "success": False,
@@ -1689,7 +1982,7 @@ def confirm_live_trade_api():
         gas_cost_eth = (gas_used * gas_price_wei) / 1e18
 
         # Query live ETH spot price for accurate USD conversion
-        market = analyze_market(custom_amount=float(req.get("amount_in", config.DEFAULT_TRADE_AMOUNT)))
+        market = analyze_market(custom_amount=float(req.get("amount_in", config.DEFAULT_TRADE_AMOUNT)), chain_id=target_chain_id)
         eth_price = 3000.0
         if market and market.get("best_route"):
             eth_price = float(market["best_route"].get("buy_price") or 3000.0)
@@ -1709,7 +2002,8 @@ def confirm_live_trade_api():
                 net_profit=0.0,
                 status="REJECTED",
                 reason="Direct single-leg DEX router swap rejected: only atomic smart-contract arbitrage is allowed.",
-                tx_hash=tx_hash
+                tx_hash=tx_hash,
+                user_id=uid
             )
             return jsonify({
                 "success": False,
@@ -1721,7 +2015,7 @@ def confirm_live_trade_api():
             }), 400
 
         # Validate recipient contract matches configured DexArbitrage address when configured
-        expected_contract = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "").strip().lower()
+        expected_contract = (user_settings.get("contract_address") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")).strip().lower()
         if expected_contract and expected_contract != "0x0000000000000000000000000000000000000000":
             if receipt_to != expected_contract:
                 record_execution_event(
@@ -1731,7 +2025,8 @@ def confirm_live_trade_api():
                     net_profit=0.0,
                     status="REJECTED",
                     reason=f"Transaction recipient ({receipt_to}) does not match configured DexArbitrage contract ({expected_contract}).",
-                    tx_hash=tx_hash
+                    tx_hash=tx_hash,
+                    user_id=uid
                 )
                 return jsonify({
                     "success": False,
@@ -1746,12 +2041,12 @@ def confirm_live_trade_api():
         decoded_profit = None
         try:
             import live_executor
-            if live_executor._HAS_WEB3 and getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""):
+            if live_executor._HAS_WEB3 and expected_contract:
                 w3 = live_executor.get_w3()
-                arb_c = w3.eth.contract(address=w3.to_checksum_address(config.ARBITRAGE_CONTRACT_ADDRESS), abi=live_executor.ARB_ABI)
+                arb_c = w3.eth.contract(address=w3.to_checksum_address(expected_contract), abi=live_executor.ARB_ABI)
                 evs = arb_c.events.ArbitrageExecuted().process_receipt(receipt, errors=live_executor.DISCARD)
                 if evs:
-                    pair_sym = req.get("token_pair") or config.SYMBOL
+                    pair_sym = req.get("token_pair") or user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
                     quote_sym = pair_sym.split("/")[1] if "/" in pair_sym else "USDT"
                     dec = int(config.TOKEN_REGISTRY.get(quote_sym, {}).get("decimals", 6))
                     from dex_engine import from_raw_units
@@ -1760,7 +2055,7 @@ def confirm_live_trade_api():
             pass
 
         # If an arbitrage contract is configured, enforce that receipt emitted ArbitrageExecuted
-        if getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "") and decoded_profit is None:
+        if expected_contract and decoded_profit is None:
             return jsonify({
                 "success": False,
                 "status": "UNVERIFIED_ARBITRAGE_RECEIPT",
@@ -1786,10 +2081,10 @@ def confirm_live_trade_api():
         amount_out = float(req.get("amount_out", amount_in + gross_profit))
         verified_net_profit = round(gross_profit - gas_cost_usdt, 4)
 
-        chain_id = int(req.get("chain_id") or config.CHAIN_ID)
+        chain_id = target_chain_id
         buy_dex = req.get("buy_dex") or "Uniswap_V2"
         sell_dex = req.get("sell_dex") or "SushiSwap_V2"
-        token_pair = req.get("token_pair") or config.SYMBOL
+        token_pair = req.get("token_pair") or user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
         chain_label = config.CHAIN_REGISTRY.get(chain_id, {}).get("label", "Blockchain")
 
         trade_data = {
@@ -1806,7 +2101,7 @@ def confirm_live_trade_api():
             "gas_price_gwei": gas_price_gwei,
             "gas_cost_usdt": gas_cost_usdt,
             "price_impact": float(req.get("price_impact", 0.0)),
-            "slippage": float(req.get("slippage", config.SLIPPAGE_PCT)),
+            "slippage": float(req.get("slippage", user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))),
             "mode": "LIVE",
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
         }
@@ -1814,7 +2109,7 @@ def confirm_live_trade_api():
         # STRICT PROFITABILITY GATE: Never confirm a trade with zero or negative net profit!
         if verified_net_profit <= 0:
             trade_data["status"] = "UNPROFITABLE"
-            save_trade(trade_data)
+            save_trade(trade_data, user_id=uid)
             record_execution_event(
                 event_type="LIVE_TRADE_UNPROFITABLE",
                 route=f"{buy_dex}->{sell_dex}",
@@ -1822,7 +2117,8 @@ def confirm_live_trade_api():
                 net_profit=verified_net_profit,
                 status="UNPROFITABLE",
                 reason=f"Transaction confirmed on {chain_label} but net profit is negative (-${abs(verified_net_profit):.4f} USDT) after ${gas_cost_usdt:.4f} gas fee.",
-                tx_hash=tx_hash
+                tx_hash=tx_hash,
+                user_id=uid
             )
             return jsonify({
                 "success": False,
@@ -1833,7 +2129,7 @@ def confirm_live_trade_api():
 
         # Successful confirmed profitable trade
         trade_data["status"] = "CONFIRMED"
-        trade_id = save_trade(trade_data)
+        trade_id = save_trade(trade_data, user_id=uid)
         trade_data["id"] = trade_id
 
         record_execution_event(
@@ -1843,7 +2139,8 @@ def confirm_live_trade_api():
             net_profit=verified_net_profit,
             status="CONFIRMED",
             reason=f"Verified on-chain receipt ({gas_used} gas used, ${gas_cost_usdt} gas fee)",
-            tx_hash=tx_hash
+            tx_hash=tx_hash,
+            user_id=uid
         )
 
         return jsonify({
@@ -1857,12 +2154,15 @@ def confirm_live_trade_api():
 
 
 @app.route("/api/trade/simulate", methods=["POST"])
+@require_user_auth
 def simulate_trade_api():
     """Simulate atomic arbitrage trade without broadcasting or recording."""
     try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
         req_data = request.get_json(silent=True) or {}
-        custom_amount = float(req_data.get("trade_amount", config.DEFAULT_TRADE_AMOUNT))
-        market = analyze_market(custom_amount=custom_amount)
+        custom_amount = float(req_data.get("trade_amount", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
+        market = analyze_market(custom_amount=custom_amount, chain_id=int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161))))
         if not market:
             return jsonify({"success": False, "message": "Could not scan DEX pools."}), 503
 
@@ -1885,27 +2185,44 @@ def simulate_trade_api():
 # =====================================================
 
 @app.route("/api/wallet", methods=["GET"])
+@require_user_auth
 def wallet_api():
     try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+        user_addr = (user_settings.get("wallet_address") or "").strip()
+        cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        client_chain_id = request.args.get("chain_id")
+        if client_chain_id:
+            try:
+                parsed_cid = int(client_chain_id)
+                if parsed_cid in config.CHAIN_REGISTRY:
+                    cid = parsed_cid
+            except (ValueError, TypeError):
+                pass
+
         from dex_engine import get_all_dex_quotes
-        parts = config.SYMBOL.split("/")
+        sym = user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
+        parts = sym.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
-        quotes = get_all_dex_quotes(100.0, base_sym, quote_sym)
-        eth_price = list(quotes.values())[0]["spot_price"] if quotes else 3000.0
-        wallet = get_wallet_balances(eth_price)
-        if not is_request_authenticated() and isinstance(wallet, dict) and wallet.get("wallet_address"):
-            wallet["wallet_address"] = mask_sensitive_address(wallet["wallet_address"])
+        try:
+            quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=cid)
+            eth_price = list(quotes.values())[0]["spot_price"] if quotes else 3000.0
+        except Exception:
+            eth_price = 3000.0
+        wallet = get_wallet_balances(eth_price, wallet_address=user_addr or None, chain_id=cid, user_id=uid)
         return jsonify({"success": True, "wallet": wallet})
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
 @app.route("/api/wallet/connect", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def wallet_connect_api():
-    """Register client-connected MetaMask wallet address."""
+    """Register client-connected MetaMask wallet address for authenticated user."""
     try:
+        uid = g.user_id
         req_data = request.get_json(silent=True) or {}
         address = (req_data.get("address") or "").strip()
 
@@ -1915,47 +2232,68 @@ def wallet_connect_api():
                 "message": "Invalid Ethereum address format (must be 42 characters starting with 0x)."
             }), 400
 
-        config.WALLET_ADDRESS = address
-        save_bot_setting("wallet_address", address)
+        save_bot_setting("wallet_address", address, user_id=uid)
 
+        user_settings = load_all_bot_settings(user_id=uid)
         chain_id = req_data.get("chain_id")
-        if chain_id and isinstance(chain_id, int) and chain_id in config.CHAIN_REGISTRY:
-            if config.CHAIN_ID != chain_id:
-                config.set_active_chain(chain_id)
-                save_bot_setting("chain_id", chain_id)
+        client_chain_id = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        if chain_id is not None:
+            try:
+                parsed_cid = int(chain_id)
+                if parsed_cid in config.CHAIN_REGISTRY:
+                    save_bot_setting("chain_id", parsed_cid, user_id=uid)
+                    client_chain_id = parsed_cid
+            except (ValueError, TypeError):
+                pass
 
-        # Fast, non-blocking registration of connected wallet address
-        client_chain_id = chain_id if chain_id and chain_id in config.CHAIN_REGISTRY else config.CHAIN_ID
+        from dex_engine import get_all_dex_quotes
+        sym = user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
+        parts = sym.split("/")
+        base_sym = parts[0] if len(parts) > 0 else "WETH"
+        quote_sym = parts[1] if len(parts) > 1 else "USDT"
+        try:
+            quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=client_chain_id)
+            eth_price = list(quotes.values())[0]["spot_price"] if quotes else 3000.0
+        except Exception:
+            eth_price = 3000.0
+
+        wallet = get_wallet_balances(
+            eth_price,
+            wallet_address=address,
+            chain_id=client_chain_id,
+            user_id=uid,
+            force_refresh=True,
+        )
 
         return jsonify({
             "success": True,
             "message": f"Wallet connected: {address[:6]}...{address[-4:]}",
             "address": address,
             "chain_id": client_chain_id,
-            "wallet": {
-                "wallet_address": address,
-                "chain_id": client_chain_id,
-                "is_connected": True
-            }
+            "wallet": wallet,
         })
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
 @app.route("/api/wallet/disconnect", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def wallet_disconnect_api():
-    """Disconnect active wallet and reset session to non-custodial zero balance."""
+    """Disconnect active wallet and reset session to non-custodial zero balance for authenticated user."""
     try:
-        config.WALLET_ADDRESS = ""
-        save_bot_setting("wallet_address", "")
+        uid = g.user_id
+        save_bot_setting("wallet_address", "", user_id=uid)
+        user_settings = load_all_bot_settings(user_id=uid)
+        cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+
         from dex_engine import get_all_dex_quotes
-        parts = config.SYMBOL.split("/")
+        sym = user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
+        parts = sym.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
-        quotes = get_all_dex_quotes(100.0, base_sym, quote_sym)
+        quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=cid)
         eth_price = list(quotes.values())[0]["spot_price"] if quotes else 3000.0
-        wallet = get_wallet_balances(eth_price)
+        wallet = get_wallet_balances(eth_price, wallet_address=None, chain_id=cid, user_id=uid)
 
         return jsonify({
             "success": True,
@@ -1967,19 +2305,24 @@ def wallet_disconnect_api():
 
 
 @app.route("/api/contract", methods=["GET"])
+@require_user_auth
 def contract_api():
-    """Return DexArbitrage smart contract metadata and ABI."""
-    contract_addr = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
-    if not is_request_authenticated() and contract_addr:
-        contract_addr = mask_sensitive_address(contract_addr)
+    """Return DexArbitrage smart contract metadata and ABI scoped to authenticated user."""
+    uid = g.user_id
+    user_settings = load_all_bot_settings(user_id=uid)
+    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
+    contract_addr = str(user_settings.get("contract_address") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
+    routers = chain_info.get("routers") or getattr(config, "DEX_ROUTERS", {})
+    factories = chain_info.get("factories") or getattr(config, "DEX_FACTORIES", {})
     return jsonify({
         "success": True,
         "contract_address": contract_addr,
-        "chain_id": config.CHAIN_ID,
-        "chain": config.DEFAULT_CHAIN,
+        "chain_id": active_cid,
+        "chain": chain_info.get("name", config.DEFAULT_CHAIN),
         "abi": DEX_ARBITRAGE_ABI,
-        "routers": config.DEX_ROUTERS,
-        "factories": config.DEX_FACTORIES,
+        "routers": routers,
+        "factories": factories,
     })
 
 
@@ -2012,35 +2355,66 @@ def rpc_status_api():
 # SETTINGS & CONTROLS API
 # =====================================================
 
-def current_settings() -> Dict[str, Any]:
+def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
+    if user_id is None:
+        try:
+            from flask import g
+            if hasattr(g, "user_id") and isinstance(g.user_id, int):
+                user_id = g.user_id
+        except Exception:
+            pass
+
+    user_settings = load_all_bot_settings(user_id=user_id) if user_id else {}
+    cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    chain_info = config.CHAIN_REGISTRY.get(cid, {})
+
+    global_max_trade = float(getattr(config, "MAX_TRADE_AMOUNT", 20.0))
+    raw_user_max_trade = user_settings.get("max_trade_amount")
+    try:
+        eff_max_trade = min(global_max_trade, float(raw_user_max_trade)) if raw_user_max_trade is not None and float(raw_user_max_trade) > 0 else global_max_trade
+    except (TypeError, ValueError):
+        eff_max_trade = global_max_trade
+
+    global_max_loss = float(getattr(config, "MAX_DAILY_LOSS_USDT", 10.0))
+    raw_user_max_loss = user_settings.get("max_daily_loss")
+    try:
+        eff_max_loss = min(global_max_loss, float(raw_user_max_loss)) if raw_user_max_loss is not None and float(raw_user_max_loss) > 0 else global_max_loss
+    except (TypeError, ValueError):
+        eff_max_loss = global_max_loss
+
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    user_mode = str(user_settings.get("trading_mode", "MOCK")).upper() if user_settings else global_mode
+    eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+
     return {
-        "auto_trade": getattr(config, "AUTO_TRADE_ENABLED", False),
-        "live_trading_armed": getattr(config, "LIVE_TRADING_ARMED", False),
-        "trading_mode": getattr(config, "TRADING_MODE", "MOCK"),
-        "min_profit": getattr(config, "MIN_PROFIT_USDT", 0.005),
-        "min_profit_percent": getattr(config, "MIN_PROFIT_PERCENT", 0.005),
-        "trade_amount": getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0),
+        "auto_trade": bool(user_settings.get("auto_trade", False)),
+        "live_trading_armed": bool(user_settings.get("live_trading_armed", False)),
+        "trading_mode": str(user_settings.get("trading_mode", "MOCK")),
+        "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
+        "min_profit_percent": float(user_settings.get("min_profit_percent", getattr(config, "MIN_PROFIT_PERCENT", 0.005))),
+        "trade_amount": float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
         "min_trade_amount": getattr(config, "MIN_TRADE_AMOUNT", 0.0001),
-        "max_trade_amount": getattr(config, "MAX_TRADE_AMOUNT", 5000.0),
-        "slippage_pct": getattr(config, "SLIPPAGE_PCT", 0.50),
-        "max_price_impact_pct": getattr(config, "MAX_PRICE_IMPACT_PCT", 1.00),
+        "max_trade_amount": eff_max_trade,
+        "max_daily_loss": eff_max_loss,
+        "slippage_pct": float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.50))),
+        "max_price_impact_pct": float(user_settings.get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.00))),
         "max_gas_price_gwei": getattr(config, "MAX_GAS_PRICE_GWEI", 50.0),
         "cooldown": getattr(config, "AUTO_TRADE_COOLDOWN", 15),
-        "symbol": getattr(config, "SYMBOL", "WETH/USDT"),
+        "symbol": str(user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))),
         "supported_dexes": config.SUPPORTED_DEXES,
-        "rpc_url": config.RPC_URL,
-        "chain_id": config.CHAIN_ID,
-        "chain": getattr(config, "DEFAULT_CHAIN", "base"),
-        "chain_label": config.CHAIN_REGISTRY.get(config.CHAIN_ID, {}).get("label", "Base L2 Mainnet"),
-        "wallet_address": getattr(config, "WALLET_ADDRESS", ""),
-        "contract_address": getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""),
+        "rpc_url": str(user_settings.get("rpc_url", chain_info.get("rpc_url", config.RPC_URL))),
+        "chain_id": cid,
+        "chain": chain_info.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum")),
+        "chain_label": chain_info.get("label", "Arbitrum One"),
+        "wallet_address": str(user_settings.get("wallet_address", "")),
+        "contract_address": str(user_settings.get("contract_address", getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))),
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
-        "emergency_stop": emergency_stop_active(),
+        "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
 
 
 @app.route("/api/settings", methods=["GET", "POST"])
-@require_api_auth(methods=["POST"])
+@require_user_auth
 def settings_api():
     try:
         if request.method == "POST":
@@ -2050,40 +2424,46 @@ def settings_api():
             data.pop("api_token", None)
             data.pop("auth_token", None)
 
+            # Security: Never accept or expose private keys through /api/settings
+            if "private_key" in data:
+                if data["private_key"] == "":
+                    config.PRIVATE_KEY = ""
+                    from database import scrub_legacy_private_keys
+                    scrub_legacy_private_keys()
+                else:
+                    return jsonify({
+                        "success": False,
+                        "message": "Setting or transmitting private keys via API is strictly prohibited. Use client-side non-custodial signing."
+                    }), 400
+
+            uid = g.user_id
+
             if "auto_trade" in data:
                 val = bool(data["auto_trade"])
-                config.AUTO_TRADE_ENABLED = val
-                save_bot_setting("auto_trade", val)
+                save_bot_setting("auto_trade", val, user_id=uid)
 
             if "trading_mode" in data and str(data["trading_mode"]).upper() in {"MOCK", "TESTNET", "LIVE"}:
                 val = str(data["trading_mode"]).upper()
-                prev_mode = getattr(config, "TRADING_MODE", "MOCK")
-                config.TRADING_MODE = val
-                save_bot_setting("trading_mode", val)
-                # Safety requirement: Changing or setting trading_mode must NEVER automatically arm live trading.
-                # If mode changes away from LIVE or is switched, ensure live_trading_armed remains disarmed.
-                if val != prev_mode or val != "LIVE":
-                    config.LIVE_TRADING_ARMED = False
-                    save_bot_setting("live_trading_armed", False)
+                save_bot_setting("trading_mode", val, user_id=uid)
+                if val != "LIVE":
+                    save_bot_setting("live_trading_armed", False, user_id=uid)
 
             # Disarming is permitted through settings, but arming requires explicit confirm_live=True
             # or the dedicated /api/trade/arm endpoint.
             if "live_trading_armed" in data:
                 val = bool(data["live_trading_armed"])
                 if not val:
-                    config.LIVE_TRADING_ARMED = False
-                    save_bot_setting("live_trading_armed", False)
+                    save_bot_setting("live_trading_armed", False, user_id=uid)
                 elif val and (data.get("confirm_live") is True or data.get("confirm") is True):
-                    if not emergency_stop_active():
-                        config.LIVE_TRADING_ARMED = True
-                        save_bot_setting("live_trading_armed", True)
+                    user_settings = load_all_bot_settings(user_id=uid)
+                    if not is_effective_emergency_stop(user_settings, mode="LIVE"):
+                        save_bot_setting("live_trading_armed", True, user_id=uid)
 
             if "min_profit" in data:
                 try:
                     v = float(data["min_profit"])
                     if v >= 0:
-                        config.MIN_PROFIT_USDT = v
-                        save_bot_setting("min_profit", v)
+                        save_bot_setting("min_profit", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
 
@@ -2091,26 +2471,44 @@ def settings_api():
                 try:
                     v = float(data["min_profit_percent"])
                     if v >= 0:
-                        config.MIN_PROFIT_PERCENT = v
-                        save_bot_setting("min_profit_percent", v)
+                        save_bot_setting("min_profit_percent", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
 
             if "trade_amount" in data:
                 try:
                     v = float(data["trade_amount"])
-                    if v > 0:
-                        config.DEFAULT_TRADE_AMOUNT = v
-                        save_bot_setting("trade_amount", v)
+                    if math.isfinite(v) and v > 0:
+                        save_bot_setting("trade_amount", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
+
+            if "max_trade_amount" in data and data["max_trade_amount"] is not None:
+                try:
+                    v = float(data["max_trade_amount"])
+                    min_t = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+                    if not math.isfinite(v) or v < min_t:
+                        return jsonify({"success": False, "message": f"max_trade_amount must be >= {min_t}."}), 400
+                    capped = min(v, float(getattr(config, "MAX_TRADE_AMOUNT", 20.0)))
+                    save_bot_setting("max_trade_amount", capped, user_id=uid)
+                except (TypeError, ValueError):
+                    return jsonify({"success": False, "message": "Invalid max_trade_amount."}), 400
+
+            if "max_daily_loss" in data and data["max_daily_loss"] is not None:
+                try:
+                    v = float(data["max_daily_loss"])
+                    if not math.isfinite(v) or v <= 0:
+                        return jsonify({"success": False, "message": "max_daily_loss must be a positive number."}), 400
+                    capped = min(v, float(getattr(config, "MAX_DAILY_LOSS_USDT", 10.0)))
+                    save_bot_setting("max_daily_loss", capped, user_id=uid)
+                except (TypeError, ValueError):
+                    return jsonify({"success": False, "message": "Invalid max_daily_loss."}), 400
 
             if "slippage_pct" in data:
                 try:
                     v = float(data["slippage_pct"])
                     if v >= 0:
-                        config.SLIPPAGE_PCT = v
-                        save_bot_setting("slippage_pct", v)
+                        save_bot_setting("slippage_pct", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
 
@@ -2118,83 +2516,37 @@ def settings_api():
                 try:
                     v = float(data["max_price_impact_pct"])
                     if v > 0:
-                        config.MAX_PRICE_IMPACT_PCT = v
-                        save_bot_setting("max_price_impact_pct", v)
+                        save_bot_setting("max_price_impact_pct", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
 
             if "rpc_url" in data and data["rpc_url"]:
-                config.RPC_URL = str(data["rpc_url"]).strip()
-                save_bot_setting("rpc_url", config.RPC_URL)
+                save_bot_setting("rpc_url", str(data["rpc_url"]).strip(), user_id=uid)
 
             if "wallet_address" in data:
-                config.WALLET_ADDRESS = str(data["wallet_address"]).strip()
-                save_bot_setting("wallet_address", config.WALLET_ADDRESS)
-
-            if "private_key" in data:
-                pk = str(data.pop("private_key")).strip()
-                if pk:
-                    if not pk.startswith("0x") and len(pk) == 64:
-                        pk = "0x" + pk
-                    if len(pk) == 66:
-                        try:
-                            from eth_account import Account
-                            acct = Account.from_key(pk)
-                            # In-memory session key only — NEVER persisted to SQLite database
-                            config.PRIVATE_KEY = pk
-                            config.WALLET_ADDRESS = acct.address
-                            save_bot_setting("wallet_address", acct.address)
-                        except Exception:
-                            return jsonify({
-                                "success": False,
-                                "message": "Invalid private key format. Key must be a valid 64-character hex string."
-                            }), 400
-                    else:
-                        return jsonify({
-                            "success": False,
-                            "message": "Invalid private key format. Key must be a valid 64-character hex string."
-                        }), 400
-                elif pk == "":
-                    config.PRIVATE_KEY = ""
-                    try:
-                        from database import scrub_legacy_private_keys
-                        scrub_legacy_private_keys()
-                    except Exception:
-                        pass
+                save_bot_setting("wallet_address", str(data["wallet_address"]).strip(), user_id=uid)
 
             if "contract_address" in data:
-                config.ARBITRAGE_CONTRACT_ADDRESS = str(data["contract_address"]).strip()
-                save_bot_setting("contract_address", config.ARBITRAGE_CONTRACT_ADDRESS)
+                save_bot_setting("contract_address", str(data["contract_address"]).strip(), user_id=uid)
 
             if "chain_id" in data:
                 try:
                     cid = int(data["chain_id"])
                     if cid in config.CHAIN_REGISTRY:
-                        config.set_active_chain(cid)
-                        save_bot_setting("chain_id", cid)
+                        save_bot_setting("chain_id", cid, user_id=uid)
                 except (TypeError, ValueError):
                     pass
 
             if "symbol" in data and data["symbol"]:
-                config.SYMBOL = str(data["symbol"]).strip()
-
-            last_execution_status = get_engine_status(config.CHAIN_ID)
+                save_bot_setting("symbol", str(data["symbol"]).strip(), user_id=uid)
 
             return jsonify({
                 "success": True,
                 "message": "DEX settings updated successfully.",
-                "settings": current_settings(),
+                "settings": current_settings(user_id=uid),
             })
 
-        settings = current_settings()
-        if not is_request_authenticated():
-            if settings.get("wallet_address"):
-                settings["wallet_address"] = mask_sensitive_address(settings["wallet_address"])
-            if settings.get("contract_address"):
-                settings["contract_address"] = mask_sensitive_address(settings["contract_address"])
-            if settings.get("rpc_url"):
-                settings["rpc_url"] = "[REDACTED]"
-
+        settings = current_settings(user_id=g.user_id)
         return jsonify({"success": True, "settings": settings})
     except Exception as exc:
         print(f"[DEX App] Error in /api/settings: {exc}", flush=True)
@@ -2202,10 +2554,11 @@ def settings_api():
 
 
 @app.route("/api/chain/switch", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def switch_chain_api():
-    """Switch active blockchain network on-the-fly (e.g. Base L2, Arbitrum, Polygon, Ethereum)."""
+    """Switch active blockchain network for authenticated user."""
     try:
+        uid = g.user_id
         req_data = request.get_json(silent=True) or {}
         try:
             chain_id = int(req_data.get("chain_id", 11155111))
@@ -2221,13 +2574,11 @@ def switch_chain_api():
                 "message": f"Unsupported chain ID: {chain_id}. Supported chains: {list(config.CHAIN_REGISTRY.keys())}"
             }), 400
 
-        chain_info = config.set_active_chain(chain_id)
-        save_bot_setting("chain_id", chain_id)
-        save_bot_setting("rpc_url", chain_info["rpc_url"])
-        if getattr(config, "LIVE_TRADING_ARMED", False):
-            config.LIVE_TRADING_ARMED = False
-            save_bot_setting("live_trading_armed", False)
-        last_execution_status = get_engine_status(chain_id)
+        chain_info = config.CHAIN_REGISTRY[chain_id]
+        save_bot_setting("chain_id", chain_id, user_id=uid)
+        save_bot_setting("rpc_url", chain_info["rpc_url"], user_id=uid)
+        save_bot_setting("live_trading_armed", False, user_id=uid)
+        user_execution_statuses[uid] = get_engine_status(chain_id, user_id=uid)
 
         return jsonify({
             "success": True,
@@ -2251,47 +2602,56 @@ def get_chains_api():
 
 
 @app.route("/api/emergency-stop", methods=["GET", "POST"])
-@require_api_auth(methods=["POST"])
+@require_user_auth
 def emergency_stop_api():
+    uid = g.user_id
+    user_settings = load_all_bot_settings(user_id=uid)
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+    eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+    curr_emerg = is_effective_emergency_stop(user_settings, mode=eff_mode)
     if request.method == "POST":
         req_data = request.get_json(silent=True) or {}
         if "active" in req_data:
-            config.EMERGENCY_STOP = bool(req_data["active"])
+            new_val = bool(req_data["active"])
         else:
-            config.EMERGENCY_STOP = not config.EMERGENCY_STOP
-        save_bot_setting("emergency_stop", config.EMERGENCY_STOP)
+            new_val = not bool(user_settings.get("emergency_stop", True))
+        save_bot_setting("emergency_stop", new_val, user_id=uid)
+        if new_val:
+            save_bot_setting("live_trading_armed", False, user_id=uid)
+        user_settings = load_all_bot_settings(user_id=uid)
+        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+        eff_mode = "MOCK" if global_mode == "MOCK" else user_mode
+        curr_emerg = is_effective_emergency_stop(user_settings, mode=eff_mode)
 
-        # Emergency stop overrides any arm state: immediately disarm live trading
-        if config.EMERGENCY_STOP:
-            config.LIVE_TRADING_ARMED = False
-            save_bot_setting("live_trading_armed", False)
-
+    is_armed = bool(user_settings.get("live_trading_armed", False)) if not curr_emerg else False
     return jsonify({
         "success": True,
-        "emergency_stop": emergency_stop_active(),
-        "live_trading_armed": getattr(config, "LIVE_TRADING_ARMED", False),
-        "message": "Emergency stop is active; trading is blocked." if emergency_stop_active() else "Emergency stop is deactivated.",
+        "emergency_stop": curr_emerg,
+        "live_trading_armed": is_armed,
+        "message": "Emergency stop is active; trading is blocked." if curr_emerg else "Emergency stop is deactivated.",
     })
 
 
 @app.route("/api/trade/arm", methods=["GET", "POST"])
 @app.route("/api/arm-live", methods=["GET", "POST"])
-@require_api_auth(methods=["POST"])
+@require_user_auth
 def arm_live_trading_api():
-    """Explicit arming action for LIVE trading.
-    
-    Safety rules:
-    - Arming requires an authenticated request (Bearer token).
-    - Arming requires explicit confirmation: confirm_live=true (or confirm=true).
-    - Arming is blocked if Emergency Stop is active.
-    - Disarming (arm=false) is always permitted.
-    """
+    """Explicit arming action for LIVE trading strictly scoped to authenticated user."""
+    uid = g.user_id
+    user_settings = load_all_bot_settings(user_id=uid)
+    curr_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
+    curr_armed = bool(user_settings.get("live_trading_armed", False))
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+    curr_mode = "MOCK" if global_mode == "MOCK" else user_mode
+
     if request.method == "GET":
         return jsonify({
             "success": True,
-            "trading_mode": getattr(config, "TRADING_MODE", "MOCK"),
-            "live_trading_armed": getattr(config, "LIVE_TRADING_ARMED", False),
-            "emergency_stop": emergency_stop_active(),
+            "trading_mode": curr_mode,
+            "live_trading_armed": curr_armed,
+            "emergency_stop": curr_emerg,
         })
 
     req_data = request.get_json(silent=True) or {}
@@ -2302,8 +2662,7 @@ def arm_live_trading_api():
         arm_requested = bool(arm_requested)
 
     if not arm_requested:
-        config.LIVE_TRADING_ARMED = False
-        save_bot_setting("live_trading_armed", False)
+        save_bot_setting("live_trading_armed", False, user_id=uid)
         return jsonify({
             "success": True,
             "status": "DISARMED",
@@ -2312,9 +2671,8 @@ def arm_live_trading_api():
         })
 
     # Cannot arm while emergency stop is active
-    if emergency_stop_active():
-        config.LIVE_TRADING_ARMED = False
-        save_bot_setting("live_trading_armed", False)
+    if curr_emerg:
+        save_bot_setting("live_trading_armed", False, user_id=uid)
         return jsonify({
             "success": False,
             "status": "BLOCKED_EMERGENCY_STOP",
@@ -2331,13 +2689,12 @@ def arm_live_trading_api():
             "message": "Explicit confirmation required: 'confirm_live=true' must be provided to arm live trading."
         }), 400
 
-    config.LIVE_TRADING_ARMED = True
-    save_bot_setting("live_trading_armed", True)
+    save_bot_setting("live_trading_armed", True, user_id=uid)
     return jsonify({
         "success": True,
         "status": "ARMED",
         "live_trading_armed": True,
-        "trading_mode": getattr(config, "TRADING_MODE", "MOCK"),
+        "trading_mode": curr_mode,
         "message": "Live trading is now ARMED. Real on-chain transactions are enabled."
     })
 
@@ -2347,11 +2704,14 @@ def arm_live_trading_api():
 # =====================================================
 
 @app.route("/api/trades", methods=["GET"])
+@require_user_auth
 def trades_api():
+    uid = g.user_id
+    user_settings = load_all_bot_settings(user_id=uid)
     mode_filter = request.args.get("mode")
     if not mode_filter:
-        mode_filter = getattr(config, "TRADING_MODE", "LIVE")
-    trades = get_all_trades(mode=mode_filter if mode_filter != "ALL" else None)
+        mode_filter = str(user_settings.get("trading_mode", "LIVE"))
+    trades = get_all_trades(user_id=uid, mode=mode_filter if mode_filter != "ALL" else None)
     return jsonify({
         "success": True,
         "trades": trades,
@@ -2361,9 +2721,10 @@ def trades_api():
 
 @app.route("/api/trades/clear", methods=["POST"])
 @app.route("/api/clear-trades", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def clear_trades_api():
-    delete_all_trades()
+    uid = g.user_id
+    delete_all_trades(user_id=uid)
     return jsonify({
         "success": True,
         "message": "DEX trade history cleared successfully.",
@@ -2380,7 +2741,7 @@ def live_verification_status_route():
 
 
 @app.route("/api/live-verification/run", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def live_verification_run_route():
     data = request.get_json(silent=True) or {}
     explicit = data.get("explicit_confirmation", False) or data.get("confirm_live_money", False)
@@ -2389,21 +2750,30 @@ def live_verification_run_route():
         sell_dex=data.get("sell_dex", "SushiSwap_V2"),
         amount=float(data.get("trade_amount", 100.0)),
         explicit_confirmation=explicit,
+        user_id=g.user_id,
     )
     code = 200 if res.get("success") else 400
     return jsonify(res), code
 
 
 @app.route("/api/pnl", methods=["GET"])
+@require_user_auth
 def pnl_api():
     try:
-        mode_param = request.args.get("mode") or getattr(config, "TRADING_MODE", "LIVE")
-        pnl = get_live_pnl_summary(mode=mode_param if mode_param != "ALL" else None)
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+        global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+        effective_mode = "MOCK" if global_mode == "MOCK" else user_mode
+        mode_param = request.args.get("mode") or effective_mode
+        pnl = get_live_pnl_summary(mode=mode_param if mode_param != "ALL" else None, user_id=uid)
         uptime = max(0, int(time.time() - SERVER_STARTED_AT))
         pnl["uptime_seconds"] = uptime
         pnl["uptime_text"] = f"{uptime // 3600}h {(uptime % 3600) // 60}m {uptime % 60}s"
-        pnl["engine_status"] = get_engine_status()
-        pnl["last_execution_status"] = globals().get("last_execution_status", get_engine_status())
+        active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        engine_status = get_engine_status(chain_id=active_cid, user_id=uid)
+        pnl["engine_status"] = engine_status
+        pnl["last_execution_status"] = get_user_execution_status(uid, chain_id=active_cid)
         pnl["mode"] = mode_param
         return jsonify({"success": True, **pnl})
     except Exception as exc:
@@ -2415,16 +2785,7 @@ def all_pairs_api():
     """Scan all liquid pairs on the active blockchain and identify the highest spread."""
     try:
         client_chain_id = request.args.get("chain_id")
-        if client_chain_id:
-            try:
-                cid = int(client_chain_id)
-                if cid in config.CHAIN_REGISTRY and cid != config.CHAIN_ID:
-                    config.set_active_chain(cid)
-                    save_bot_setting("chain_id", cid)
-            except (ValueError, TypeError):
-                pass
-
-        active_chain_id = getattr(config, "CHAIN_ID", 11155111)
+        active_chain_id = int(client_chain_id) if client_chain_id and int(client_chain_id) in config.CHAIN_REGISTRY else getattr(config, "CHAIN_ID", 11155111)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
         tokens = chain_info.get("tokens", {})
         target_pairs = list(chain_info.get("pairs", ["WETH/USDT", "WETH/USDC"]))
@@ -2442,7 +2803,7 @@ def all_pairs_api():
                 return None
             try:
                 from dex_engine import get_all_dex_quotes
-                quotes = get_all_dex_quotes(100.0, base_sym, quote_sym)
+                quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=active_chain_id)
                 if not quotes or len(quotes) < 2:
                     return None
                 prices = {k: v["spot_price"] for k, v in quotes.items() if v.get("spot_price", 0) > 0}
@@ -2496,17 +2857,17 @@ def all_pairs_api():
 
 
 @app.route("/api/pair/switch", methods=["POST"])
-@require_api_auth
+@require_user_auth
 def switch_pair_api():
-    """Quick-switch active trading pair."""
+    """Quick-switch active trading pair for authenticated user."""
     try:
+        uid = g.user_id
         data = request.get_json(silent=True) or {}
         new_symbol = data.get("symbol", "").strip()
         if not new_symbol or "/" not in new_symbol:
             return jsonify({"success": False, "message": "Invalid pair format. Expected BASE/QUOTE."}), 400
 
-        config.SYMBOL = new_symbol
-        save_bot_setting("symbol", new_symbol)
+        save_bot_setting("symbol", new_symbol, user_id=uid)
         return jsonify({"success": True, "symbol": new_symbol, "message": f"Trading pair switched to {new_symbol}"})
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
@@ -2535,8 +2896,9 @@ def flashloan_calculate_api():
         fee_pct = 0.05
         loan_fee_usd = amount * (fee_pct / 100.0)
 
+        active_chain_id = int(data.get("chain_id")) if data.get("chain_id") and int(data.get("chain_id")) in config.CHAIN_REGISTRY else int(getattr(config, "CHAIN_ID", 42161))
         from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
-        quotes = get_all_dex_quotes(amount, base_sym, quote_sym)
+        quotes = get_all_dex_quotes(amount, base_sym, quote_sym, chain_id=active_chain_id)
         if not quotes or len(quotes) < 2:
             return jsonify({"success": False, "message": "Insufficient DEX liquidity quotes for calculation."}), 400
 
@@ -2551,7 +2913,7 @@ def flashloan_calculate_api():
 
         spread_pct = ((sell_p - buy_p) / buy_p) * 100.0 if buy_p > 0 else 0.0
 
-        gas_info = estimate_arbitrage_gas_cost_usd(sell_p, gas_units=300000)
+        gas_info = estimate_arbitrage_gas_cost_usd(sell_p, gas_units=300000, chain_id=active_chain_id)
         gas_cost_usd = gas_info.get("gas_cost_usd", 0.0045)
 
         buy_q = quotes[min_dex]
@@ -2588,14 +2950,16 @@ def flashloan_calculate_api():
 
 
 @app.route("/api/trades/export", methods=["GET"])
+@require_user_auth
 def export_trades_api():
-    """Export verified trade audit log in CSV or JSON format."""
+    """Export verified trade audit log in CSV or JSON format strictly for authenticated user."""
     try:
+        uid = g.user_id
         export_format = request.args.get("format", "csv").lower()
         filter_mode = request.args.get("mode", "ALL")
 
         from database import get_all_trades
-        trades = get_all_trades(limit=1000, mode=filter_mode)
+        trades = get_all_trades(limit=1000, mode=filter_mode, user_id=uid)
 
         if export_format == "json":
             return jsonify({
@@ -2669,12 +3033,13 @@ def health_check():
 
 
 @app.route("/api/auth/verify", methods=["GET", "POST"])
-@require_api_auth
+@require_user_auth
 def verify_auth_api():
-    """Verify that the provided API authentication token is valid."""
+    """Verify that current session is authenticated."""
     return jsonify({
         "success": True,
-        "message": "API authentication token is valid."
+        "user_id": g.user_id,
+        "message": "User session is valid and authenticated."
     })
 
 

@@ -268,7 +268,8 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
     # Phase 4 Mandate: Daily loss limit check in final executor
     if mode == "LIVE":
         from arbitrage import daily_loss_limit_reached
-        if daily_loss_limit_reached():
+        uid = plan.get("user_id")
+        if daily_loss_limit_reached(user_id=uid):
             return _fail("DAILY_LOSS_LIMIT_REACHED", "Daily net loss limit reached; live execution blocked.")
 
     t: Dict[str, float] = {}

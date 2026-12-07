@@ -64,6 +64,7 @@ class TestArbitrumNetworkConfiguration(unittest.TestCase):
         mock_w3.eth.chain_id = 8453  # RPC is on Base (8453), but plan is for Arbitrum (42161)
 
         plan = {
+            "user_id": 2,
             "chain_id": 42161,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
@@ -89,6 +90,7 @@ class TestArbitrumNetworkConfiguration(unittest.TestCase):
         mock_w3.eth.chain_id = 42161
 
         plan = {
+            "user_id": 2,
             "chain_id": 42161,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
@@ -111,6 +113,7 @@ class TestArbitrumNetworkConfiguration(unittest.TestCase):
         config.EMERGENCY_STOP = False
 
         plan = {
+            "user_id": 2,
             "chain_id": 42161,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
@@ -132,6 +135,7 @@ class TestArbitrumNetworkConfiguration(unittest.TestCase):
         config.EMERGENCY_STOP = False
 
         plan = {
+            "user_id": 2,
             "chain_id": 42161,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",
@@ -323,13 +327,27 @@ class TestArbitrageOpportunityGates(unittest.TestCase):
         self.assertLess(profit_res["net_profit_usdt"], 0)
 
     def test_emergency_stop_blocks_execution(self):
-        """Verify emergency stop freezes execution."""
-        config.EMERGENCY_STOP = True
-        self.assertTrue(arbitrage.emergency_stop_active())
-        res = arbitrage.execute_real_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2"})
-        self.assertFalse(res["success"])
-        self.assertIn("Emergency stop is active", res["message"])
-        config.EMERGENCY_STOP = False
+        """Verify emergency stop freezes execution in MOCK (per-user) and LIVE (global) modes."""
+        import database
+        orig_mode = config.TRADING_MODE
+        orig_stop = config.EMERGENCY_STOP
+        try:
+            config.EMERGENCY_STOP = True
+            self.assertTrue(arbitrage.emergency_stop_active())
+            database.save_bot_setting("emergency_stop", True, user_id=2)
+            res = arbitrage.execute_real_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2"}, user_id=2)
+            self.assertFalse(res["success"])
+            self.assertIn("Emergency stop is active", res["message"])
+
+            # In LIVE mode, global config.EMERGENCY_STOP=True blocks even if user emergency_stop=False
+            database.save_bot_setting("emergency_stop", False, user_id=2)
+            config.TRADING_MODE = "LIVE"
+            res_live = arbitrage.execute_real_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2"}, user_id=2)
+            self.assertFalse(res_live["success"])
+            self.assertIn("Emergency stop is active", res_live["message"])
+        finally:
+            config.TRADING_MODE = orig_mode
+            config.EMERGENCY_STOP = orig_stop
 
 
 class TestReceiptBasedProfitAccounting(unittest.TestCase):
@@ -344,6 +362,7 @@ class TestReceiptBasedProfitAccounting(unittest.TestCase):
         mock_w3.eth.chain_id = 42161
 
         plan = {
+            "user_id": 2,
             "chain_id": 42161,
             "buy_dex": "Uniswap_V2",
             "sell_dex": "SushiSwap_V2",

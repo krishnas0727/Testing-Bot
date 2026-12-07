@@ -15,6 +15,7 @@ import config
 from database import (
     create_database,
     get_today_live_profit,
+    load_all_bot_settings,
     save_trade,
 )
 from dex_engine import (
@@ -30,12 +31,15 @@ from dex_engine import (
 
 last_trade_time = 0
 last_trade_key = None
+_user_last_trade: Dict[int, Tuple[float, Optional[str]]] = {}
 
 
-def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: Optional[int] = None, includes_l1: bool = False) -> float:
+def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: Optional[int] = None, includes_l1: bool = False, trading_mode: Optional[str] = None) -> float:
     """MOCK keeps a low-cost model for simulation. LIVE/TESTNET uses REAL gas cost (+ L1 data fee on rollups)."""
     cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
-    if getattr(config, "TRADING_MODE", "MOCK").upper() == "MOCK":
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    eff_mode = "MOCK" if global_mode == "MOCK" else str(trading_mode or global_mode).upper()
+    if eff_mode == "MOCK":
         return min(raw_gas_usd, max(0.0001, trade_amount * 0.0005))
     l1 = (float(getattr(config, "LIVE_L1_FEE_USD", 0.015)) if cid in (42161, 8453, 84532) else 0.0) if not includes_l1 else 0.0
     return raw_gas_usd + l1
@@ -45,10 +49,84 @@ def emergency_stop_active() -> bool:
     return bool(getattr(config, "EMERGENCY_STOP", True))
 
 
-def daily_loss_limit_reached() -> bool:
-    # Phase 4 Invariant: Strictly LIVE trades from the risk ledger; MOCK trades NEVER count.
-    daily_profit = get_today_live_profit("LIVE")
-    limit = float(getattr(config, "MAX_DAILY_LOSS_USDT", 10.0))
+def is_effective_emergency_stop(
+    user_settings: Optional[Dict[str, Any]] = None,
+    mode: Optional[str] = None,
+) -> bool:
+    """Resolve effective emergency stop status respecting strict LIVE safety and per-user MOCK simulation.
+
+    - Fail-closed if user_settings or 'emergency_stop' key is missing.
+    - Non-MOCK modes (LIVE / TESTNET): blocked whenever global config.EMERGENCY_STOP is True
+      OR user emergency_stop is True.
+    - MOCK mode: governed by the authenticated user's per-user emergency_stop setting
+      so simulation can be resumed/tested while global LIVE emergency stop remains locked True.
+    """
+    if not user_settings or "emergency_stop" not in user_settings:
+        return True
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    if global_mode != "MOCK" and emergency_stop_active():
+        return True
+    if global_mode == "MOCK":
+        eff_mode = "MOCK"
+    else:
+        raw_mode = mode if mode is not None else user_settings.get("trading_mode", global_mode)
+        eff_mode = str(raw_mode or global_mode).upper()
+
+    if eff_mode != "MOCK" and emergency_stop_active():
+        return True
+    return bool(user_settings.get("emergency_stop", True))
+
+
+def _resolve_user_max_trade_amount(user_settings: Optional[Dict[str, Any]] = None) -> float:
+    """Resolve effective trade notional ceiling capped by config.MAX_TRADE_AMOUNT."""
+    global_max = float(getattr(config, "MAX_TRADE_AMOUNT", 20.0))
+    if user_settings and user_settings.get("max_trade_amount") is not None:
+        try:
+            umax = float(user_settings["max_trade_amount"])
+            if umax > 0:
+                return min(global_max, umax)
+        except (TypeError, ValueError):
+            pass
+    return global_max
+
+
+def _resolve_user_max_daily_loss(user_settings: Optional[Dict[str, Any]] = None) -> float:
+    """Resolve effective daily loss ceiling capped by config.MAX_DAILY_LOSS_USDT."""
+    global_max = float(getattr(config, "MAX_DAILY_LOSS_USDT", 10.0))
+    if user_settings and user_settings.get("max_daily_loss") is not None:
+        try:
+            uloss = float(user_settings["max_daily_loss"])
+            if uloss > 0:
+                return min(global_max, uloss)
+        except (TypeError, ValueError):
+            pass
+    return global_max
+
+
+def daily_loss_limit_reached(user_id: Optional[int] = None, mode: str = "LIVE") -> bool:
+    """Evaluate per-user daily net loss breaker strictly scoped by user_id and mode.
+
+    Fails closed (returns True) when user_id is missing or invalid.
+    LIVE/TESTNET uses immutable risk_ledger; MOCK uses simulated trades in trades table.
+    """
+    if user_id is None:
+        try:
+            from flask import g
+            if hasattr(g, "user_id") and isinstance(g.user_id, int):
+                user_id = g.user_id
+        except Exception:
+            pass
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        return True
+
+    try:
+        user_settings = load_all_bot_settings(user_id=user_id) or {}
+    except Exception:
+        user_settings = {}
+    limit = _resolve_user_max_daily_loss(user_settings)
+    mode_upper = str(mode or "LIVE").upper()
+    query_mode = "MOCK" if mode_upper == "MOCK" else "LIVE"
+    daily_profit = get_today_live_profit(user_id=user_id, mode=query_mode)
     return limit >= 0 and daily_profit <= -limit
 
 
@@ -122,7 +200,9 @@ def calculate_two_leg_dex_fees_usd(
 def calculate_dynamic_trade_amount(
     available_balance: float,
     requested_amount: Optional[float] = None,
-    safe_pct: float = 0.95
+    safe_pct: float = 0.95,
+    *,
+    max_trade_amount: Optional[float] = None,
 ) -> float:
     """Calculate the maximum safe trade amount dynamically from available balance.
     
@@ -133,7 +213,7 @@ def calculate_dynamic_trade_amount(
       - If requested_amount is between min_trade <= requested_amount <= available_balance, uses requested_amount.
       - Else: calculates safe trade amount dynamically as safe_pct (default 95%) of available balance,
         floored to 4 decimal places.
-      - Clamped to MAX_TRADE_AMOUNT.
+      - Clamped to MAX_TRADE_AMOUNT (or tighter per-user max_trade_amount).
     """
     min_trade = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
     if available_balance < min_trade:
@@ -147,7 +227,10 @@ def calculate_dynamic_trade_amount(
     # Floor to 4 decimal places to support micro-balances (e.g. 0.0095 on a $0.01 balance, 0.0475 on a $0.05 balance)
     # while strictly ensuring wallet balance is never exceeded
     safe_amt = math.floor(safe_amt * 10000.0) / 10000.0
-    safe_amt = min(safe_amt, float(getattr(config, "MAX_TRADE_AMOUNT", 5000.0)))
+    max_cap = float(getattr(config, "MAX_TRADE_AMOUNT", 20.0))
+    if max_trade_amount is not None and float(max_trade_amount) > 0:
+        max_cap = min(max_cap, float(max_trade_amount))
+    safe_amt = min(safe_amt, max_cap)
     if safe_amt < min_trade and available_balance >= min_trade:
         safe_amt = min_trade
     return max(0.0, safe_amt)
@@ -157,40 +240,79 @@ def calculate_dynamic_trade_amount(
 # MARKET SCANNER & PROFITABILITY GATES
 # ============================================================
 
-def analyze_market(custom_amount: Optional[float] = None, chain_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+def analyze_market(
+    custom_amount: Optional[float] = None,
+    chain_id: Optional[int] = None,
+    *,
+    user_id: Optional[int] = None,
+    symbol: Optional[str] = None,
+    trading_mode: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """Scan all supported DEX pools for executable arbitrage routes.
     
-    Models exact token outputs, price impacts, DEX swap fees (0.3% + 0.3%),
-    and dynamic on-chain gas costs converted to USDT.
-    Dynamically sizes trade amount if wallet has positive available balance (> 0).
+    Accepts optional per-user context (user_id, chain_id, symbol, trading_mode) while preserving
+    global hard safety floors (TRADING_MODE=MOCK cannot be escalated).
     """
-    mode = getattr(config, "TRADING_MODE", "MOCK")
+    user_settings = {}
+    if isinstance(user_id, int) and user_id > 0:
+        try:
+            user_settings = load_all_bot_settings(user_id=user_id) or {}
+        except Exception:
+            user_settings = {}
+
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    req_mode = str(trading_mode or user_settings.get("trading_mode") or global_mode).upper()
+    mode = "MOCK" if global_mode == "MOCK" else req_mode
+
+    min_trade = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+    max_trade = _resolve_user_max_trade_amount(user_settings)
 
     if custom_amount is not None:
         try:
             trade_amount = float(custom_amount)
         except (ValueError, TypeError):
-            trade_amount = float(getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))
+            trade_amount = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
     else:
-        trade_amount = float(getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))
-        if mode in ("LIVE", "TESTNET"):
+        trade_amount = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        if mode in ("LIVE", "TESTNET") and isinstance(user_id, int) and user_id > 0:
             try:
                 from wallet_manager import get_wallet_balances
-                wb = get_wallet_balances()
+                wb = get_wallet_balances(
+                    wallet_address=user_settings.get("wallet_address") or None,
+                    chain_id=chain_id or user_settings.get("chain_id"),
+                    user_id=user_id,
+                )
                 if wb.get("is_connected") and float(wb.get("total_stable_usdt", 0.0)) > 0.0:
-                    trade_amount = calculate_dynamic_trade_amount(float(wb.get("total_stable_usdt", 0.0)), requested_amount=trade_amount)
+                    trade_amount = calculate_dynamic_trade_amount(
+                        float(wb.get("total_stable_usdt", 0.0)),
+                        requested_amount=trade_amount,
+                        max_trade_amount=max_trade,
+                    )
             except Exception:
                 pass
 
-    trade_amount = max(trade_amount, float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)))
-    trade_amount = min(trade_amount, float(getattr(config, "MAX_TRADE_AMOUNT", 5000.0)))
+    trade_amount = max(trade_amount, min_trade)
+    trade_amount = min(trade_amount, max_trade)
 
-    # Resolve chain-specific symbol
-    chain_id_val = int(chain_id) if chain_id is not None else getattr(config, "CHAIN_ID", 42161)
+    # Resolve chain-specific symbol cleanly without relying exclusively on globals
+    if chain_id is not None:
+        chain_id_val = int(chain_id)
+    elif user_settings.get("chain_id") is not None:
+        chain_id_val = int(user_settings["chain_id"])
+    else:
+        chain_id_val = int(getattr(config, "CHAIN_ID", 42161))
+
     chain_entry = config.CHAIN_REGISTRY.get(chain_id_val, {})
     chain_name_val = chain_entry.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum"))
     chain_label_val = chain_entry.get("label", "Arbitrum One")
-    active_symbol = chain_entry.get("default_symbol", config.SYMBOL) if chain_id is not None else config.SYMBOL
+    if symbol and "/" in str(symbol):
+        active_symbol = str(symbol).strip()
+    elif user_settings.get("symbol") and "/" in str(user_settings.get("symbol")):
+        active_symbol = str(user_settings["symbol"]).strip()
+    elif chain_id is not None:
+        active_symbol = chain_entry.get("default_symbol", config.SYMBOL)
+    else:
+        active_symbol = config.SYMBOL
 
     # Parse symbol (e.g. WETH/USDT)
     parts = active_symbol.split("/")
@@ -223,14 +345,14 @@ def analyze_market(custom_amount: Optional[float] = None, chain_id: Optional[int
         }
 
     now = time.time()
-    cache_key = f"{chain_id_val}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
+    cache_key = f"{chain_id_val}_{mode}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
     if cache_key in _MARKET_CACHE:
         c_time, c_market = _MARKET_CACHE[cache_key]
         if now - c_time < _MARKET_CACHE_TTL:
             return c_market
 
     try:
-        quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym)
+        quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
     except Exception as exc:
         print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes: {exc}", flush=True)
         return None
@@ -276,7 +398,7 @@ def analyze_market(custom_amount: Optional[float] = None, chain_id: Optional[int
 
     # Calculate realistic on-chain execution fee (Layer-2 rollup / dynamic micro-fee for atomic arbitrage)
     # Scales proportionally with trade size ($0.0005 on $1, $0.0025 on $5, capped realistically)
-    gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val), 4)
+    gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
 
     opportunities = []
 
@@ -602,53 +724,75 @@ def _calculate_net_profit(trade_amt: float, buy_q: dict, sell_q: dict, gas_price
     }
 
 
-def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = None, is_manual: bool = False) -> Dict[str, Any]:
+def execute_real_trade(
+    market: Dict[str, Any],
+    custom_amount: Optional[float] = None,
+    is_manual: bool = False,
+    *,
+    user_id: int
+) -> Dict[str, Any]:
     """Execute atomic DEX arbitrage trade with rigorous pre-execution profitability gate.
 
-    Profitability chain (all gates must pass):
-    1. Emergency stop
-    2. Daily loss limit
-    3. Cooldown
-    4. Route availability
-    5. Wallet balance (LIVE/TESTNET only)
-    6. Dynamic trade sizing
-    7. FRESH quote + gas recalculation at execution time
-    8. Net profit > 0 after gas + slippage (INSUFFICIENT_PROFIT if not)
-    9. Gas ceiling
-    10. Price impact limit
-    11. Duplicate suppression
-    12. Token allowance
-    13. Dispatch to on-chain engine
-    14. Record ONLY on confirmed tx success
+    Mandatory user_id keyword-only parameter. Rejects execution if user identity or settings are missing.
     """
-    global last_trade_time, last_trade_key
+    if not isinstance(user_id, int) or user_id <= 0:
+        return _skip("Missing or invalid user identity for trade execution.")
 
-    # Gate 1: Emergency stop
-    if emergency_stop_active():
+    # Resolve user-scoped trading configuration (never fallback to global config for user-owned settings)
+    user_settings = load_all_bot_settings(user_id=user_id)
+    if not user_settings:
+        return _skip("Missing required user trading settings; failing closed.")
+
+    if "trading_mode" not in user_settings or "emergency_stop" not in user_settings:
+        return _skip("Missing required user trading configuration (trading_mode/emergency_stop); failing closed.")
+
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    user_mode = str(user_settings.get("trading_mode") or "").upper()
+    if user_mode not in ("MOCK", "TESTNET", "LIVE"):
+        return _skip("Invalid user trading_mode; failing closed.")
+    mode = "MOCK" if global_mode == "MOCK" else user_mode
+
+    # Gate 1a: Effective Emergency stop check
+    # - LIVE / TESTNET: blocked by BOTH global config.EMERGENCY_STOP and per-user emergency_stop.
+    # - MOCK simulation: controlled by per-user emergency_stop (fails closed if unset).
+    if is_effective_emergency_stop(user_settings, mode=mode):
         return _skip("Emergency stop is active")
 
-    # Gate 1b: Live trading arm requirement (LIVE mode must be explicitly armed)
-    mode = getattr(config, "TRADING_MODE", "MOCK")
-    if mode == "LIVE" and not getattr(config, "LIVE_TRADING_ARMED", False):
+    # Gate 1b: Live trading arm requirement (LIVE mode must be explicitly armed in user settings)
+    is_armed = bool(user_settings.get("live_trading_armed", False))
+    if mode == "LIVE" and not is_armed:
         return _skip("LIVE trading is not armed. Both trading_mode == LIVE and live_trading_armed == true are required.")
 
-    # Gate 2: Daily loss limit
-    if daily_loss_limit_reached():
+    # Gate 2: Daily loss limit (strictly scoped per user and mode)
+    if daily_loss_limit_reached(user_id=user_id, mode=mode):
         return _skip("Daily net loss limit reached")
 
-    # Gate 3: Cooldown
+    # Gate 3: Cooldown (scoped per user)
     now = time.time()
     cooldown = int(getattr(config, "AUTO_TRADE_COOLDOWN", 15))
-    if not is_manual and (now - last_trade_time) < cooldown:
-        return _skip(f"Cooldown active ({int(cooldown - (now - last_trade_time))}s remaining)")
+    user_last_time, user_last_key = _user_last_trade.get(user_id, (0.0, None))
+    if not is_manual and (now - user_last_time) < cooldown:
+        return _skip(f"Cooldown active ({int(cooldown - (now - user_last_time))}s remaining)")
 
     # Gate 4: Route availability, router validation & profitability check
     route = market.get("best_route") if "best_route" in market else market
     if not route:
         return _skip("No valid DEX route available")
 
+    # Resolve chain_id & symbol strictly from route or user settings (no global config.SYMBOL/WALLET_ADDRESS fallback)
+    raw_cid = route.get("chain_id") if route.get("chain_id") is not None else user_settings.get("chain_id")
+    if raw_cid is None:
+        return _skip("Missing chain_id in user settings; failing closed.")
+    try:
+        active_cid = int(raw_cid)
+    except (TypeError, ValueError):
+        return _skip("Invalid chain_id in user settings; failing closed.")
+
+    symbol_str = str(route.get("token_pair") or user_settings.get("symbol") or "").strip()
+    if not symbol_str or "/" not in symbol_str:
+        return _skip("Missing or invalid trading symbol in user settings; failing closed.")
+
     # Gate 4a: Router validation & uniqueness guard (Phase 8)
-    active_cid = int(route.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
     is_routers_valid, router_reason, _ = config.validate_chain_dex_routers(active_cid)
     if not is_routers_valid:
         return _skip(router_reason)
@@ -666,9 +810,8 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
 
     # Reject immediately if candidate route price impact exceeds maximum tolerance
     passed_impact = float(route.get("max_price_impact_pct", 0.0))
-    limit_impact = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
-    active_cid = int(route.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
-    if config.is_chain_testnet(active_cid) or getattr(config, "TRADING_MODE", "MOCK") == "MOCK":
+    limit_impact = float(user_settings.get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0)))
+    if config.is_chain_testnet(active_cid) or mode == "MOCK":
         limit_impact = max(limit_impact, 3.0)
 
     if passed_impact > limit_impact:
@@ -677,12 +820,16 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
     if not route.get("is_profitable", True) or float(route.get("net_profit_usdt", 1.0)) <= 0:
         return _skip("Unprofitable spread: Net profit is zero or negative")
 
-    mode = getattr(config, "TRADING_MODE", "MOCK")
+    # Gate 5: Trade sizing bounds & wallet balance guard (enforced across both MOCK and LIVE/TESTNET)
+    min_trade_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+    effective_max_trade = _resolve_user_max_trade_amount(user_settings)
+    if effective_max_trade < min_trade_req:
+        return _skip(f"TRADE SIZE LIMIT: Maximum allowed trade (${effective_max_trade:.4f} USDT) is below minimum (${min_trade_req:.6f} USDT).")
 
-    # Gate 5: Wallet balance guard (LIVE/TESTNET only)
     if mode in ("LIVE", "TESTNET"):
         from wallet_manager import get_wallet_balances
-        wb = get_wallet_balances()
+        user_wallet_addr = str(user_settings.get("wallet_address") or "").strip()
+        wb = get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=active_cid, user_id=user_id)
         stable_bal = float(wb.get("total_stable_usdt", 0.0))
         eth_bal = float(wb.get("eth", 0.0))
         addr = wb.get("wallet_address", "")
@@ -690,8 +837,6 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
 
         if not wb.get("is_connected") or not addr:
             return _skip("INSUFFICIENT BALANCE: No Web3 wallet connected. Connect your funded wallet to trade.")
-
-        min_trade_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
 
         if stable_bal <= 0.0 or stable_bal < min_trade_req:
             return _skip(
@@ -705,8 +850,17 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
                 f"(Need >= 0.0001 ETH). Transaction aborted."
             )
 
-        req_val = float(custom_amount) if custom_amount is not None else float(route.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
-        trade_amt = calculate_dynamic_trade_amount(stable_bal, requested_amount=req_val)
+        req_val = float(custom_amount) if custom_amount is not None else float(route.get("amount_in", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
+        if req_val < min_trade_req:
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} USDT is below minimum (${min_trade_req:.6f} USDT).")
+        if req_val > effective_max_trade:
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} USDT exceeds maximum allowed (${effective_max_trade:.4f} USDT).")
+
+        trade_amt = calculate_dynamic_trade_amount(
+            stable_bal,
+            requested_amount=req_val,
+            max_trade_amount=effective_max_trade,
+        )
 
         if trade_amt <= 0.0 or stable_bal < trade_amt:
             return _skip(
@@ -714,9 +868,13 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
                 f"(Need at least ${min_trade_req:.4f} USDT/USDC). Transaction aborted."
             )
     else:
-        req_val = float(custom_amount or route.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
-        trade_amt = max(0.0001, req_val)
-        addr = getattr(config, "WALLET_ADDRESS", "")
+        req_val = float(custom_amount if custom_amount is not None else route.get("amount_in", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
+        if req_val < min_trade_req:
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} USDT is below minimum (${min_trade_req:.6f} USDT).")
+        if req_val > effective_max_trade:
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} USDT exceeds maximum allowed (${effective_max_trade:.4f} USDT).")
+        trade_amt = req_val
+        addr = str(user_settings.get("wallet_address") or "").strip()
         stable_bal = 999999.0
 
     buy_dex = route.get("buy_dex", "")
@@ -738,7 +896,7 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
     # ============================================================
     print(f"[PROFIT CHECK] Fetching fresh quote for ${trade_amt:.4f} USDT on {buy_dex} -> {sell_dex}...", flush=True)
 
-    parts = config.SYMBOL.split("/")
+    parts = symbol_str.split("/")
     base_sym = parts[0] if len(parts) > 0 else "WETH"
     quote_sym = parts[1] if len(parts) > 1 else "USDT"
 
@@ -763,7 +921,7 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
     # Get fresh gas and ETH price
     from dex_engine import estimate_arbitrage_gas_cost_usd
     avg_eth_price = (fresh_buy_q["spot_price"] + fresh_sell_q["spot_price"]) / 2.0
-    gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price)
+    gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_cid)
     fresh_gas_gwei = gas_info["gas_price_gwei"]
 
     # Full net profit recalculation with fresh data
@@ -784,7 +942,7 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
     )
 
     # Gate 8: Net profit must be > 0 after real costs (realistic gas cost)
-    min_profit_threshold = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
+    min_profit_threshold = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
     if mode == "LIVE":
         min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
 
@@ -804,34 +962,37 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
 
     # Gate 10: Price impact limit
     max_impact = max(profit_check["max_price_impact_pct"], float(route.get("max_price_impact_pct", 0.0)))
-    limit_impact = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
-    active_cid = int(route.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
+    limit_impact = float(user_settings.get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0)))
     if config.is_chain_testnet(active_cid) or mode == "MOCK":
         limit_impact = max(limit_impact, 3.0)
 
     if max_impact > limit_impact:
         return _skip(f"Price impact ({max_impact:.2f}%) exceeds safety limit ({limit_impact:.2f}%)")
 
-    # Gate 11: Duplicate trigger guard
+    # Gate 11: Duplicate trigger guard (scoped per user)
     route_key = f"{buy_dex}->{sell_dex}"
-    if not is_manual and route_key == last_trade_key and (now - last_trade_time) < (cooldown * 2):
+    if not is_manual and route_key == user_last_key and (now - user_last_time) < (cooldown * 2):
         return _skip("Duplicate route suppression")
 
     # Gate 12: Token Allowance Check
-    if mode in ("LIVE", "TESTNET") and getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "") and not getattr(config, "PRIVATE_KEY", "").strip():
+    contract_addr = str(user_settings.get("contract_address") or config.CHAIN_REGISTRY.get(active_cid, {}).get("contract_address", "") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
+    if mode in ("LIVE", "TESTNET") and contract_addr and not getattr(config, "PRIVATE_KEY", "").strip():
         from wallet_manager import check_token_allowance
-        token_to_spend = "USDT" if "USDT" in config.SYMBOL else "USDC"
-        allowance = check_token_allowance(addr, config.ARBITRAGE_CONTRACT_ADDRESS, token_to_spend)
+        token_to_spend = "USDT" if "USDT" in symbol_str else "USDC"
+        allowance = check_token_allowance(addr, contract_addr, token_to_spend)
         if allowance < trade_amt:
             return _skip(
                 f"TOKEN ALLOWANCE REQUIRED: Approve DexArbitrage contract "
-                f"({config.ARBITRAGE_CONTRACT_ADDRESS[:6]}...{config.ARBITRAGE_CONTRACT_ADDRESS[-4:]}) "
+                f"({contract_addr[:6]}...{contract_addr[-4:]}) "
                 f"to spend ${trade_amt:.4f} {token_to_spend}."
             )
 
     # Gate 13: Build the execution route with fresh verified data and dispatch
     execution_route = {
         **route,
+        "user_id": user_id,
+        "chain_id": active_cid,
+        "trading_mode": mode,
         "amount_in": trade_amt,
         "weth_amount": profit_check["weth_out"],
         "gross_return_usdt": round(profit_check["usdt_out"], 6),
@@ -847,7 +1008,7 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
         "is_profitable": True,
         "is_gas_acceptable": True,
         "verified_at_execution": True,
-        "token_pair": config.SYMBOL,
+        "token_pair": symbol_str,
         "eth_price_usdt": avg_eth_price,
         "detected_at_ms": float(route.get("timestamp", 0.0)),
     }
@@ -856,16 +1017,16 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
 
     # Gate 14: Record profit ONLY after confirmed on-chain transaction success AND net_profit > 0
     if result.get("success"):
-        last_trade_time = now
-        last_trade_key = route_key
+        _user_last_trade[user_id] = (now, route_key)
         trade_data = result.get("trade", {})
         if trade_data:
             # Enrich with verified execution-time profit figures
             trade_data["price_impact"] = max_impact
-            trade_data["slippage"] = getattr(config, "SLIPPAGE_PCT", 0.5)
+            trade_data["slippage"] = float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))
             trade_data["verified_gross_profit"] = profit_check["gross_profit_usdt"]
             trade_data["verified_gas_cost"] = profit_check["gas_cost_usdt"]
             trade_data["verified_net_profit"] = profit_check["net_profit_usdt"]
+            trade_data["user_id"] = user_id
 
             # Final safety check: NEVER record a trade as successful if net profit is <= 0
             actual_net = float(trade_data.get("net_profit", profit_check["net_profit_usdt"]))
@@ -886,17 +1047,18 @@ def execute_real_trade(market: Dict[str, Any], custom_amount: Optional[float] = 
                     print(f"[TRADE CONFIRMED] tx={tx_hash} net_profit=${actual_net:.6f} USDT", flush=True)
                 else:
                     print(f"[TRADE SIMULATED] net_profit=${actual_net:.6f} USDT (paper mode, no on-chain tx)", flush=True)
-                save_trade(trade_data)
+                save_trade(trade_data, user_id=user_id)
     else:
         print(f"[TRADE FAILED] {result.get('message', 'Unknown error')} — NOT recording profit.", flush=True)
         if result.get("status") in ("REVERTED", "FAILED") and result.get("tx_hash"):
             gas_lost = float(result.get("gas_cost_usdt", 0.0))
             save_trade({
+                "user_id": user_id,
                 "tx_hash": result["tx_hash"], "chain_id": active_cid, "buy_dex": buy_dex, "sell_dex": sell_dex,
-                "token_pair": config.SYMBOL, "amount_in": trade_amt, "amount_out": trade_amt,
+                "token_pair": symbol_str, "amount_in": trade_amt, "amount_out": trade_amt,
                 "gross_profit": 0.0, "net_profit": -gas_lost, "gas_used": int(result.get("gas_used", 0)),
                 "gas_cost_usdt": gas_lost, "status": "FAILED", "mode": mode,
-            })
+            }, user_id=user_id)
 
     return result
 

@@ -1,14 +1,17 @@
-"""100% Decentralized Database Module.
+"""100% Decentralized Multi-User Database Module.
 
 Stores DEX trade history, on-chain execution details (tx hash, gas, price impact),
-non-custodial portfolio balances, and engine configuration settings.
+non-custodial portfolio balances, and engine configuration settings with strict
+multi-tenant user isolation.
 Completely free of centralized exchange dependencies.
 """
 import os
 import sqlite3
 import json
+import hashlib
+import secrets
 from datetime import datetime
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 
 import config
 from config import DATABASE_NAME, BACKUP_JSON_PATH
@@ -16,181 +19,34 @@ from config import DATABASE_NAME, BACKUP_JSON_PATH
 os.makedirs(os.path.dirname(DATABASE_NAME), exist_ok=True)
 
 
+def _validate_user_id(user_id: Any) -> int:
+    """Enforce explicit, non-null positive integer user ID without default or unscoped bypass."""
+    if user_id is None:
+        raise ValueError("user_id is required; unscoped database operations are strictly forbidden.")
+    if isinstance(user_id, bool) or not isinstance(user_id, int) or user_id <= 0:
+        raise ValueError(f"user_id must be a positive integer, got: {repr(user_id)}")
+    return user_id
+
+
 def get_connection():
+    """Establish SQLite database connection with active foreign key enforcement and WAL mode."""
     target_db = getattr(config, "DATABASE_NAME", DATABASE_NAME)
     conn = sqlite3.connect(target_db, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    fk_status = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    if fk_status != 1:
+        conn.close()
+        raise RuntimeError("SQLite foreign key enforcement could not be enabled.")
     return conn
 
 
 def create_database():
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("PRAGMA journal_mode=WAL")
-    except Exception:
-        pass
-
-    # DEX Trades Table
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS trades (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tx_hash TEXT NOT NULL,
-            chain_id INTEGER DEFAULT 11155111,
-            buy_dex TEXT NOT NULL,
-            sell_dex TEXT NOT NULL,
-            token_pair TEXT DEFAULT 'WETH/USDT',
-            amount_in REAL NOT NULL,
-            amount_out REAL NOT NULL,
-            gross_profit REAL NOT NULL,
-            net_profit REAL NOT NULL,
-            gas_used INTEGER DEFAULT 0,
-            gas_price_gwei REAL DEFAULT 0.0,
-            gas_cost_usdt REAL DEFAULT 0.0,
-            price_impact REAL DEFAULT 0.0,
-            slippage REAL DEFAULT 0.0,
-            status TEXT DEFAULT 'CONFIRMED',
-            mode TEXT DEFAULT 'MOCK',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Non-Custodial DEX Portfolio Table
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS portfolio (
-            id INTEGER PRIMARY KEY DEFAULT 1,
-            wallet_address TEXT DEFAULT '',
-            chain_id INTEGER DEFAULT 11155111,
-            eth_balance REAL DEFAULT 0.0,
-            weth_balance REAL DEFAULT 0.0,
-            usdt_balance REAL DEFAULT 0.0,
-            usdc_balance REAL DEFAULT 0.0,
-            total_equity_usdt REAL DEFAULT 0.0,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Initialize portfolio table (zero balances until real on-chain balance is verified)
-    cursor.execute("SELECT COUNT(*) FROM portfolio")
-    if cursor.fetchone()[0] == 0:
-        cursor.execute("""
-            INSERT INTO portfolio (id, wallet_address, chain_id, eth_balance, weth_balance, usdt_balance, usdc_balance, total_equity_usdt)
-            VALUES (1, '', 11155111, 0.0, 0.0, 0.0, 0.0, 0.0)
-        """)
-
-    # DEX Settings Table
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS bot_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Arbitrage Opportunity Scan Log
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS opportunity_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            buy_dex TEXT,
-            sell_dex TEXT,
-            symbol TEXT,
-            spread REAL DEFAULT 0.0,
-            net_profit REAL DEFAULT 0.0,
-            gas_cost_usdt REAL DEFAULT 0.0,
-            price_impact_pct REAL DEFAULT 0.0,
-            profitable INTEGER DEFAULT 0,
-            decision TEXT DEFAULT '',
-            scanned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Treasury & Profit Withdrawals Ledger
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS treasury_withdrawals (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tx_hash TEXT DEFAULT '',
-            chain_id INTEGER DEFAULT 11155111,
-            token TEXT DEFAULT 'USDT',
-            amount REAL NOT NULL,
-            recipient_address TEXT NOT NULL,
-            status TEXT DEFAULT 'CONFIRMED',
-            mode TEXT DEFAULT 'LIVE',
-            notes TEXT DEFAULT '',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Module 9: Treasury Revenue Allocations Ledger (60% Capital / 20% Reserve / 20% Revenue)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS treasury_allocations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            trade_id INTEGER,
-            tx_hash TEXT DEFAULT '',
-            chain_id INTEGER DEFAULT 11155111,
-            token TEXT DEFAULT 'USDT',
-            gross_profit REAL DEFAULT 0.0,
-            net_profit REAL DEFAULT 0.0,
-            trading_capital REAL DEFAULT 0.0,
-            reserve REAL DEFAULT 0.0,
-            revenue REAL DEFAULT 0.0,
-            mode TEXT DEFAULT 'LIVE',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Schema migration: Add ROI, initial_capital, and dex_fees to trades table if not present
-    try:
-        cursor.execute("PRAGMA table_info(trades)")
-        cols = [r["name"] for r in cursor.fetchall()]
-        if "roi" not in cols:
-            cursor.execute("ALTER TABLE trades ADD COLUMN roi REAL DEFAULT 0.0")
-        if "initial_capital" not in cols:
-            cursor.execute("ALTER TABLE trades ADD COLUMN initial_capital REAL DEFAULT 0.0")
-        if "dex_fees" not in cols:
-            cursor.execute("ALTER TABLE trades ADD COLUMN dex_fees REAL DEFAULT 0.0")
-        
-        cursor.execute("PRAGMA table_info(treasury_allocations)")
-        alloc_cols = [r["name"] for r in cursor.fetchall()]
-        if "mode" not in alloc_cols:
-            cursor.execute("ALTER TABLE treasury_allocations ADD COLUMN mode TEXT DEFAULT 'LIVE'")
-    except Exception:
-        pass
-
-    # Risk-control ledger table (Phase 4): Dedicated immutable ledger for risk calculations.
-    # Independent of UI trades table; never wiped by /api/trades/clear.
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS risk_ledger (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            trade_id INTEGER,
-            tx_hash TEXT NOT NULL,
-            chain_id INTEGER DEFAULT 11155111,
-            amount_in REAL NOT NULL,
-            net_profit REAL NOT NULL,
-            mode TEXT NOT NULL DEFAULT 'LIVE',
-            status TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-
-    # Backfill legacy LIVE trades if not yet present in risk_ledger
-    try:
-        cursor.execute("""
-            INSERT INTO risk_ledger (trade_id, tx_hash, chain_id, amount_in, net_profit, mode, status, created_at)
-            SELECT id, tx_hash, chain_id, amount_in, net_profit, mode, status, created_at
-            FROM trades
-            WHERE mode = 'LIVE' AND id NOT IN (SELECT trade_id FROM risk_ledger WHERE trade_id IS NOT NULL)
-        """)
-    except Exception:
-        pass
-
-    # Security mandate (Phase 3): Scrub any legacy plaintext private keys or API tokens
-    try:
-        cursor.execute("DELETE FROM bot_settings WHERE LOWER(key) IN ('private_key', 'priv_key', 'pk', 'secret_key', 'api_auth_token', 'api_token', 'auth_token')")
-    except Exception:
-        pass
-
-    conn.commit()
-    conn.close()
+    """Ensure multi-user database schema exists and migrations are up to date."""
+    from migrations import run_migration_v1, run_migration_v2
+    target_db = getattr(config, "DATABASE_NAME", DATABASE_NAME)
+    run_migration_v1(target_db)
+    run_migration_v2(target_db)
 
 
 def scrub_legacy_private_keys() -> int:
@@ -208,11 +64,12 @@ def scrub_legacy_private_keys() -> int:
 
 
 # ============================================================
-# BOT SETTINGS
+# BOT SETTINGS (SCOPED TO user_id)
 # ============================================================
 
-def save_bot_setting(key: str, value: Any):
-    # Security invariant: Never persist raw private keys or API tokens to SQLite database
+def save_bot_setting(key: str, value: Any, *, user_id: int):
+    """Save setting strictly for the specified user_id. Overwriting other users' settings is impossible."""
+    uid = _validate_user_id(user_id)
     k_lower = str(key).lower()
     if k_lower in ("private_key", "priv_key", "secret_key", "pk", "api_auth_token", "api_token", "auth_token"):
         return
@@ -221,15 +78,16 @@ def save_bot_setting(key: str, value: Any):
         conn = get_connection()
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO bot_settings (key, value, updated_at)
-            VALUES (?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(key) DO UPDATE SET
+            INSERT INTO bot_settings (user_id, key, value, updated_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(user_id, key) DO UPDATE SET
                 value = excluded.value,
                 updated_at = CURRENT_TIMESTAMP
-        """, (str(key), json.dumps(value)))
+        """, (uid, str(key), json.dumps(value)))
         conn.commit()
     except Exception as e:
         print(f"⚠️ Error saving setting: {e}", flush=True)
+        raise
     finally:
         if conn:
             try:
@@ -238,12 +96,14 @@ def save_bot_setting(key: str, value: Any):
                 pass
 
 
-def load_all_bot_settings() -> Dict[str, Any]:
+def load_all_bot_settings(*, user_id: int) -> Dict[str, Any]:
+    """Load settings strictly for the specified user_id. Unscoped/global reads are forbidden."""
+    uid = _validate_user_id(user_id)
     conn = None
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT key, value FROM bot_settings")
+        cursor.execute("SELECT key, value FROM bot_settings WHERE user_id = ?", (uid,))
         rows = cursor.fetchall()
         settings = {}
         for row in rows:
@@ -266,11 +126,41 @@ def load_all_bot_settings() -> Dict[str, Any]:
                 pass
 
 
+def get_bot_setting(key: str, default: Any = None, *, user_id: int) -> Any:
+    """Retrieve a single setting strictly for user_id."""
+    uid = _validate_user_id(user_id)
+    settings = load_all_bot_settings(user_id=uid)
+    return settings.get(key, default)
+
+
+def get_auto_trade_enabled_users() -> List[int]:
+    """Return sorted list of active user_ids whose bot_settings explicitly opt into auto_trade."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT DISTINCT u.id
+            FROM users u
+            INNER JOIN bot_settings bs ON bs.user_id = u.id
+            WHERE u.is_active = 1
+              AND bs.key = 'auto_trade'
+              AND LOWER(TRIM(bs.value)) IN ('1', 'true', 'yes', 'on', '"1"', '"true"', '"yes"', '"on"')
+            ORDER BY u.id ASC
+        """)
+        rows = cursor.fetchall()
+        return [int(r["id"]) for r in rows if isinstance(r["id"], int) and r["id"] > 0]
+    finally:
+        conn.close()
+
+
 # ============================================================
-# TRADES MANAGEMENT
+# TRADES MANAGEMENT (SCOPED TO user_id)
 # ============================================================
 
-def save_trade(trade_data: Dict[str, Any]) -> int:
+def save_trade(trade_data: Dict[str, Any], *, user_id: int) -> int:
+    """Save executed trade strictly attributed to user_id. Explicit user_id is mandatory."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
@@ -286,12 +176,13 @@ def save_trade(trade_data: Dict[str, Any]) -> int:
 
     cursor.execute("""
         INSERT INTO trades (
-            tx_hash, chain_id, buy_dex, sell_dex, token_pair,
+            user_id, tx_hash, chain_id, buy_dex, sell_dex, token_pair,
             amount_in, amount_out, gross_profit, net_profit,
             gas_used, gas_price_gwei, gas_cost_usdt, price_impact, slippage,
             status, mode, created_at, roi, initial_capital, dex_fees
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
+        uid,
         tx_hash,
         chain_id,
         trade_data.get("buy_dex") or trade_data.get("buy", "Uniswap_V2"),
@@ -316,14 +207,15 @@ def save_trade(trade_data: Dict[str, Any]) -> int:
 
     trade_id = cursor.lastrowid
 
-    # Phase 4 Risk Mandate: Record all LIVE trades to the immutable risk_ledger
+    # Record all LIVE trades to the immutable risk_ledger attributed strictly to user_id
     if mode == "LIVE":
         try:
             cursor.execute("""
                 INSERT INTO risk_ledger (
-                    trade_id, tx_hash, chain_id, amount_in, net_profit, mode, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    user_id, trade_id, tx_hash, chain_id, amount_in, net_profit, mode, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
+                uid,
                 trade_id,
                 tx_hash,
                 chain_id,
@@ -339,8 +231,7 @@ def save_trade(trade_data: Dict[str, Any]) -> int:
     conn.commit()
     conn.close()
 
-    # Module 9: Automatically record revenue allocation ONLY for confirmed LIVE trades with net profit > 0
-    # Phase 1 & 3: Simulation must never create fake treasury funds. Keep simulation accounting completely separate.
+    # Record revenue allocation ONLY for confirmed LIVE trades with net profit > 0
     if mode == "LIVE" and trade_data.get("status") == "CONFIRMED" and net_profit > 0:
         token_sym = "USDT" if "USDT" in str(trade_data.get("token_pair", "")) else "USDC"
         record_treasury_allocation({
@@ -354,20 +245,22 @@ def save_trade(trade_data: Dict[str, Any]) -> int:
             "reserve": round(net_profit * 0.20, 4),
             "revenue": round(net_profit * 0.20, 4),
             "mode": "LIVE"
-        })
+        }, user_id=uid)
 
-    sync_trades_to_json_backup()
+    sync_trades_to_json_backup(user_id=uid)
     return trade_id
 
 
-def get_all_trades(limit: int = 100, mode: Optional[str] = None) -> List[Dict[str, Any]]:
+def get_all_trades(*, user_id: int, limit: int = 100, mode: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Retrieve trades strictly for the specified user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode and mode != "ALL":
-        cursor.execute("SELECT * FROM trades WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit))
+        cursor.execute("SELECT * FROM trades WHERE user_id = ? AND mode = ? ORDER BY id DESC LIMIT ?", (uid, mode, limit))
     else:
-        cursor.execute("SELECT * FROM trades ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM trades WHERE user_id = ? ORDER BY id DESC LIMIT ?", (uid, limit))
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
@@ -376,62 +269,68 @@ def get_all_trades(limit: int = 100, mode: Optional[str] = None) -> List[Dict[st
 get_trades = get_all_trades
 
 
-def get_latest_trade(mode: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_latest_trade(*, user_id: int, mode: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Retrieve the latest trade strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode and mode != "ALL":
-        cursor.execute("SELECT * FROM trades WHERE mode = ? ORDER BY id DESC LIMIT 1", (mode,))
+        cursor.execute("SELECT * FROM trades WHERE user_id = ? AND mode = ? ORDER BY id DESC LIMIT 1", (uid, mode))
     else:
-        cursor.execute("SELECT * FROM trades ORDER BY id DESC LIMIT 1")
+        cursor.execute("SELECT * FROM trades WHERE user_id = ? ORDER BY id DESC LIMIT 1", (uid,))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
 
 
-def get_total_trades(mode: Optional[str] = None) -> int:
+def get_total_trades(*, user_id: int, mode: Optional[str] = None) -> int:
+    """Calculate total trade count strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode == "MOCK":
-        cursor.execute("SELECT COUNT(*) FROM trades WHERE mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')")
+        cursor.execute("SELECT COUNT(*) FROM trades WHERE user_id = ? AND mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')", (uid,))
     elif mode and mode != "ALL":
-        cursor.execute("SELECT COUNT(*) FROM trades WHERE mode = ? AND status = 'CONFIRMED'", (mode,))
+        cursor.execute("SELECT COUNT(*) FROM trades WHERE user_id = ? AND mode = ? AND status = 'CONFIRMED'", (uid, mode))
     elif mode == "ALL":
-        cursor.execute("SELECT COUNT(*) FROM trades WHERE status IN ('CONFIRMED', 'SIMULATED')")
+        cursor.execute("SELECT COUNT(*) FROM trades WHERE user_id = ? AND status IN ('CONFIRMED', 'SIMULATED')", (uid,))
     else:
-        cursor.execute("SELECT COUNT(*) FROM trades WHERE mode = 'LIVE' AND status = 'CONFIRMED'")
+        cursor.execute("SELECT COUNT(*) FROM trades WHERE user_id = ? AND mode = 'LIVE' AND status = 'CONFIRMED'", (uid,))
     count = cursor.fetchone()[0]
     conn.close()
     return count
 
 
-def get_total_profit(mode: Optional[str] = None) -> float:
+def get_total_profit(*, user_id: int, mode: Optional[str] = None) -> float:
+    """Calculate cumulative net profit strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode == "MOCK":
-        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')")
+        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE user_id = ? AND mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')", (uid,))
     elif mode and mode != "ALL":
-        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE mode = ? AND status = 'CONFIRMED'", (mode,))
+        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE user_id = ? AND mode = ? AND status = 'CONFIRMED'", (uid, mode))
     elif mode == "ALL":
-        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE status IN ('CONFIRMED', 'SIMULATED')")
+        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE user_id = ? AND status IN ('CONFIRMED', 'SIMULATED')", (uid,))
     else:
-        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE mode = 'LIVE' AND status = 'CONFIRMED'")
+        cursor.execute("SELECT COALESCE(SUM(net_profit), 0.0) FROM trades WHERE user_id = ? AND mode = 'LIVE' AND status = 'CONFIRMED'", (uid,))
     total = cursor.fetchone()[0]
     conn.close()
     return round(float(total), 4)
 
 
-def get_today_live_profit(mode: Optional[str] = "LIVE") -> float:
-    """Return cumulative net profit/loss for today used by risk controls and daily loss breaker.
-    
+def get_today_live_profit(*, user_id: int, mode: Optional[str] = "LIVE") -> float:
+    """Return cumulative net profit/loss for today strictly for user_id.
+
     Phase 4 Invariants:
     1. Daily loss calculations use LIVE trades only (sourced from immutable risk_ledger).
-    2. MOCK / PAPER trades NEVER affect live daily loss calculations.
-    3. Clearing UI trade history (/api/trades/clear) does NOT reset the risk-control state.
-    4. Survives application restarts.
+    2. Sourced strictly for user_id so one user's loss never trips another user's breaker.
+    3. Survives application restarts.
     """
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
@@ -439,56 +338,64 @@ def get_today_live_profit(mode: Optional[str] = "LIVE") -> float:
         cursor.execute("""
             SELECT COALESCE(SUM(net_profit), 0.0)
             FROM trades
-            WHERE DATE(created_at) = DATE('now') AND mode = 'MOCK' AND status IN ('CONFIRMED','REVERTED','UNPROFITABLE','FAILED')
-        """)
+            WHERE user_id = ? AND DATE(created_at) = DATE('now') AND mode = 'MOCK' AND status IN ('CONFIRMED','SIMULATED','REVERTED','UNPROFITABLE','FAILED')
+        """, (uid,))
     else:
         cursor.execute("""
             SELECT COALESCE(SUM(net_profit), 0.0)
             FROM risk_ledger
-            WHERE DATE(created_at) = DATE('now') AND mode = 'LIVE' AND status IN ('CONFIRMED','REVERTED','UNPROFITABLE','FAILED')
-        """)
+            WHERE user_id = ? AND DATE(created_at) = DATE('now') AND mode = 'LIVE' AND status IN ('CONFIRMED','REVERTED','UNPROFITABLE','FAILED')
+        """, (uid,))
     today_profit = cursor.fetchone()[0]
     conn.close()
     return round(float(today_profit), 4)
 
 
-def delete_all_trades():
+def delete_all_trades(*, user_id: int) -> int:
+    """Delete trades, opportunity logs, and treasury records strictly for user_id.
+    Never deletes other users' records.
+    """
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM trades")
-    cursor.execute("DELETE FROM opportunity_log")
-    cursor.execute("DELETE FROM treasury_allocations")
-    cursor.execute("DELETE FROM treasury_withdrawals")
+    cursor.execute("DELETE FROM trades WHERE user_id = ?", (uid,))
+    deleted = cursor.rowcount
+    cursor.execute("DELETE FROM opportunity_log WHERE user_id = ?", (uid,))
+    cursor.execute("DELETE FROM treasury_allocations WHERE user_id = ?", (uid,))
+    cursor.execute("DELETE FROM treasury_withdrawals WHERE user_id = ?", (uid,))
     conn.commit()
     conn.close()
 
-    if os.path.exists(BACKUP_JSON_PATH):
+    user_backup = os.path.join(getattr(config, "DATA_DIR", "data"), "backups", f"user_{uid}_trades_backup.json")
+    if os.path.exists(user_backup):
         try:
-            with open(BACKUP_JSON_PATH, "w", encoding="utf-8") as f:
+            with open(user_backup, "w", encoding="utf-8") as f:
                 json.dump([], f)
         except Exception:
             pass
+    return deleted
 
 
-def get_live_pnl_summary(mode: Optional[str] = None) -> Dict[str, Any]:
+def get_live_pnl_summary(*, user_id: int, mode: Optional[str] = None) -> Dict[str, Any]:
+    """Calculate PnL summary metrics strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
 
     if mode == "MOCK":
-        where_clause = "WHERE mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')"
-        params = ()
+        where_clause = "WHERE user_id = ? AND mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')"
+        params = (uid,)
     elif mode and mode != "ALL":
-        where_clause = "WHERE mode = ? AND status = 'CONFIRMED'"
-        params = (mode,)
+        where_clause = "WHERE user_id = ? AND mode = ? AND status = 'CONFIRMED'"
+        params = (uid, mode)
     elif mode == "ALL":
-        where_clause = "WHERE status IN ('CONFIRMED', 'SIMULATED')"
-        params = ()
+        where_clause = "WHERE user_id = ? AND status IN ('CONFIRMED', 'SIMULATED')"
+        params = (uid,)
     else:
-        # Default: LIVE confirmed only (never count simulated trades as real live profit)
-        where_clause = "WHERE mode = 'LIVE' AND status = 'CONFIRMED'"
-        params = ()
+        where_clause = "WHERE user_id = ? AND mode = 'LIVE' AND status = 'CONFIRMED'"
+        params = (uid,)
 
     cursor.execute(f"""
         SELECT
@@ -526,24 +433,78 @@ def get_live_pnl_summary(mode: Optional[str] = None) -> Dict[str, Any]:
     row["win_rate"] = win_rate
     row["roi"] = roi
     row["winning_trades"] = win_tr
-    row["treasury_buckets"] = get_treasury_buckets_summary(mode=mode or "LIVE")
+    row["treasury_buckets"] = get_treasury_buckets_summary(user_id=uid, mode=mode or "LIVE")
     return row
 
 
 # ============================================================
-# BACKUP & RESTORE
+# NON-CUSTODIAL PORTFOLIO (SCOPED TO user_id)
 # ============================================================
 
-def sync_trades_to_json_backup():
+def get_user_portfolio(*, user_id: int, chain_id: int) -> Optional[Dict[str, Any]]:
+    """Retrieve non-custodial portfolio balances strictly for user_id on chain_id."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM portfolio WHERE user_id = ? AND chain_id = ?", (uid, chain_id))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def save_user_portfolio(*, user_id: int, data: Dict[str, Any]) -> None:
+    """Save non-custodial portfolio balances strictly for user_id on chain_id."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO portfolio (
+            user_id, wallet_address, chain_id, eth_balance, weth_balance,
+            usdt_balance, usdc_balance, total_equity_usdt, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(user_id, chain_id) DO UPDATE SET
+            wallet_address = excluded.wallet_address,
+            eth_balance = excluded.eth_balance,
+            weth_balance = excluded.weth_balance,
+            usdt_balance = excluded.usdt_balance,
+            usdc_balance = excluded.usdc_balance,
+            total_equity_usdt = excluded.total_equity_usdt,
+            updated_at = CURRENT_TIMESTAMP
+    """, (
+        uid,
+        data.get("wallet_address", ""),
+        int(data.get("chain_id", 8453)),
+        float(data.get("eth_balance", 0.0)),
+        float(data.get("weth_balance", 0.0)),
+        float(data.get("usdt_balance", 0.0)),
+        float(data.get("usdc_balance", 0.0)),
+        float(data.get("total_equity_usdt", 0.0))
+    ))
+    conn.commit()
+    conn.close()
+
+
+# ============================================================
+# BACKUP & RESTORE (SCOPED PER USER)
+# ============================================================
+
+def sync_trades_to_json_backup(*, user_id: int):
+    """Sync user-specific trades into partitioned user backup JSON."""
+    uid = _validate_user_id(user_id)
     conn = None
     try:
         conn = get_connection()
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM trades ORDER BY id ASC")
+        cursor.execute("SELECT * FROM trades WHERE user_id = ? ORDER BY id ASC", (uid,))
         rows = cursor.fetchall()
 
         trades_list = [dict(row) for row in rows]
-        with open(BACKUP_JSON_PATH, "w", encoding="utf-8") as f:
+        user_backup_dir = os.path.join(getattr(config, "DATA_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")), "backups")
+        os.makedirs(user_backup_dir, exist_ok=True)
+        user_backup_file = os.path.join(user_backup_dir, f"user_{uid}_trades_backup.json")
+        with open(user_backup_file, "w", encoding="utf-8") as f:
             json.dump(trades_list, f, indent=2)
     except Exception as e:
         print(f"⚠️ JSON backup sync error: {e}", flush=True)
@@ -555,71 +516,85 @@ def sync_trades_to_json_backup():
                 pass
 
 
-def restore_trades_from_json_backup():
-    if not os.path.exists(BACKUP_JSON_PATH):
-        return
-    conn = None
-    try:
-        conn = get_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM trades")
-        count = cursor.fetchone()[0]
+def restore_trades_from_json_backup(json_path: str, *, target_user_id: Optional[int] = None) -> int:
+    """Restore trades from JSON backup strictly to the reserved legacy owner.
 
-        if count == 0:
-            with open(BACKUP_JSON_PATH, "r", encoding="utf-8") as f:
-                backup = json.load(f)
-            if backup and isinstance(backup, list):
-                for t in backup:
-                    cursor.execute("""
-                        INSERT INTO trades (
-                            tx_hash, chain_id, buy_dex, sell_dex, token_pair,
-                            amount_in, amount_out, gross_profit, net_profit,
-                            gas_used, gas_price_gwei, gas_cost_usdt, price_impact, slippage,
-                            status, mode, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        t.get("tx_hash", "0xbackup"),
-                        int(t.get("chain_id", 1)),
-                        t.get("buy_dex", "Uniswap_V2"),
-                        t.get("sell_dex", "SushiSwap_V2"),
-                        t.get("token_pair", "WETH/USDT"),
-                        float(t.get("amount_in", 0.0)),
-                        float(t.get("amount_out", 0.0)),
-                        float(t.get("gross_profit", 0.0)),
-                        float(t.get("net_profit", 0.0)),
-                        int(t.get("gas_used", 0)),
-                        float(t.get("gas_price_gwei", 0.0)),
-                        float(t.get("gas_cost_usdt", 0.0)),
-                        float(t.get("price_impact", 0.0)),
-                        float(t.get("slippage", 0.0)),
-                        t.get("status", "CONFIRMED"),
-                        t.get("mode", "MOCK"),
-                        t.get("created_at") or datetime.now().astimezone().isoformat()
-                    ))
-                conn.commit()
+    Legacy historical records must only be restored to the reserved legacy owner.
+    Active registered users are strictly forbidden from receiving legacy backup records.
+    If target_user_id is supplied, it must match the resolved legacy owner ID;
+    supplying an active user ID raises ValueError.
+    """
+    if not os.path.exists(json_path):
+        return 0
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    restored_count = 0
+    try:
+        from migrations import resolve_or_create_legacy_owner
+        legacy_owner_id = resolve_or_create_legacy_owner(conn)
+
+        if target_user_id is not None:
+            validated_id = _validate_user_id(target_user_id)
+            if validated_id != legacy_owner_id:
+                raise ValueError(
+                    f"Legacy historical records can only be restored to the reserved legacy owner (id={legacy_owner_id}). "
+                    f"Active user_id={validated_id} cannot receive legacy backup records."
+                )
+
+        target_user_id = legacy_owner_id
+
+        with open(json_path, "r", encoding="utf-8") as f:
+            backup = json.load(f)
+        if backup and isinstance(backup, list):
+            for t in backup:
+                cursor.execute("""
+                    INSERT INTO trades (
+                        user_id, tx_hash, chain_id, buy_dex, sell_dex, token_pair,
+                        amount_in, amount_out, gross_profit, net_profit,
+                        gas_used, gas_price_gwei, gas_cost_usdt, price_impact, slippage,
+                        status, mode, created_at, roi, initial_capital, dex_fees
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    target_user_id,
+                    t.get("tx_hash", "0xbackup"),
+                    int(t.get("chain_id", 1)),
+                    t.get("buy_dex", "Uniswap_V2"),
+                    t.get("sell_dex", "SushiSwap_V2"),
+                    t.get("token_pair", "WETH/USDT"),
+                    float(t.get("amount_in", 0.0)),
+                    float(t.get("amount_out", 0.0)),
+                    float(t.get("gross_profit", 0.0)),
+                    float(t.get("net_profit", 0.0)),
+                    int(t.get("gas_used", 0)),
+                    float(t.get("gas_price_gwei", 0.0)),
+                    float(t.get("gas_cost_usdt", 0.0)),
+                    float(t.get("price_impact", 0.0)),
+                    float(t.get("slippage", 0.0)),
+                    t.get("status", "CONFIRMED"),
+                    t.get("mode", "MOCK"),
+                    t.get("created_at") or datetime.now().astimezone().isoformat(),
+                    float(t.get("roi", 0.0)),
+                    float(t.get("initial_capital", 0.0)),
+                    float(t.get("dex_fees", 0.0))
+                ))
+                restored_count += 1
+            conn.commit()
     except Exception as e:
         print(f"⚠️ Restore trades backup error: {e}", flush=True)
+        raise
     finally:
-        if conn:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        conn.close()
+    return restored_count
 
 
 # ============================================================
-# TREASURY & PROFIT WITHDRAWALS
+# TREASURY & PROFIT WITHDRAWALS (SCOPED TO user_id)
 # ============================================================
 
-def record_treasury_withdrawal(data: Dict[str, Any]) -> int:
-    """Record a profit withdrawal to user's wallet or treasury recipient.
-    
-    Phase 5 Safety Requirement:
-    - Never mark as CONFIRMED without a verified 66-character EVM transaction hash.
-    - Explicitly rejects fake/invented hashes (such as 0xtreasury_...).
-    - Enforces positive withdrawal amount.
-    - Idempotent: prevents duplicate records and double accounting for the same tx_hash.
-    """
+def record_treasury_withdrawal(data: Dict[str, Any], *, user_id: int) -> int:
+    """Record a profit withdrawal strictly attributed to user_id."""
+    uid = _validate_user_id(user_id)
     status = str(data.get("status", "CONFIRMED")).upper().strip()
     tx_hash = str(data.get("tx_hash", "")).strip()
     mode = str(data.get("mode", "LIVE")).upper().strip()
@@ -643,9 +618,9 @@ def record_treasury_withdrawal(data: Dict[str, Any]) -> int:
     conn = get_connection()
     cursor = conn.cursor()
 
-    # Idempotency check: prevent duplicate records for the same transaction hash
+    # Idempotency check: prevent duplicate records for the same transaction hash per user
     if tx_hash:
-        cursor.execute("SELECT id, status, amount FROM treasury_withdrawals WHERE tx_hash = ?", (tx_hash,))
+        cursor.execute("SELECT id, status, amount FROM treasury_withdrawals WHERE user_id = ? AND tx_hash = ?", (uid, tx_hash))
         existing = cursor.fetchone()
         if existing:
             wid = existing["id"]
@@ -656,17 +631,18 @@ def record_treasury_withdrawal(data: Dict[str, Any]) -> int:
                 cursor.execute("""
                     UPDATE treasury_withdrawals
                     SET status = 'CONFIRMED', notes = ?, amount = ?
-                    WHERE id = ?
-                """, (data.get("notes", ""), amount, wid))
+                    WHERE id = ? AND user_id = ?
+                """, (data.get("notes", ""), amount, wid, uid))
                 conn.commit()
                 conn.close()
                 return wid
 
     cursor.execute("""
         INSERT INTO treasury_withdrawals (
-            tx_hash, chain_id, token, amount, recipient_address, status, mode, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            user_id, tx_hash, chain_id, token, amount, recipient_address, status, mode, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
+        uid,
         tx_hash,
         int(data.get("chain_id", 11155111)),
         data.get("token", "USDT"),
@@ -683,39 +659,36 @@ def record_treasury_withdrawal(data: Dict[str, Any]) -> int:
     return wid
 
 
-def get_treasury_withdrawal_by_tx(tx_hash: str) -> Optional[Dict[str, Any]]:
-    """Retrieve existing withdrawal record by transaction hash."""
+def get_treasury_withdrawal_by_tx(tx_hash: str, *, user_id: int) -> Optional[Dict[str, Any]]:
+    """Retrieve existing withdrawal record strictly for user_id by transaction hash."""
+    uid = _validate_user_id(user_id)
     if not tx_hash:
         return None
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM treasury_withdrawals WHERE tx_hash = ? ORDER BY id DESC LIMIT 1", (tx_hash,))
+    cursor.execute("SELECT * FROM treasury_withdrawals WHERE user_id = ? AND tx_hash = ? ORDER BY id DESC LIMIT 1", (uid, tx_hash))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
 
 
-def get_total_withdrawn(mode: Optional[str] = None, token: Optional[str] = None) -> float:
-    """Calculate total profit withdrawn to date.
-
-    - In MOCK mode: counts completed simulated withdrawals (SIMULATED or CONFIRMED).
-    - In LIVE mode: strictly counts real on-chain CONFIRMED withdrawals.
-    - Failed and pending withdrawals are NEVER included in total_withdrawn.
-    """
+def get_total_withdrawn(*, user_id: int, mode: Optional[str] = None, token: Optional[str] = None) -> float:
+    """Calculate total profit withdrawn to date strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
-    params = []
+    params = [uid]
     if mode == "MOCK":
-        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')"
+        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE user_id = ? AND mode = 'MOCK' AND status IN ('CONFIRMED', 'SIMULATED')"
     elif mode and mode != "ALL":
-        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE mode = ? AND status = 'CONFIRMED'"
+        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE user_id = ? AND mode = ? AND status = 'CONFIRMED'"
         params.append(mode)
     elif mode == "ALL":
-        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE status = 'CONFIRMED' OR (mode = 'MOCK' AND status = 'SIMULATED')"
+        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE user_id = ? AND (status = 'CONFIRMED' OR (mode = 'MOCK' AND status = 'SIMULATED'))"
     else:
-        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE mode = 'LIVE' AND status = 'CONFIRMED'"
+        query = "SELECT COALESCE(SUM(amount), 0.0) FROM treasury_withdrawals WHERE user_id = ? AND mode = 'LIVE' AND status = 'CONFIRMED'"
 
     if token:
         query += " AND token = ?"
@@ -727,40 +700,43 @@ def get_total_withdrawn(mode: Optional[str] = None, token: Optional[str] = None)
     return round(float(total), 4)
 
 
-def get_treasury_withdrawals(limit: int = 50, mode: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Retrieve history of profit withdrawals."""
+def get_treasury_withdrawals(*, user_id: int, limit: int = 50, mode: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Retrieve history of profit withdrawals strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode and mode != "ALL":
-        cursor.execute("SELECT * FROM treasury_withdrawals WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit))
+        cursor.execute("SELECT * FROM treasury_withdrawals WHERE user_id = ? AND mode = ? ORDER BY id DESC LIMIT ?", (uid, mode, limit))
     else:
-        cursor.execute("SELECT * FROM treasury_withdrawals ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM treasury_withdrawals WHERE user_id = ? ORDER BY id DESC LIMIT ?", (uid, limit))
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
 
 
-def get_withdrawable_profit(mode: Optional[str] = "LIVE") -> float:
-    """Calculate available realized profit ready for withdrawal.
-    Defaults to LIVE mode: only verified real funds count toward withdrawable treasury balance."""
+def get_withdrawable_profit(*, user_id: int, mode: Optional[str] = "LIVE") -> float:
+    """Calculate available realized profit ready for withdrawal strictly for user_id."""
+    uid = _validate_user_id(user_id)
     target_mode = mode if mode else "LIVE"
-    total_profit = get_total_profit(mode=target_mode)
-    total_withdrawn = get_total_withdrawn(mode=target_mode)
+    total_profit = get_total_profit(user_id=uid, mode=target_mode)
+    total_withdrawn = get_total_withdrawn(user_id=uid, mode=target_mode)
     return round(max(0.0, total_profit - total_withdrawn), 4)
 
 
-def record_treasury_allocation(data: Dict[str, Any]) -> int:
-    """Record a multi-bucket revenue distribution event (Module 9)."""
+def record_treasury_allocation(data: Dict[str, Any], *, user_id: int) -> int:
+    """Record a multi-bucket revenue distribution event strictly attributed to user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("""
         INSERT INTO treasury_allocations (
-            trade_id, tx_hash, chain_id, token, gross_profit, net_profit,
+            user_id, trade_id, tx_hash, chain_id, token, gross_profit, net_profit,
             trading_capital, reserve, revenue, mode, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
+        uid,
         data.get("trade_id", 0),
         data.get("tx_hash", ""),
         int(data.get("chain_id", 11155111)),
@@ -779,35 +755,36 @@ def record_treasury_allocation(data: Dict[str, Any]) -> int:
     return alloc_id
 
 
-def get_treasury_allocations(limit: int = 50, mode: Optional[str] = "LIVE") -> List[Dict[str, Any]]:
-    """Retrieve history of revenue distributions across capital, reserve, and revenue."""
+def get_treasury_allocations(*, user_id: int, limit: int = 50, mode: Optional[str] = "LIVE") -> List[Dict[str, Any]]:
+    """Retrieve history of revenue distributions strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
     if mode and mode != "ALL":
-        cursor.execute("SELECT * FROM treasury_allocations WHERE mode = ? ORDER BY id DESC LIMIT ?", (mode, limit))
+        cursor.execute("SELECT * FROM treasury_allocations WHERE user_id = ? AND mode = ? ORDER BY id DESC LIMIT ?", (uid, mode, limit))
     else:
-        cursor.execute("SELECT * FROM treasury_allocations ORDER BY id DESC LIMIT ?", (limit,))
+        cursor.execute("SELECT * FROM treasury_allocations WHERE user_id = ? ORDER BY id DESC LIMIT ?", (uid, limit))
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
 
 
-def get_treasury_buckets_summary(token: Optional[str] = None, mode: Optional[str] = "LIVE") -> Dict[str, Any]:
-    """Retrieve cumulative breakdown across Trading Capital (60%), Reserve (20%), and Revenue (20%).
-    Defaults to LIVE mode to ensure simulation profit is never counted as real treasury funds."""
+def get_treasury_buckets_summary(*, user_id: int, token: Optional[str] = None, mode: Optional[str] = "LIVE") -> Dict[str, Any]:
+    """Retrieve cumulative breakdown across Trading Capital, Reserve, and Revenue strictly for user_id."""
+    uid = _validate_user_id(user_id)
     create_database()
     conn = get_connection()
     cursor = conn.cursor()
-    conditions = []
-    params = []
+    conditions = ["user_id = ?"]
+    params = [uid]
     if mode and mode != "ALL":
         conditions.append("mode = ?")
         params.append(mode)
     if token:
         conditions.append("token = ?")
         params.append(token)
-    where_sql = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+    where_sql = " WHERE " + " AND ".join(conditions)
     query = f"""
         SELECT
             COALESCE(SUM(trading_capital), 0.0) as total_trading_capital,
@@ -826,4 +803,405 @@ def get_treasury_buckets_summary(token: Optional[str] = None, mode: Optional[str
         "revenue": round(float(row["total_revenue"]), 4),
         "total_allocated": round(float(row["total_allocated"]), 4),
     }
+
+
+# ============================================================
+# MULTI-USER AUTHENTICATION, SESSIONS & RATE LIMITING
+# ============================================================
+
+def _validate_rate_limit_params(max_attempts: Any, window_seconds: Any, lockout_seconds: Any):
+    """Enforce strictly positive integer parameters for rate limits."""
+    for name, val in [("max_attempts", max_attempts), ("window_seconds", window_seconds), ("lockout_seconds", lockout_seconds)]:
+        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+            raise ValueError(f"{name} must be a strictly positive integer, got: {repr(val)}")
+
+
+def reserve_login_attempt(
+    ip_hash: str, user_hash: str,
+    ip_max: int = 20, pair_max: int = 5,
+    window_seconds: int = 900, pending_ttl_seconds: int = 30
+) -> Tuple[bool, Optional[str], Optional[int]]:
+    """Atomically reserve a unique login attempt slot.
+
+    Returns:
+        (allowed: bool, reservation_id: Optional[str], retry_after_seconds: Optional[int])
+    """
+    create_database()
+    _validate_rate_limit_params(ip_max, window_seconds, pending_ttl_seconds)
+    _validate_rate_limit_params(pair_max, window_seconds, pending_ttl_seconds)
+
+    reservation_id = secrets.token_hex(16)
+    conn = get_connection()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE TRANSACTION")
+    try:
+        # Active attempts definition: FAILED attempts in window OR unexpired PENDING reservations
+        # 1. Count active attempts for this IP in the window
+        cursor.execute("""
+            SELECT COUNT(*) FROM login_attempt_reservations
+            WHERE ip_hash = ?
+              AND (
+                  (status = 'FAILED' AND created_at > datetime('now', '-' || ? || ' seconds'))
+                  OR (status = 'PENDING' AND expires_at > CURRENT_TIMESTAMP)
+              )
+        """, (ip_hash, window_seconds))
+        ip_active_count = cursor.fetchone()[0]
+
+        if ip_active_count >= ip_max:
+            conn.commit()
+            return False, None, window_seconds
+
+        # 2. Count active attempts for this (IP, User) pair in the window
+        cursor.execute("""
+            SELECT COUNT(*) FROM login_attempt_reservations
+            WHERE ip_hash = ? AND user_hash = ?
+              AND (
+                  (status = 'FAILED' AND created_at > datetime('now', '-' || ? || ' seconds'))
+                  OR (status = 'PENDING' AND expires_at > CURRENT_TIMESTAMP)
+              )
+        """, (ip_hash, user_hash, window_seconds))
+        pair_active_count = cursor.fetchone()[0]
+
+        if pair_active_count >= pair_max:
+            conn.commit()
+            return False, None, window_seconds
+
+        # 3. Insert unique PENDING reservation
+        cursor.execute("""
+            INSERT INTO login_attempt_reservations (
+                reservation_id, ip_hash, user_hash, status, expires_at
+            ) VALUES (?, ?, ?, 'PENDING', datetime('now', '+' || ? || ' seconds'))
+        """, (reservation_id, ip_hash, user_hash, pending_ttl_seconds))
+
+        conn.commit()
+        return True, reservation_id, None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def confirm_login_failure(reservation_id: str) -> None:
+    """Mark this specific reservation as FAILED. Touches no other record."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        UPDATE login_attempt_reservations
+        SET status = 'FAILED'
+        WHERE reservation_id = ? AND status = 'PENDING'
+    """, (reservation_id,))
+    conn.commit()
+    conn.close()
+
+
+def release_login_reservation(reservation_id: str) -> None:
+    """Release this specific reservation on successful login.
+
+    Leaves all concurrent failed and pending reservations of other requests untouched!
+    """
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        UPDATE login_attempt_reservations
+        SET status = 'RELEASED'
+        WHERE reservation_id = ? AND status = 'PENDING'
+    """, (reservation_id,))
+    conn.commit()
+    conn.close()
+
+
+def check_and_record_registration_attempt_atomic(
+    ip_hash: str, max_allowed: int = 3, window_seconds: int = 3600, lockout_seconds: int = 3600
+) -> Tuple[bool, Optional[int]]:
+    """Atomically consume registration attempt: attempts 1..max_allowed succeed; subsequent attempts blocked."""
+    create_database()
+    _validate_rate_limit_params(max_allowed, window_seconds, lockout_seconds)
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE TRANSACTION")
+    try:
+        cursor.execute("""
+            SELECT attempt_count, strftime('%s', first_attempt_at), strftime('%s', blocked_until), strftime('%s', 'now')
+            FROM registration_rate_limits
+            WHERE ip_hash = ?
+        """, (ip_hash,))
+        row = cursor.fetchone()
+
+        now_ts = int(conn.execute("SELECT strftime('%s', 'now')").fetchone()[0])
+        if row:
+            attempts, first_ts, blocked_ts, _ = row
+            attempts = int(attempts)
+            first_ts = int(first_ts) if first_ts else 0
+            blocked_ts = int(blocked_ts) if blocked_ts else 0
+
+            # 1. Currently active lockout
+            if blocked_ts and now_ts < blocked_ts:
+                conn.commit()
+                return False, (blocked_ts - now_ts)
+
+            # 2. Lockout expired or window expired: reset to attempt 1 (allowed)
+            if (blocked_ts and now_ts >= blocked_ts) or (now_ts - first_ts > window_seconds):
+                cursor.execute("""
+                    UPDATE registration_rate_limits
+                    SET attempt_count = 1,
+                        first_attempt_at = CURRENT_TIMESTAMP,
+                        last_attempt_at = CURRENT_TIMESTAMP,
+                        blocked_until = NULL
+                    WHERE ip_hash = ?
+                """, (ip_hash,))
+                conn.commit()
+                return True, None
+
+            # 3. Within window: check if threshold already reached
+            if attempts >= max_allowed:
+                cursor.execute("""
+                    UPDATE registration_rate_limits
+                    SET blocked_until = datetime('now', '+' || ? || ' seconds'),
+                        last_attempt_at = CURRENT_TIMESTAMP
+                    WHERE ip_hash = ?
+                """, (lockout_seconds, ip_hash))
+                conn.commit()
+                return False, lockout_seconds
+
+            # Still within allowed attempts (e.g. attempt 2 or 3)
+            new_attempts = attempts + 1
+            cursor.execute("""
+                UPDATE registration_rate_limits
+                SET attempt_count = ?,
+                    last_attempt_at = CURRENT_TIMESTAMP
+                WHERE ip_hash = ?
+            """, (new_attempts, ip_hash))
+            conn.commit()
+            return True, None
+        else:
+            # First attempt: record count 1 and allow
+            cursor.execute("""
+                INSERT INTO registration_rate_limits (ip_hash, attempt_count, first_attempt_at, last_attempt_at, blocked_until)
+                VALUES (?, 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, NULL)
+            """, (ip_hash,))
+            conn.commit()
+            return True, None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def register_user_atomic(username: str, email: Optional[str], password_hash: str) -> Dict[str, Any]:
+    """Atomically provision new user identity with safe non-custodial defaults."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE TRANSACTION")
+    try:
+        norm_user = username.strip()
+        norm_email = email.strip().lower() if email and email.strip() else None
+
+        cursor.execute("""
+            INSERT INTO users (username, email, password_hash, role, is_active)
+            VALUES (?, ?, ?, 'USER', 1)
+        """, (norm_user, norm_email, password_hash))
+        new_uid = cursor.lastrowid
+
+        # Provision safe non-custodial user defaults strictly scoped to new_uid
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'trading_mode', 'MOCK')", (new_uid,))
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'auto_trade', 'false')", (new_uid,))
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'live_trading_armed', 'false')", (new_uid,))
+        cursor.execute("INSERT INTO bot_settings (user_id, key, value) VALUES (?, 'emergency_stop', 'true')", (new_uid,))
+
+        conn.commit()
+        return {"id": new_uid, "username": norm_user, "email": norm_email, "role": "USER"}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_user_by_username_or_email(norm_identifier: str) -> Optional[Dict[str, Any]]:
+    """Lookup user by case-insensitive username or email."""
+    create_database()
+    clean = norm_identifier.strip().lower()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT id, username, email, password_hash, role, is_active, created_at
+        FROM users
+        WHERE LOWER(username) = ? OR LOWER(email) = ?
+        LIMIT 1
+    """, (clean, clean))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def get_user_by_id(user_id: int) -> Optional[Dict[str, Any]]:
+    """Lookup user by explicit positive integer ID."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT id, username, email, role, is_active, created_at
+        FROM users
+        WHERE id = ?
+        LIMIT 1
+    """, (uid,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def create_user_session(user_id: int, client_ip: str, user_agent: Optional[str] = None) -> str:
+    """Generate 256-bit opaque token and store SHA-256 hash in SQLite."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    ip_hash = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE TRANSACTION")
+    try:
+        # Absolute lifetime: 12 hours (43200 seconds)
+        cursor.execute("""
+            INSERT INTO user_sessions (user_id, session_token_hash, ip_hash, user_agent, expires_at)
+            VALUES (?, ?, ?, ?, datetime('now', '+43200 seconds'))
+        """, (uid, token_hash, ip_hash, user_agent or ""))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    return raw_token
+
+
+def get_session_by_token_hash(token_hash: str) -> Optional[Dict[str, Any]]:
+    """Retrieve active session record by SHA-256 hash."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT s.id, s.user_id, s.session_token_hash, s.ip_hash, s.user_agent,
+               strftime('%s', s.created_at) as created_ts,
+               strftime('%s', s.last_activity) as last_act_ts,
+               strftime('%s', s.expires_at) as exp_ts,
+               strftime('%s', 'now') as now_ts,
+               u.username, u.email, u.role, u.is_active
+        FROM user_sessions s
+        JOIN users u ON s.user_id = u.id
+        WHERE s.session_token_hash = ?
+    """, (token_hash,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+def slide_session_activity(session_id: int) -> None:
+    """Update last_activity timestamp for an active session."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("UPDATE user_sessions SET last_activity = CURRENT_TIMESTAMP WHERE id = ?", (session_id,))
+    conn.commit()
+    conn.close()
+
+
+def revoke_session_by_hash(token_hash: str) -> None:
+    """Revoke only the specified session record (single device logout)."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM user_sessions WHERE session_token_hash = ?", (token_hash,))
+    conn.commit()
+    conn.close()
+
+
+def revoke_all_user_sessions(user_id: int) -> int:
+    """Revoke all sessions for user_id (global multi-device logout)."""
+    uid = _validate_user_id(user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM user_sessions WHERE user_id = ?", (uid,))
+    count = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return count
+
+
+def rotate_session_atomic(
+    old_token_hash: str, authenticating_user_id: int, new_token_hash: str, ip_hash: str, user_agent: Optional[str] = None
+) -> None:
+    """Atomically rotate session with strict ownership validation."""
+    uid = _validate_user_id(authenticating_user_id)
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE TRANSACTION")
+    try:
+        # 1. Verify existence, validity, and strict ownership
+        cursor.execute("""
+            SELECT id, user_id, strftime('%s', expires_at), strftime('%s', 'now')
+            FROM user_sessions
+            WHERE session_token_hash = ?
+        """, (old_token_hash,))
+        row = cursor.fetchone()
+
+        if not row:
+            conn.rollback()
+            raise PermissionError("Cannot rotate non-existent or revoked session.")
+
+        sess_id, owner_uid, exp_ts, now_ts = row
+        if owner_uid != uid:
+            conn.rollback()
+            raise PermissionError("Cross-user session rotation strictly forbidden.")
+
+        if int(now_ts) >= int(exp_ts):
+            cursor.execute("DELETE FROM user_sessions WHERE id = ?", (sess_id,))
+            conn.commit()
+            raise PermissionError("Cannot rotate expired session.")
+
+        # 2. Delete old session and assert exactly 1 row deleted
+        cursor.execute("DELETE FROM user_sessions WHERE session_token_hash = ? AND user_id = ?", (old_token_hash, uid))
+        if cursor.rowcount != 1:
+            conn.rollback()
+            raise RuntimeError("Session rotation race condition: old session could not be atomically revoked.")
+
+        # 3. Insert new session
+        cursor.execute("""
+            INSERT INTO user_sessions (user_id, session_token_hash, ip_hash, user_agent, expires_at)
+            VALUES (?, ?, ?, ?, datetime('now', '+43200 seconds'))
+        """, (uid, new_token_hash, ip_hash, user_agent or ""))
+
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def cleanup_expired_sessions() -> int:
+    """Delete expired or idle sessions (> 2h idle or > 12h absolute)."""
+    create_database()
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        DELETE FROM user_sessions
+        WHERE expires_at <= CURRENT_TIMESTAMP
+           OR (strftime('%s', 'now') - strftime('%s', last_activity)) > 7200
+    """)
+    removed = cursor.rowcount
+    conn.commit()
+    conn.close()
+    return removed
 

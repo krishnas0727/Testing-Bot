@@ -87,11 +87,11 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "trading_capital": trading_capital,
             "reserve": reserve,
             "revenue": revenue
-        })
+        }, user_id=1)
         self.assertGreater(alloc_id, 0)
 
         # Query summary
-        summary = database.get_treasury_buckets_summary()
+        summary = database.get_treasury_buckets_summary(user_id=1)
         self.assertEqual(summary["trading_capital"], 6.00)
         self.assertEqual(summary["reserve"], 2.00)
         self.assertEqual(summary["revenue"], 2.00)
@@ -113,11 +113,11 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "status": "CONFIRMED",
             "mode": "LIVE"
         }
-        trade_id = database.save_trade(trade_data)
+        trade_id = database.save_trade(trade_data, user_id=1)
         self.assertGreater(trade_id, 0)
 
         # Retrieve saved trade
-        trades = database.get_all_trades(mode="LIVE")
+        trades = database.get_all_trades(user_id=1, mode="LIVE")
         self.assertEqual(len(trades), 1)
         saved = trades[0]
 
@@ -126,7 +126,7 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
         self.assertEqual(saved.get("initial_capital", 0.0), 50.0)
 
         # Verify automatic treasury allocation was created
-        allocations = database.get_treasury_allocations()
+        allocations = database.get_treasury_allocations(user_id=1)
         self.assertEqual(len(allocations), 1)
         alloc = allocations[0]
         self.assertEqual(alloc["net_profit"], 2.00)
@@ -144,7 +144,7 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "net_profit": 3.00,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
         database.save_trade({
             "tx_hash": "0xtrade_2",
             "chain_id": 8453,
@@ -152,11 +152,11 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "net_profit": 2.00,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
 
-        self.assertEqual(database.get_total_profit(mode="LIVE"), 5.00)
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 0.00)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 5.00)
+        self.assertEqual(database.get_total_profit(user_id=1, mode="LIVE"), 5.00)
+        self.assertEqual(database.get_total_withdrawn(user_id=1, mode="LIVE"), 0.00)
+        self.assertEqual(database.get_withdrawable_profit(user_id=1, mode="LIVE"), 5.00)
 
         # 2. Record a withdrawal of $1.50
         withdrawn_id = database.record_treasury_withdrawal({
@@ -167,12 +167,12 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "recipient_address": "0x1234567890123456789012345678901234567890",
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
         self.assertGreater(withdrawn_id, 0)
 
         # 3. Check updated withdrawable profit: $5.00 - $1.50 = $3.50
-        self.assertEqual(database.get_total_withdrawn(mode="LIVE"), 1.50)
-        self.assertEqual(database.get_withdrawable_profit(mode="LIVE"), 3.50)
+        self.assertEqual(database.get_total_withdrawn(user_id=1, mode="LIVE"), 1.50)
+        self.assertEqual(database.get_withdrawable_profit(user_id=1, mode="LIVE"), 3.50)
 
     def test_pnl_summary_win_rate_and_roi(self):
         """Module 12: Verify get_live_pnl_summary correctly calculates win_rate and overall ROI."""
@@ -183,7 +183,7 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "net_profit": 2.00,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
         database.save_trade({
             "tx_hash": "0xtrade_w2",
             "chain_id": 8453,
@@ -191,9 +191,9 @@ class TreasuryAndArbitrageSystemTests(unittest.TestCase):
             "net_profit": 4.00,
             "status": "CONFIRMED",
             "mode": "LIVE"
-        })
+        }, user_id=1)
 
-        summary = database.get_live_pnl_summary(mode="LIVE")
+        summary = database.get_live_pnl_summary(user_id=1, mode="LIVE")
         self.assertEqual(summary["total_trades"], 2)
         self.assertEqual(summary["winning_trades"], 2)
         self.assertEqual(summary["win_rate"], 100.0)

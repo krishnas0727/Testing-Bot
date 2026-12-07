@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional
 import time
 
 import config
+from database import load_all_bot_settings
 from dex_engine import (
     get_block_number,
     get_gas_price,
@@ -22,11 +23,26 @@ from dex_engine import (
 from wallet_manager import get_wallet_balances
 
 
-def get_live_verification_status() -> Dict[str, Any]:
+def get_live_verification_status(*, user_id: Optional[int] = None) -> Dict[str, Any]:
     """Return health and readiness status of the on-chain DEX trading engine."""
-    mode = getattr(config, "TRADING_MODE", "MOCK")
-    armed = getattr(config, "LIVE_TRADING_ARMED", False)
-    emergency = getattr(config, "EMERGENCY_STOP", True)
+    user_settings = load_all_bot_settings(user_id=user_id) if isinstance(user_id, int) and user_id > 0 else {}
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    if user_settings:
+        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
+        mode = "MOCK" if global_mode == "MOCK" else user_mode
+        armed = bool(user_settings.get("live_trading_armed", False))
+        emergency = bool(user_settings.get("emergency_stop", True)) or bool(getattr(config, "EMERGENCY_STOP", True))
+        chain_id = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        contract_addr = str(user_settings.get("contract_address") or getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
+    else:
+        mode = global_mode
+        armed = getattr(config, "LIVE_TRADING_ARMED", False)
+        emergency = getattr(config, "EMERGENCY_STOP", True)
+        chain_id = getattr(config, "CHAIN_ID", 42161)
+        contract_addr = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
+
+    chain_info = config.CHAIN_REGISTRY.get(chain_id, {})
+    rpc_url = str(user_settings.get("rpc_url") or chain_info.get("rpc_url") or config.RPC_URL) if user_settings else config.RPC_URL
 
     try:
         block_num = get_block_number()
@@ -37,7 +53,6 @@ def get_live_verification_status() -> Dict[str, Any]:
 
     _, gas_gwei = get_gas_price()
 
-    contract_addr = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
     contract_deployed = False
     if contract_addr and rpc_connected:
         try:
@@ -53,8 +68,8 @@ def get_live_verification_status() -> Dict[str, Any]:
         "armed": armed,
         "emergency_stop": emergency,
         "rpc_connected": rpc_connected,
-        "rpc_url": config.RPC_URL,
-        "chain_id": config.CHAIN_ID,
+        "rpc_url": rpc_url,
+        "chain_id": chain_id,
         "block_number": block_num,
         "gas_price_gwei": gas_gwei,
         "contract_address": contract_addr,
@@ -68,8 +83,10 @@ def run_live_verification(
     sell_dex: str = "SushiSwap_V2",
     amount: float = 100.0,
     explicit_confirmation: bool = False,
+    *,
+    user_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Run an end-to-end atomic arbitrage verification check."""
+    """Run an end-to-end atomic arbitrage verification check strictly scoped to user_id."""
     if not explicit_confirmation:
         return {
             "success": False,
@@ -77,12 +94,56 @@ def run_live_verification(
             "message": "Set explicit_confirmation=true to authorize DEX on-chain verification.",
         }
 
-    status = get_live_verification_status()
-    wallet = get_wallet_balances()
+    if not isinstance(user_id, int) or user_id <= 0:
+        return {
+            "success": False,
+            "status": "AUTH_REQUIRED",
+            "message": "Valid user_id is required for live verification.",
+        }
+
+    user_settings = load_all_bot_settings(user_id=user_id)
+    if not user_settings or "chain_id" not in user_settings or "symbol" not in user_settings or "trading_mode" not in user_settings:
+        return {
+            "success": False,
+            "status": "MISSING_USER_SETTINGS",
+            "message": "Required user configuration (chain_id, symbol, trading_mode) is missing; failing closed.",
+        }
+
+    try:
+        active_cid = int(user_settings["chain_id"])
+    except (TypeError, ValueError):
+        return {
+            "success": False,
+            "status": "INVALID_USER_SETTINGS",
+            "message": "Invalid user chain_id configuration.",
+        }
+    if active_cid not in config.CHAIN_REGISTRY:
+        return {
+            "success": False,
+            "status": "INVALID_USER_SETTINGS",
+            "message": f"Unsupported user chain_id: {active_cid}.",
+        }
+
+    symbol_str = str(user_settings.get("symbol") or "").strip()
+    if "/" not in symbol_str:
+        return {
+            "success": False,
+            "status": "INVALID_USER_SETTINGS",
+            "message": "Invalid user symbol configuration.",
+        }
+    parts = symbol_str.split("/")
+    base_sym, quote_sym = parts[0], parts[1]
+
+    status = get_live_verification_status(user_id=user_id)
+    wallet = get_wallet_balances(
+        wallet_address=user_settings.get("wallet_address") or None,
+        chain_id=active_cid,
+        user_id=user_id,
+    )
 
     # Query quotes
     try:
-        quotes = get_all_dex_quotes(amount, "WETH", "USDT")
+        quotes = get_all_dex_quotes(amount, base_sym, quote_sym)
     except Exception as exc:
         return {
             "success": False,
@@ -115,7 +176,9 @@ def run_live_verification(
         "success": True,
         "verification_status": "VERIFIED",
         "verification_is_real": True,
-        "trading_mode": config.TRADING_MODE,
+        "trading_mode": status["trading_mode"],
+        "chain_id": active_cid,
+        "symbol": symbol_str,
         "rpc_status": {
             "connected": status["rpc_connected"],
             "block_number": status["block_number"],

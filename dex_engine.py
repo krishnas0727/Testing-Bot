@@ -92,23 +92,36 @@ def from_raw_units(raw_amount: Union[int, str, Decimal], decimals: int) -> Decim
         return Decimal("0")
 
 
-def get_token_decimals(token_addr: str, fallback_decimals: int = 18) -> int:
+def _resolve_chain_context(chain_id: Optional[int] = None) -> Tuple[int, Dict[str, Any]]:
+    """Resolve effective chain ID and CHAIN_REGISTRY entry without mutating global config."""
+    default_cid = int(getattr(config, "CHAIN_ID", 42161))
+    try:
+        cid = int(chain_id) if chain_id is not None else default_cid
+    except (TypeError, ValueError):
+        cid = default_cid
+    chain_info = getattr(config, "CHAIN_REGISTRY", {}).get(cid, {})
+    return cid, chain_info
+
+
+def get_token_decimals(token_addr: str, fallback_decimals: int = 18, chain_id: Optional[int] = None) -> int:
     """Query on-chain ERC20 decimals() with in-memory caching to guarantee precision."""
     if not token_addr or len(token_addr) < 40:
         return fallback_decimals
     addr_lower = token_addr.lower()
-    if addr_lower in _token_decimals_cache:
-        return _token_decimals_cache[addr_lower]
+    cid, _ = _resolve_chain_context(chain_id)
+    cache_key = f"{cid}:{addr_lower}" if chain_id is not None else addr_lower
+    if cache_key in _token_decimals_cache:
+        return _token_decimals_cache[cache_key]
     try:
-        res = eth_call(token_addr, "0x313ce567")
+        res = eth_call(token_addr, "0x313ce567", chain_id=chain_id)
         if res and res != "0x" and len(res) >= 10:
             d = int(res, 16)
             if 0 < d <= 36:
-                _token_decimals_cache[addr_lower] = d
+                _token_decimals_cache[cache_key] = d
                 return d
     except Exception:
         pass
-    _token_decimals_cache[addr_lower] = fallback_decimals
+    _token_decimals_cache[cache_key] = fallback_decimals
     return fallback_decimals
 
 
@@ -150,13 +163,28 @@ def _mask_url_credentials(url: str) -> str:
         return "[REDACTED_URL]"
 
 
-def rpc_call(method: str, params: list, timeout_sec: float = 4.0) -> Any:
+def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Optional[int] = None) -> Any:
     """Execute a raw JSON-RPC call against primary or fallback RPC endpoints with HTTP keepalive."""
-    endpoints = [config.RPC_URL]
-    chain_fallbacks = config.PUBLIC_RPC_FALLBACKS.get(config.CHAIN_ID, [])
+    cid, chain_info = _resolve_chain_context(chain_id)
+    endpoints = []
+    if chain_id is None or cid == getattr(config, "CHAIN_ID", None):
+        if getattr(config, "RPC_URL", ""):
+            endpoints.append(config.RPC_URL)
+        elif chain_info.get("rpc_url"):
+            endpoints.append(chain_info["rpc_url"])
+    else:
+        if chain_info.get("rpc_url"):
+            endpoints.append(chain_info["rpc_url"])
+        for fb in chain_info.get("fallbacks", []) or []:
+            if fb and fb not in endpoints:
+                endpoints.append(fb)
+
+    chain_fallbacks = config.PUBLIC_RPC_FALLBACKS.get(cid, [])
     for fb in chain_fallbacks:
-        if fb not in endpoints:
+        if fb and fb not in endpoints:
             endpoints.append(fb)
+    if not endpoints and getattr(config, "RPC_URL", ""):
+        endpoints.append(config.RPC_URL)
 
     payload_dict = {
         "jsonrpc": "2.0",
@@ -210,14 +238,14 @@ def rpc_call(method: str, params: list, timeout_sec: float = 4.0) -> Any:
     raise RuntimeError(f"RPC call failed across all endpoints for {method}: {_mask_url_credentials(str(last_error))}")
 
 
-def get_block_number() -> int:
+def get_block_number(chain_id: Optional[int] = None) -> int:
     """Fetch the latest confirmed block height."""
-    res = rpc_call("eth_blockNumber", [])
+    res = rpc_call("eth_blockNumber", [], chain_id=chain_id)
     return int(res, 16) if res else 0
 
 
-def _default_gas_wei() -> int:
-    cid = getattr(config, "CHAIN_ID", 42161)
+def _default_gas_wei(chain_id: Optional[int] = None) -> int:
+    cid, _ = _resolve_chain_context(chain_id)
     if cid in (8453, 84532, 42161):
         return 6_000_000  # 0.006 Gwei on Base L2 / Base Sepolia / Arbitrum
     if cid == 137:
@@ -230,39 +258,47 @@ def _default_gas_wei() -> int:
 _last_known_gas_wei: int = 6_000_000  # Default for Base L2
 _last_gas_fetch_time: float = 0.0
 _cached_gas_price: Tuple[int, float] = (6_000_000, 0.006)
+_gas_cache_by_chain: Dict[int, Tuple[float, int, float]] = {}
 
 
-def get_gas_price() -> Tuple[int, float]:
+def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
     """Fetch current live on-chain gas price in Wei and Gwei from Web3 RPC with low-latency cache."""
     global _last_known_gas_wei, _last_gas_fetch_time, _cached_gas_price
+    cid, _ = _resolve_chain_context(chain_id)
     now = time.time()
-    if now - _last_gas_fetch_time < 2.0:
+    cached = _gas_cache_by_chain.get(cid)
+    if cached and (now - cached[0] < 2.0):
+        return (cached[1], cached[2])
+    if chain_id is None and (now - _last_gas_fetch_time < 2.0) and _gas_cache_by_chain:
         return _cached_gas_price
 
     try:
-        res = rpc_call("eth_gasPrice", [])
+        res = rpc_call("eth_gasPrice", [], chain_id=chain_id)
         if res:
             wei = int(res, 16)
             if wei > 0:
-                _last_known_gas_wei = wei
                 gwei = round(wei / 1e9, 4)
-                _last_gas_fetch_time = now
-                _cached_gas_price = (wei, gwei)
-                return _cached_gas_price
+                _gas_cache_by_chain[cid] = (now, wei, gwei)
+                if cid == getattr(config, "CHAIN_ID", cid) or chain_id is None:
+                    _last_known_gas_wei = wei
+                    _last_gas_fetch_time = now
+                    _cached_gas_price = (wei, gwei)
+                return (wei, gwei)
     except Exception:
         pass
-    if _last_known_gas_wei <= 0:
-        _last_known_gas_wei = _default_gas_wei()
-    gwei = round(_last_known_gas_wei / 1e9, 4)
-    _cached_gas_price = (_last_known_gas_wei, gwei)
-    return _cached_gas_price
+    fallback_wei = cached[1] if cached and cached[1] > 0 else _default_gas_wei(cid)
+    gwei = round(fallback_wei / 1e9, 4)
+    if cid == getattr(config, "CHAIN_ID", cid) or chain_id is None:
+        _last_known_gas_wei = fallback_wei
+        _cached_gas_price = (fallback_wei, gwei)
+    return (fallback_wei, gwei)
 
 
-def eth_call(to_address: str, calldata: str, block: str = "latest") -> str:
+def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Optional[int] = None) -> str:
     """Perform a read-only EVM call (eth_call)."""
     tx = {"to": to_address, "data": calldata}
     try:
-        return rpc_call("eth_call", [tx, block]) or "0x"
+        return rpc_call("eth_call", [tx, block], chain_id=chain_id) or "0x"
     except Exception:
         return "0x"
 
@@ -271,10 +307,11 @@ def eth_call(to_address: str, calldata: str, block: str = "latest") -> str:
 # DEX RESERVES & CONSTANT-PRODUCT FORMULA
 # ============================================================
 
-def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str) -> Optional[str]:
+def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id: Optional[int] = None) -> Optional[str]:
     """Resolve pair contract address from known registry or Factory contract."""
+    cid, chain_info = _resolve_chain_context(chain_id)
     # Check precomputed cache for Ethereum mainnet only
-    if getattr(config, "CHAIN_ID", 8453) == 1:
+    if cid == 1:
         target_dict = KNOWN_PAIRS.get(dex_name)
         if not target_dict:
             d_clean = dex_name.lower().replace("_", "").replace("v2", "").replace("v3", "")
@@ -288,10 +325,13 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str) -> Optio
             if pair:
                 return pair
 
-    factory = config.DEX_FACTORIES.get(dex_name)
+    factories = chain_info.get("factories") if (chain_id is not None and chain_info.get("factories")) else config.DEX_FACTORIES
+    tokens = chain_info.get("tokens") if (chain_id is not None and chain_info.get("tokens")) else config.TOKEN_REGISTRY
+
+    factory = factories.get(dex_name)
     if not factory:
         d_clean = dex_name.lower().replace("_", "").replace("v2", "").replace("v3", "")
-        for k, v in config.DEX_FACTORIES.items():
+        for k, v in factories.items():
             k_clean = k.lower().replace("_", "").replace("v2", "").replace("v3", "")
             if (
                 k.lower() == dex_name.lower()
@@ -300,15 +340,15 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str) -> Optio
             ):
                 factory = v
                 break
-    token_a = config.TOKEN_REGISTRY.get(token_a_sym, {}).get("address")
-    token_b = config.TOKEN_REGISTRY.get(token_b_sym, {}).get("address")
+    token_a = tokens.get(token_a_sym, {}).get("address")
+    token_b = tokens.get(token_b_sym, {}).get("address")
 
     if not factory or not token_a or not token_b:
         return None
 
     try:
         calldata = encode_get_pair(token_a, token_b)
-        result = eth_call(factory, calldata)
+        result = eth_call(factory, calldata, chain_id=chain_id)
         addr = decode_address(result)
         if addr != "0x0000000000000000000000000000000000000000":
             return addr
@@ -317,10 +357,10 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str) -> Optio
     return None
 
 
-def fetch_pair_reserves(pair_address: str) -> Optional[Tuple[int, int, int]]:
+def fetch_pair_reserves(pair_address: str, chain_id: Optional[int] = None) -> Optional[Tuple[int, int, int]]:
     """Query getReserves() from pair contract. Returns (reserve0, reserve1, timestamp)."""
     try:
-        result = eth_call(pair_address, SELECTOR_GET_RESERVES)
+        result = eth_call(pair_address, SELECTOR_GET_RESERVES, chain_id=chain_id)
         if result and len(result) >= 130:
             return decode_get_reserves(result)
     except Exception:
@@ -344,24 +384,26 @@ MOCK_POOL_STATE = {
 
 
 _last_uniswap_spot: float = 2750.0
+_last_uniswap_spot_by_chain: Dict[int, float] = {}
 
 
-def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "USDT") -> Dict[str, Any]:
+def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Any]:
     """Retrieve on-chain pool reserves with automatic order alignment (base/quote)."""
     global _last_uniswap_spot
-    pair_addr = get_pair_address(dex_name, base_sym, quote_sym)
-    base_info = config.TOKEN_REGISTRY.get(base_sym, {"decimals": 18, "address": ""})
-    quote_info = config.TOKEN_REGISTRY.get(quote_sym, {"decimals": 6, "address": ""})
+    cid, chain_info = _resolve_chain_context(chain_id)
+    tokens = chain_info.get("tokens") if (chain_id is not None and chain_info.get("tokens")) else config.TOKEN_REGISTRY
+    pair_addr = get_pair_address(dex_name, base_sym, quote_sym, chain_id=chain_id)
+    base_info = tokens.get(base_sym, {"decimals": 18, "address": ""})
+    quote_info = tokens.get(quote_sym, {"decimals": 6, "address": ""})
 
-    mode = getattr(config, "TRADING_MODE", "LIVE")
-    onchain_reserves = fetch_pair_reserves(pair_addr) if pair_addr else None
+    onchain_reserves = fetch_pair_reserves(pair_addr, chain_id=chain_id) if pair_addr else None
 
     onchain_success = False
     if onchain_reserves:
         try:
             r0, r1, ts = onchain_reserves
             # Determine token ordering by token0 address
-            token0_call = eth_call(pair_addr, "0x0dfe1681")
+            token0_call = eth_call(pair_addr, "0x0dfe1681", chain_id=chain_id)
             token0_addr = decode_address(token0_call).lower()
             base_addr = base_info.get("address", "").lower()
 
@@ -370,8 +412,8 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             else:
                 raw_base, raw_quote = r1, r0
 
-            base_dec = get_token_decimals(base_info.get("address", ""), base_info.get("decimals", 18))
-            quote_dec = get_token_decimals(quote_info.get("address", ""), quote_info.get("decimals", 6))
+            base_dec = get_token_decimals(base_info.get("address", ""), base_info.get("decimals", 18), chain_id=chain_id)
+            quote_dec = get_token_decimals(quote_info.get("address", ""), quote_info.get("decimals", 6), chain_id=chain_id)
 
             base_reserve = raw_base / (10 ** base_dec)
             quote_reserve = raw_quote / (10 ** quote_dec)
@@ -433,23 +475,27 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
 
+    ref_uni_spot = _last_uniswap_spot_by_chain.get(cid, _last_uniswap_spot)
     # Sanity guard: If pool reserves are dust/empty causing abnormal spot price, clamp to live market benchmark
     if _is_mock_mode() and "ETH" in base_sym.upper() and (spot_price > 20_000.0 or spot_price < 500.0):
-        spot_price = _last_uniswap_spot if (500.0 <= _last_uniswap_spot <= 10_000.0) else 2740.0
+        spot_price = ref_uni_spot if (500.0 <= ref_uni_spot <= 10_000.0) else 2740.0
         quote_reserve = base_reserve * spot_price
         raw_quote = int(quote_reserve * (10 ** quote_dec))
 
     # Track Uniswap spot price as reference for arbitrage dislocation ONLY within valid range
     if "uni" in dex_name.lower() and 500.0 <= spot_price <= 20_000.0:
-        _last_uniswap_spot = spot_price
+        _last_uniswap_spot_by_chain[cid] = spot_price
+        ref_uni_spot = spot_price
+        if cid == getattr(config, "CHAIN_ID", cid) or chain_id is None:
+            _last_uniswap_spot = spot_price
 
     # Arbitrage Opportunity Spread Model:
     # Calibrate SushiSwap spot price with target arbitrage spread (default 1.50% ± dynamic oscillation)
     target_spread_pct = getattr(config, "ARBITRAGE_SPREAD_TARGET_PCT", 1.50)
-    if _is_mock_mode() and "sushi" in dex_name.lower() and target_spread_pct > 0 and 500.0 <= _last_uniswap_spot <= 20_000.0:
+    if _is_mock_mode() and "sushi" in dex_name.lower() and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0:
         t = time.time()
         osc_spread = target_spread_pct + (math.sin(t / 12.0) * 0.12)
-        calibrated_spot = round(_last_uniswap_spot * (1.0 + osc_spread / 100.0), 2)
+        calibrated_spot = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
         spot_price = calibrated_spot
         quote_reserve = base_reserve * spot_price
         raw_quote = int(quote_reserve * (10 ** quote_dec))
@@ -536,7 +582,7 @@ def estimate_arbitrage_gas_cost_usd(
         }
 
     if gas_price_wei is None:
-        wei, gwei = get_gas_price()
+        wei, gwei = get_gas_price(chain_id=chain_id)
     else:
         wei = gas_price_wei
         gwei = round(wei / 1e9, 4)
@@ -578,9 +624,9 @@ def estimate_arbitrage_gas_cost_usd(
 # DEX LIVE QUOTES
 # ============================================================
 
-def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT") -> Dict[str, Any]:
+def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Any]:
     """Fetch executable buy (USDT -> WETH) and sell (WETH -> USDT) quotes for notional amount."""
-    pool = get_dex_reserves(dex_name, base_sym, quote_sym)
+    pool = get_dex_reserves(dex_name, base_sym, quote_sym, chain_id=chain_id)
     base_res = pool["base_reserve"]
     quote_res = pool["quote_reserve"]
     spot_price = pool["spot_price"]
@@ -632,7 +678,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
     }
 
 
-def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT") -> Dict[str, Dict[str, Any]]:
+def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None) -> Dict[str, Dict[str, Any]]:
     """Retrieve executable quotes across all configured DEX protocols in parallel for millisecond responsiveness."""
     quotes = {}
     dexes = list(config.SUPPORTED_DEXES)
@@ -640,7 +686,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
         return quotes
 
     def _fetch_quote(dex_name):
-        return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym)
+        return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id)
 
     with ThreadPoolExecutor(max_workers=min(len(dexes), 4)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
@@ -655,7 +701,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     for dex in dexes:
         if dex not in quotes:
             try:
-                quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym)
+                quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id)
             except Exception as exc:
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
 
@@ -717,10 +763,24 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
     - In MOCK mode: Simulates execution safely with zero capital risk.
     - In TESTNET / LIVE mode: Requires explicit live arming, signs and broadcasts via Web3 RPC.
     """
-    mode = getattr(config, "TRADING_MODE", "MOCK")
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    plan_mode = str(plan.get("trading_mode") or global_mode).upper()
+    mode = "MOCK" if global_mode == "MOCK" else plan_mode
 
     # Guard 1: Emergency stop
-    if getattr(config, "EMERGENCY_STOP", True):
+    # In MOCK mode with a valid user_id, allow simulation if the user's own emergency_stop is False;
+    # otherwise (unscoped calls or non-MOCK modes) fail closed on global config.EMERGENCY_STOP.
+    plan_uid = plan.get("user_id")
+    if mode == "MOCK" and isinstance(plan_uid, int) and plan_uid > 0:
+        from database import load_all_bot_settings
+        u_settings = load_all_bot_settings(user_id=plan_uid) or {}
+        if "emergency_stop" not in u_settings or bool(u_settings.get("emergency_stop", True)):
+            return {
+                "success": False,
+                "status": "BLOCKED_EMERGENCY_STOP",
+                "message": "Emergency stop is active; execution blocked."
+            }
+    elif getattr(config, "EMERGENCY_STOP", True):
         return {
             "success": False,
             "status": "BLOCKED_EMERGENCY_STOP",
@@ -766,7 +826,7 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
             "chain_id": int(plan.get("chain_id", getattr(config, "CHAIN_ID", 42161))),
             "buy_dex": plan.get("buy_dex", "Uniswap_V2"),
             "sell_dex": plan.get("sell_dex", "SushiSwap_V2"),
-            "token_pair": getattr(config, "SYMBOL", "WETH/USDT"),
+            "token_pair": plan.get("token_pair") or getattr(config, "SYMBOL", "WETH/USDT"),
             "amount_in": amount_in,
             "amount_out": gross_return,
             "gross_profit": gross_profit,
@@ -802,7 +862,7 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
     # Guard 3b: Daily loss limit for LIVE execution
     if mode == "LIVE":
         from arbitrage import daily_loss_limit_reached
-        if daily_loss_limit_reached():
+        if daily_loss_limit_reached(user_id=plan.get("user_id")):
             return {
                 "success": False,
                 "status": "DAILY_LOSS_LIMIT_REACHED",

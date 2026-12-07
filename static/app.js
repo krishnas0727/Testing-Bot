@@ -70,77 +70,268 @@ const safeStorage = {
     }
 };
 
-// ============================================================
-// API AUTHENTICATION & SECURITY INTERCEPTOR
-// Attaches Bearer token to API requests without hardcoding secrets
-// ============================================================
+// User Session & CSRF State
+let currentCsrfToken = "";
+let currentAuthUser = null;
 
-function getApiAuthToken() {
-    return safeStorage.getItem("api_auth_token") || "";
+function getCsrfToken() {
+    return currentCsrfToken;
 }
 
-function setApiAuthToken(token) {
-    if (token && token.trim()) {
-        safeStorage.setItem("api_auth_token", token.trim());
+function setCsrfToken(token) {
+    currentCsrfToken = token || "";
+}
+
+async function fetchPreAuthCsrf() {
+    try {
+        const res = await fetch("/api/auth/csrf", { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.csrf_token) {
+            setCsrfToken(data.csrf_token);
+            return data.csrf_token;
+        }
+    } catch (_) {}
+    return "";
+}
+
+async function checkCurrentUserSession() {
+    try {
+        const res = await fetch("/api/auth/me");
+        if (res.ok) {
+            const data = await res.json();
+            if (data.success && data.user) {
+                currentAuthUser = data.user;
+                if (data.csrf_token) {
+                    setCsrfToken(data.csrf_token);
+                }
+                updateAuthHeaderUI();
+                return currentAuthUser;
+            }
+        }
+    } catch (_) {}
+    currentAuthUser = null;
+    updateAuthHeaderUI();
+    return null;
+}
+
+function updateAuthHeaderUI() {
+    const loginBtn = document.getElementById("btnHeaderLogin");
+    const userPill = document.getElementById("headerUserPill");
+    const usernameEl = document.getElementById("headerUsername");
+    if (currentAuthUser) {
+        if (loginBtn) loginBtn.style.display = "none";
+        if (userPill) userPill.style.display = "inline-flex";
+        if (usernameEl) usernameEl.textContent = currentAuthUser.username || "User";
     } else {
-        safeStorage.removeItem("api_auth_token");
+        if (loginBtn) loginBtn.style.display = "inline-flex";
+        if (userPill) userPill.style.display = "none";
     }
 }
 
-// Intercept window.fetch to automatically include API_AUTH_TOKEN header on /api/ calls
+let authMode = "login";
+function showAuthModal(mode) {
+    authMode = mode || "login";
+    switchAuthTab(authMode);
+    const modal = document.getElementById("authModal");
+    if (modal) modal.style.display = "flex";
+}
+
+function closeAuthModal() {
+    const modal = document.getElementById("authModal");
+    if (modal) modal.style.display = "none";
+    const alertEl = document.getElementById("authAlert");
+    if (alertEl) alertEl.style.display = "none";
+}
+
+function switchAuthTab(mode) {
+    authMode = mode;
+    const tabLogin = document.getElementById("authTabLogin");
+    const tabReg = document.getElementById("authTabRegister");
+    const titleEl = document.getElementById("authModalTitle");
+    const emailGrp = document.getElementById("authEmailGroup");
+    const submitBtn = document.getElementById("authSubmitBtn");
+    const alertEl = document.getElementById("authAlert");
+    if (alertEl) alertEl.style.display = "none";
+
+    if (mode === "login") {
+        if (tabLogin) { tabLogin.style.background = "#2563eb"; tabLogin.style.color = "#fff"; }
+        if (tabReg) { tabReg.style.background = "#1e293b"; tabReg.style.color = "#94a3b8"; }
+        if (titleEl) titleEl.textContent = "Account Login";
+        if (emailGrp) emailGrp.style.display = "none";
+        if (submitBtn) submitBtn.textContent = "Sign In";
+    } else {
+        if (tabReg) { tabReg.style.background = "#2563eb"; tabReg.style.color = "#fff"; }
+        if (tabLogin) { tabLogin.style.background = "#1e293b"; tabLogin.style.color = "#94a3b8"; }
+        if (titleEl) titleEl.textContent = "Create Account";
+        if (emailGrp) emailGrp.style.display = "block";
+        if (submitBtn) submitBtn.textContent = "Register";
+    }
+}
+
+async function handleAuthSubmit(e) {
+    if (e) e.preventDefault();
+    const alertEl = document.getElementById("authAlert");
+    const usernameInput = document.getElementById("authUsername");
+    const emailInput = document.getElementById("authEmail");
+    const passwordInput = document.getElementById("authPassword");
+
+    const username = usernameInput ? usernameInput.value.trim() : "";
+    const email = emailInput ? emailInput.value.trim() : "";
+    const password = passwordInput ? passwordInput.value : "";
+
+    // Pre-auth endpoints require a nonce:sig pre-auth CSRF token
+    if (!currentCsrfToken || currentCsrfToken.indexOf(":") === -1) {
+        await fetchPreAuthCsrf();
+    }
+
+    const endpoint = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
+    const payload = authMode === "login"
+        ? { username, password }
+        : (email ? { username, email, password } : { username, password });
+
+    try {
+        let res = null;
+        let data = {};
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (!currentCsrfToken || currentCsrfToken.indexOf(":") === -1) {
+                await fetchPreAuthCsrf();
+            }
+            res = await fetch(endpoint, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": currentCsrfToken
+                },
+                body: JSON.stringify(payload),
+                _skip403Toast: attempt === 0
+            });
+            data = await res.json().catch(() => ({}));
+            if (res.status === 403 && attempt === 0) {
+                const msgLower = String(data.message || "").toLowerCase();
+                if (!msgLower || msgLower.includes("csrf")) {
+                    setCsrfToken("");
+                    await fetchPreAuthCsrf();
+                    continue;
+                }
+            }
+            break;
+        }
+        if (res && res.ok && data.success) {
+            if (data.csrf_token) {
+                setCsrfToken(data.csrf_token);
+            }
+            if (authMode === "login") {
+                currentAuthUser = data.user;
+                updateAuthHeaderUI();
+                closeAuthModal();
+                if (typeof showToast === "function") showToast("Welcome back, " + currentAuthUser.username, "success");
+                if (typeof loadSettings === "function") await loadSettings();
+                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
+                if (typeof fetchMarketData === "function") fetchMarketData();
+                startPolling();
+                if (typeof loadTrades === "function") loadTrades();
+            } else {
+                await fetchPreAuthCsrf();
+                if (typeof showToast === "function") showToast("Registration successful! Please login.", "success");
+                switchAuthTab("login");
+                if (alertEl) {
+                    alertEl.style.display = "block";
+                    alertEl.style.background = "rgba(16,185,129,0.18)";
+                    alertEl.style.color = "#34d399";
+                    alertEl.style.border = "1px solid #10b981";
+                    alertEl.textContent = "Registration successful! Sign in with your new account.";
+                }
+            }
+        } else {
+            if (res && res.status === 403) {
+                await fetchPreAuthCsrf();
+            }
+            if (alertEl) {
+                alertEl.style.display = "block";
+                alertEl.style.background = "rgba(239,68,68,0.2)";
+                alertEl.style.color = "#ef4444";
+                alertEl.style.border = "1px solid #ef4444";
+                alertEl.textContent = data.message || "Authentication failed.";
+            }
+        }
+    } catch (err) {
+        if (alertEl) {
+            alertEl.style.display = "block";
+            alertEl.style.background = "rgba(239,68,68,0.2)";
+            alertEl.style.color = "#ef4444";
+            alertEl.style.border = "1px solid #ef4444";
+            alertEl.textContent = "Network error during authentication.";
+        }
+    }
+}
+
+async function handleUserLogout() {
+    try {
+        await fetch("/api/auth/logout", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": currentCsrfToken
+            }
+        });
+    } catch (_) {}
+    currentAuthUser = null;
+    currentCsrfToken = "";
+    updateAuthHeaderUI();
+    await fetchPreAuthCsrf();
+    if (typeof showToast === "function") showToast("Logged out successfully.", "info");
+    showAuthModal("login");
+}
+
+async function handleUserLogoutAll() {
+    try {
+        await fetch("/api/auth/logout_all", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": currentCsrfToken
+            }
+        });
+    } catch (_) {}
+    currentAuthUser = null;
+    currentCsrfToken = "";
+    updateAuthHeaderUI();
+    await fetchPreAuthCsrf();
+    if (typeof showToast === "function") showToast("All active sessions revoked.", "info");
+    showAuthModal("login");
+}
+
+// Intercept window.fetch to attach CSRF tokens to state-changing requests and credentials: include
 (function() {
     const _originalFetch = window.fetch;
     window.fetch = async function(resource, init) {
         init = init || {};
+        init.credentials = init.credentials || "include";
+
         let url = "";
+        let method = (init.method || "GET").toUpperCase();
         if (typeof resource === "string") {
             url = resource;
         } else if (resource && resource.url) {
             url = resource.url;
-        } else if (resource && resource.href) {
-            url = resource.href;
+            method = (resource.method || method).toUpperCase();
         }
 
         if (url && (url.startsWith("/api/") || url.includes("/api/"))) {
-            const token = getApiAuthToken();
-            if (token) {
-                // If resource is Request instance, update its headers directly if mutable
-                if (typeof Request !== "undefined" && resource instanceof Request) {
-                    try {
-                        if (!resource.headers.has("Authorization")) {
-                            resource.headers.set("Authorization", "Bearer " + token);
+            if (["POST", "PUT", "DELETE", "PATCH"].includes(method)) {
+                const csrf = getCsrfToken();
+                if (csrf) {
+                    if (!init.headers) {
+                        init.headers = {};
+                    }
+                    if (typeof Headers !== "undefined" && init.headers instanceof Headers) {
+                        if (!init.headers.has("X-CSRF-Token")) {
+                            init.headers.set("X-CSRF-Token", csrf);
                         }
-                        if (!resource.headers.has("X-API-Token")) {
-                            resource.headers.set("X-API-Token", token);
+                    } else if (typeof init.headers === "object") {
+                        if (!init.headers["X-CSRF-Token"] && !init.headers["x-csrf-token"]) {
+                            init.headers["X-CSRF-Token"] = csrf;
                         }
-                    } catch (_) {}
-                }
-
-                if (!init.headers) {
-                    init.headers = {};
-                }
-                if (typeof Headers !== "undefined" && init.headers instanceof Headers) {
-                    if (!init.headers.has("Authorization")) {
-                        init.headers.set("Authorization", "Bearer " + token);
-                    }
-                    if (!init.headers.has("X-API-Token")) {
-                        init.headers.set("X-API-Token", token);
-                    }
-                } else if (Array.isArray(init.headers)) {
-                    const hasAuth = init.headers.some(h => (h[0] || "").toLowerCase() === "authorization");
-                    if (!hasAuth) {
-                        init.headers.push(["Authorization", "Bearer " + token]);
-                    }
-                    const hasXToken = init.headers.some(h => (h[0] || "").toLowerCase() === "x-api-token");
-                    if (!hasXToken) {
-                        init.headers.push(["X-API-Token", token]);
-                    }
-                } else if (typeof init.headers === "object") {
-                    if (!init.headers["Authorization"] && !init.headers["authorization"]) {
-                        init.headers["Authorization"] = "Bearer " + token;
-                    }
-                    if (!init.headers["X-API-Token"] && !init.headers["x-api-token"]) {
-                        init.headers["X-API-Token"] = token;
                     }
                 }
             }
@@ -148,17 +339,31 @@ function setApiAuthToken(token) {
 
         const response = await _originalFetch.call(this, resource, init);
 
-        if ((response.status === 401 || response.status === 403) && url.includes("/api/")) {
+        if (response.status === 401 && url.includes("/api/") && !url.includes("/api/auth/me") && !url.includes("/api/auth/csrf") && !url.includes("/api/auth/login") && !url.includes("/api/auth/register")) {
+            currentAuthUser = null;
+            setCsrfToken("");
+            updateAuthHeaderUI();
+            fetchPreAuthCsrf();
+            const authModalEl = document.getElementById("authModal");
+            const isAuthModalOpen = authModalEl && authModalEl.style.display === "flex";
+            if (!isAuthModalOpen) {
+                if (typeof showToast === "function") {
+                    showToast("Authentication required. Please sign in.", "warning");
+                }
+                showAuthModal("login");
+            }
+        } else if (response.status === 403 && url.includes("/api/") && !init._skip403Toast) {
             try {
                 const clone = response.clone();
                 const errData = await clone.json().catch(() => null);
-                if (errData && errData.message) {
-                    console.warn(`[API Security] ${response.status} from ${url}:`, errData.message);
-                    if (typeof showToast === "function") {
-                        showToast(`API Auth (${response.status}): ${errData.message}`, "error");
-                    }
+                if (errData && errData.message && typeof showToast === "function") {
+                    showToast(`Forbidden (403): ${errData.message}`, "error");
                 }
             } catch (_) {}
+        } else if (response.status === 429 && url.includes("/api/")) {
+            if (typeof showToast === "function") {
+                showToast("Rate limit exceeded. Please wait before retrying.", "warning");
+            }
         }
 
         return response;
@@ -656,12 +861,21 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     updateExecutionPlanForAmount(selectedTradeAmount);
 
-    startPolling();
-    loadSettings();
-    loadTrades();
     initMetaMask();
-    fetchMultiPairData();
-    setInterval(fetchMultiPairData, 10000);
+
+    fetchPreAuthCsrf()
+        .then(() => checkCurrentUserSession())
+        .then(async (user) => {
+            if (user) {
+                if (typeof loadSettings === "function") await loadSettings();
+                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
+                if (typeof fetchMarketData === "function") fetchMarketData();
+                startPolling();
+                loadTrades();
+            } else {
+                showAuthModal("login");
+            }
+        });
 });
 
 // Close wallet dropdown when clicking anywhere outside
@@ -846,9 +1060,27 @@ function updateChart(prices) {
 // MARKET DATA POLLING & UI UPDATE
 // ============================================================
 
+let _marketPollingTimer = null;
+let _multiPairPollingTimer = null;
 function startPolling() {
-    fetchMarketData();
-    setInterval(fetchMarketData, 2000);
+    if (currentAuthUser) {
+        fetchMarketData();
+        if (typeof fetchMultiPairData === "function") fetchMultiPairData();
+    }
+    if (!_marketPollingTimer) {
+        _marketPollingTimer = setInterval(() => {
+            if (currentAuthUser) {
+                fetchMarketData();
+            }
+        }, 2000);
+    }
+    if (!_multiPairPollingTimer) {
+        _multiPairPollingTimer = setInterval(() => {
+            if (currentAuthUser && typeof fetchMultiPairData === "function") {
+                fetchMultiPairData();
+            }
+        }, 10000);
+    }
 }
 
 // ============================================================
@@ -2121,6 +2353,10 @@ async function triggerEmergencyStop() {
             const rawText = await res.text();
             throw new Error(rawText.slice(0, 100));
         }
+        if (!res.ok || !json.success) {
+            showToast(json.message || "Failed to toggle emergency stop.", "error");
+            return;
+        }
         updateEmergencyStopUI(Boolean(json.emergency_stop));
         showToast(json.message, json.emergency_stop ? "error" : "success");
         fetchMarketData();
@@ -2216,6 +2452,8 @@ async function loadSettings() {
         setValue("cfgSlippage", s.slippage_pct);
         setValue("cfgPriceImpact", s.max_price_impact_pct);
         setValue("cfgGasCeiling", s.max_gas_price_gwei);
+        setValue("cfgMaxTradeAmount", s.max_trade_amount);
+        setValue("cfgMaxDailyLoss", s.max_daily_loss);
 
         const pkInput = document.getElementById("cfgPrivateKey");
         const pkStatus = document.getElementById("cfgPrivateKeyStatus");
@@ -2231,6 +2469,23 @@ async function loadSettings() {
                 pkStatus.textContent = "Preferred: set PRIVATE_KEY in .env. If left blank, trades execute non-custodially via MetaMask.";
                 pkStatus.style.color = "var(--text-muted)";
             }
+        }
+
+        if (s.chain_id && SUPPORTED_CHAINS[Number(s.chain_id)] && !safeStorage.getItem("userSelectedChainId")) {
+            currentSelectedChainId = Number(s.chain_id);
+            invalidateAndResetChainUI(currentSelectedChainId);
+        }
+
+        if (s.wallet_address && s.wallet_address.startsWith("0x") && s.wallet_address.length === 42 && !metamaskAccount) {
+            const chainHex = "0x" + Number(currentSelectedChainId || s.chain_id || 42161).toString(16);
+            updateWalletUIConnected(s.wallet_address, chainHex);
+            if (typeof restoreMetaMaskSession === "function") {
+                restoreMetaMaskSession(true);
+            }
+        }
+
+        if (s.emergency_stop !== undefined && typeof updateEmergencyStopUI === "function") {
+            updateEmergencyStopUI(Boolean(s.emergency_stop));
         }
 
         updateApiTokenUI();
@@ -2326,72 +2581,27 @@ async function disarmLiveTrading() {
 }
 
 function updateApiTokenUI() {
-    const token = getApiAuthToken();
-    const input = document.getElementById("cfgApiAuthToken");
     const statusEl = document.getElementById("cfgApiTokenStatus");
-    if (input && !input.value && token) {
-        input.value = token;
-    }
     if (statusEl) {
-        if (token) {
-            statusEl.innerHTML = '<span style="color:var(--profit-color);">✓ Token saved in browser session (click Verify to check)</span>';
+        if (currentAuthUser) {
+            statusEl.innerHTML = `<span style="color:var(--profit-color);">✓ Signed in as <b>${currentAuthUser.username}</b> (User ID: ${currentAuthUser.id})</span>`;
         } else {
-            statusEl.innerHTML = '<span style="color:#f59e0b;">⚠ No token configured. Protected actions require API_AUTH_TOKEN.</span>';
+            statusEl.innerHTML = '<span style="color:#f59e0b;">⚠ Not signed in. <a href="javascript:showAuthModal(\'login\')" style="color:#38bdf8;">Sign in</a> to manage user-scoped settings.</span>';
         }
     }
 }
 
 async function saveApiTokenFromSettings() {
-    const input = document.getElementById("cfgApiAuthToken");
-    const val = input ? input.value.trim() : "";
-    if (!val) {
-        setApiAuthToken("");
-        updateApiTokenUI();
-        if (typeof showToast === "function") showToast("API token cleared from browser storage", "info");
-        return;
-    }
-    setApiAuthToken(val);
-    updateApiTokenUI();
-    await testApiTokenFromSettings();
+    await checkCurrentUserSession();
 }
 
 async function testApiTokenFromSettings() {
-    let token = getApiAuthToken();
-    const input = document.getElementById("cfgApiAuthToken");
-    if (!token && input && input.value && input.value.trim()) {
-        token = input.value.trim();
-        setApiAuthToken(token);
-        updateApiTokenUI();
-    }
-    const statusEl = document.getElementById("cfgApiTokenStatus");
-    if (!token) {
-        if (statusEl) {
-            statusEl.innerHTML = '<span style="color:#ef4444;">No API token configured in browser.</span>';
-        }
-        if (typeof showToast === "function") showToast("Please enter an API token first.", "warning");
-        return;
-    }
-    try {
-        const res = await fetch("/api/auth/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" }
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data.success) {
-            if (statusEl) {
-                statusEl.innerHTML = '<span style="color:var(--profit-color);">✓ API Token Verified & Active</span>';
-            }
-            if (typeof showToast === "function") showToast("API Token verified successfully!", "success");
-        } else {
-            if (statusEl) {
-                statusEl.innerHTML = `<span style="color:#ef4444;">✗ Verification Failed (${res.status}): ${data.message || 'Invalid token'}</span>`;
-            }
-            if (typeof showToast === "function") showToast(`API Token verification failed: ${data.message || 'Invalid token'}`, "error");
-        }
-    } catch (e) {
-        if (statusEl) {
-            statusEl.innerHTML = `<span style="color:#ef4444;">✗ Connection error: ${e.message}</span>`;
-        }
+    await checkCurrentUserSession();
+    if (currentAuthUser) {
+        if (typeof showToast === "function") showToast("Active session verified: " + currentAuthUser.username, "success");
+    } else {
+        if (typeof showToast === "function") showToast("No active session found. Please sign in.", "warning");
+        showAuthModal("login");
     }
 }
 
@@ -2414,6 +2624,14 @@ async function saveSettings(event) {
         max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),
         max_gas_price_gwei: parseFloat(document.getElementById("cfgGasCeiling").value),
     };
+    const maxTradeEl = document.getElementById("cfgMaxTradeAmount");
+    if (maxTradeEl && parseFloat(maxTradeEl.value) > 0) {
+        payload.max_trade_amount = parseFloat(maxTradeEl.value);
+    }
+    const maxLossEl = document.getElementById("cfgMaxDailyLoss");
+    if (maxLossEl && parseFloat(maxLossEl.value) > 0) {
+        payload.max_daily_loss = parseFloat(maxLossEl.value);
+    }
 
     const pkVal = document.getElementById("cfgPrivateKey")?.value;
     if (pkVal !== undefined && pkVal.trim() !== "") {
@@ -3030,6 +3248,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
                         params: [{ to: info.address, data: balanceOfData }, "latest"]
                     });
                     if (hexRes && hexRes !== "0x") {
+                        const rawVal = BigInt(hexRes);
                         const dec = (typeof info.decimals === "number" && info.decimals >= 0 && info.decimals <= 36) ? info.decimals : 18;
                         const divisor = 10n ** BigInt(dec);
                         const whole = rawVal / divisor;
@@ -3123,17 +3342,18 @@ function initMetaMask() {
     restoreMetaMaskSession();
 }
 
-async function restoreMetaMaskSession() {
+async function restoreMetaMaskSession(forceCheck = false) {
+    if (!currentAuthUser) return;
     const provider = getMetaMaskProvider();
     if (!provider) return;
     const wasConnected = safeStorage.getItem("metamask_connected") === "true";
-    if (!wasConnected) return;
+    if (!wasConnected && !forceCheck) return;
 
     try {
         const accounts = await provider.request({ method: "eth_accounts" });
         if (accounts && accounts.length > 0) {
             await handleAccountsChanged(accounts, false);
-        } else {
+        } else if (wasConnected) {
             safeStorage.removeItem("metamask_connected");
         }
     } catch (err) {
@@ -3259,7 +3479,11 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
     initEthersProviderAndSigner().catch(e => console.warn("[Signer init warn]:", e));
     initContractInstance(false).catch(e => console.warn("[Contract init warn]:", e));
 
-    // 4. Asynchronous backend synchronization (no blocking UI wait)
+    // 4. Asynchronous backend synchronization ONLY when authenticated (no unauthenticated 401s while logged out)
+    if (!currentAuthUser) {
+        return;
+    }
+
     if (metamaskChainId && SUPPORTED_CHAINS[parseInt(metamaskChainId, 16)]) {
         fetch("/api/chain/switch", {
             method: "POST",
@@ -3277,6 +3501,16 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
         })
     }).then(res => res.json()).then(data => {
         if (data.success) {
+            if (data.wallet) {
+                const bw = data.wallet;
+                if ((clientWalletBalances.eth || 0) === 0 && Number(bw.eth || 0) > 0) clientWalletBalances.eth = Number(bw.eth);
+                if ((clientWalletBalances.weth || 0) === 0 && Number(bw.weth || 0) > 0) clientWalletBalances.weth = Number(bw.weth);
+                if ((clientWalletBalances.usdt || 0) === 0 && Number(bw.usdt || 0) > 0) clientWalletBalances.usdt = Number(bw.usdt);
+                if ((clientWalletBalances.usdc || 0) === 0 && Number(bw.usdc || 0) > 0) clientWalletBalances.usdc = Number(bw.usdc);
+                if (typeof renderClientWalletBalances === "function") {
+                    renderClientWalletBalances(bw.chain_id || activeCid);
+                }
+            }
             fetchMarketData();
         }
     }).catch(err => {

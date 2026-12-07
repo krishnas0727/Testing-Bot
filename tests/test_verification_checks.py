@@ -9,10 +9,9 @@ class TestExplicitVerificationChecks(unittest.TestCase):
     def setUp(self):
         create_database()
         self.client = app.test_client()
-        self.token = "test-verification-secret-token"
-        config.API_AUTH_TOKEN = self.token
-        os.environ["API_AUTH_TOKEN"] = self.token
-        self.headers = {"Authorization": f"Bearer {self.token}"}
+        from auth import create_test_session_headers
+        self.auth_token, self.headers = create_test_session_headers(user_id=2)
+        self.client.set_cookie("session_id", self.auth_token)
 
     def tearDown(self):
         config.EMERGENCY_STOP = False
@@ -23,7 +22,7 @@ class TestExplicitVerificationChecks(unittest.TestCase):
         """VERIFY 4a: Confirm LIVE mode never arms automatically."""
         config.TRADING_MODE = "MOCK"
         config.LIVE_TRADING_ARMED = False
-        save_bot_setting("live_trading_armed", False)
+        save_bot_setting("live_trading_armed", False, user_id=2)
 
         # Switch to LIVE via settings without explicit confirm_live
         res = self.client.post("/api/settings", headers=self.headers, json={"trading_mode": "LIVE"})
@@ -63,10 +62,12 @@ class TestExplicitVerificationChecks(unittest.TestCase):
     def test_api_trade_returns_401_without_token(self):
         """VERIFY 4c: Confirm /api/trade returns 401 without API token."""
         config.EMERGENCY_STOP = False
-        res = self.client.post("/api/trade", json={"trade_amount": 5.0})
+        unauth_client = app.test_client()
+        res = unauth_client.post("/api/trade", json={"trade_amount": 5.0})
         self.assertEqual(res.status_code, 401)
         self.assertFalse(res.get_json()["success"])
-        self.assertIn("Unauthorized", res.get_json()["message"])
+        msg = res.get_json().get("message", "")
+        self.assertTrue("Authentication required" in msg or "Unauthorized" in msg)
 
 
 if __name__ == "__main__":
