@@ -377,32 +377,46 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual(data.get("status"), "REVERTED")
 
     def test_confirm_live_trade_api_success(self):
-        """Verify /api/trade/confirm-live commits confirmed on-chain transactions."""
-        from unittest.mock import patch
+        """Verify /api/trade/confirm-live commits verified on-chain DexArbitrage ArbitrageExecuted transactions."""
+        from unittest.mock import patch, MagicMock
         valid_hash = "0x" + "c" * 64
+        contract_addr = "0x1234567890123456789012345678901234567890"
         mock_receipt = {
             "status": "0x1",
             "gasUsed": "0x249f0", # 150,000 gas
             "effectiveGasPrice": "0x3b9aca00", # 1 Gwei
+            "to": contract_addr,
         }
-        with patch("dex_engine.rpc_call", return_value=mock_receipt):
-            res = self.client.post("/api/trade/confirm-live", json={
-                "tx_hash": valid_hash,
-                "chain_id": 8453,
-                "buy_dex": "Uniswap_V2",
-                "sell_dex": "SushiSwap_V2",
-                "token_pair": "WETH/USDC",
-                "amount_in": 10.0,
-                "expected_profit": 0.50,
-                "gross_profit": 0.60
-            })
-            self.assertEqual(res.status_code, 200)
-            data = res.get_json()
-            self.assertTrue(data["success"])
-            self.assertEqual(data["trade"]["tx_hash"], valid_hash)
-            self.assertEqual(data["trade"]["mode"], "LIVE")
-            self.assertEqual(data["trade"]["status"], "CONFIRMED")
-            self.assertGreater(data["trade"]["gas_used"], 0)
+        mock_arb_contract = MagicMock()
+        mock_arb_contract.events.ArbitrageExecuted.return_value.process_receipt.return_value = [
+            {"args": {"netProfit": 1_500_000}}
+        ]
+        mock_w3 = MagicMock()
+        mock_w3.to_checksum_address.side_effect = lambda x: x
+        mock_w3.eth.contract.return_value = mock_arb_contract
+
+        orig_addr = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
+        try:
+            config.ARBITRAGE_CONTRACT_ADDRESS = contract_addr
+            with patch("dex_engine.rpc_call", return_value=mock_receipt), \
+                 patch("live_executor.get_w3", return_value=mock_w3):
+                res = self.client.post("/api/trade/confirm-live", json={
+                    "tx_hash": valid_hash,
+                    "chain_id": 8453,
+                    "buy_dex": "Uniswap_V2",
+                    "sell_dex": "SushiSwap_V2",
+                    "token_pair": "WETH/USDC",
+                    "amount_in": 10.0,
+                })
+                self.assertEqual(res.status_code, 200)
+                data = res.get_json()
+                self.assertTrue(data["success"])
+                self.assertEqual(data["trade"]["tx_hash"], valid_hash)
+                self.assertEqual(data["trade"]["mode"], "LIVE")
+                self.assertEqual(data["trade"]["status"], "CONFIRMED")
+                self.assertGreater(data["trade"]["gas_used"], 0)
+        finally:
+            config.ARBITRAGE_CONTRACT_ADDRESS = orig_addr
 
     def test_confirm_live_trade_rejects_direct_router_swap(self):
         """Task 3: Direct single-leg DEX router swaps cannot be confirmed as arbitrage trades."""

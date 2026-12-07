@@ -382,6 +382,110 @@ class Step5Tests(unittest.TestCase):
             "PENDING_SIGNATURE",
         )
 
+    # ============================================================
+    # 4. AUDIT HARDENING FIXES (CONFIRM-LIVE, RPC-STATUS, PNL)
+    # ============================================================
+
+    def test_confirm_live_rejects_unset_contract_and_missing_event(self):
+        client1, hdrs1 = self._login_client(self.uid1, "alice_step5")
+        config.EMERGENCY_STOP = False
+        database.save_bot_setting("emergency_stop", False, user_id=self.uid1)
+        database.save_bot_setting("chain_id", 8453, user_id=self.uid1)
+
+        orig_global_contract = getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", "")
+        orig_base_contract = config.CHAIN_REGISTRY[8453].get("arbitrage_contract", "")
+        tx_hash = "0x" + "1" * 64
+        mock_receipt = {
+            "status": "0x1",
+            "gasUsed": "0x249f0",
+            "effectiveGasPrice": "0x3b9aca00",
+            "to": "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd",
+            "logs": [],
+        }
+        try:
+            config.ARBITRAGE_CONTRACT_ADDRESS = ""
+            config.CHAIN_REGISTRY[8453]["arbitrage_contract"] = ""
+
+            # 1. Missing expected_contract rejects even with client-supplied gross_profit/expected_profit
+            with patch("dex_engine.rpc_call", return_value=mock_receipt):
+                res_no_contract = client1.post(
+                    "/api/trade/confirm-live",
+                    json={
+                        "tx_hash": tx_hash,
+                        "chain_id": 8453,
+                        "amount_in": 10.0,
+                        "gross_profit": 5.0,
+                        "expected_profit": 4.9,
+                    },
+                    headers=hdrs1,
+                )
+            self.assertEqual(res_no_contract.status_code, 400)
+            self.assertEqual(res_no_contract.get_json()["status"], "CONTRACT_REQUIRED")
+            self.assertEqual(len(database.get_all_trades(user_id=self.uid1)), 0)
+
+            # 2. Matching contract address without ArbitrageExecuted event still rejects
+            contract_addr = "0xabcdefabcdefabcdefabcdefabcdefabcdefabcd"
+            database.save_user_contract_address(8453, contract_addr, user_id=self.uid1)
+            with patch("dex_engine.rpc_call", return_value=mock_receipt):
+                res_no_event = client1.post(
+                    "/api/trade/confirm-live",
+                    json={
+                        "tx_hash": tx_hash,
+                        "chain_id": 8453,
+                        "amount_in": 10.0,
+                        "gross_profit": 5.0,
+                        "expected_profit": 4.9,
+                    },
+                    headers=hdrs1,
+                )
+            self.assertEqual(res_no_event.status_code, 400)
+            self.assertEqual(res_no_event.get_json()["status"], "UNVERIFIED_ARBITRAGE_RECEIPT")
+            self.assertEqual(len(database.get_all_trades(user_id=self.uid1)), 0)
+        finally:
+            config.ARBITRAGE_CONTRACT_ADDRESS = orig_global_contract
+            config.CHAIN_REGISTRY[8453]["arbitrage_contract"] = orig_base_contract
+
+    def test_rpc_status_redacts_secret_path_and_query_tokens(self):
+        client = app_module.app.test_client()
+        orig_rpc = config.RPC_URL
+        try:
+            config.RPC_URL = "https://user:pass@arb-mainnet.g.alchemy.com/v2/SUPER_SECRET_KEY_123?apiKey=XYZ"
+            with patch("app.get_block_number", return_value=123456), patch("app.get_gas_price", return_value=(100000000, 0.1)):
+                res = client.get("/api/rpc-status")
+            self.assertEqual(res.status_code, 200)
+            body = res.get_json()
+            self.assertEqual(body["rpc_url"], "https://arb-mainnet.g.alchemy.com/***")
+            self.assertNotIn("SUPER_SECRET_KEY_123", body["rpc_url"])
+            self.assertNotIn("XYZ", body["rpc_url"])
+            self.assertNotIn("user:pass", body["rpc_url"])
+        finally:
+            config.RPC_URL = orig_rpc
+
+    def test_pnl_honors_per_user_live_mode_when_global_mode_is_mock(self):
+        client1, _ = self._login_client(self.uid1, "alice_step5")
+        config.TRADING_MODE = "MOCK"
+        database.save_bot_setting("trading_mode", "LIVE", user_id=self.uid1)
+        database.save_trade({
+            "tx_hash": "0x" + "9" * 64,
+            "chain_id": 8453,
+            "buy_dex": "Uniswap_V2",
+            "sell_dex": "SushiSwap_V2",
+            "token_pair": "WETH/USDC",
+            "amount_in": 10.0,
+            "amount_out": 11.0,
+            "gross_profit": 1.0,
+            "net_profit": 0.9,
+            "status": "CONFIRMED",
+            "mode": "LIVE",
+        }, user_id=self.uid1)
+
+        res = client1.get("/api/pnl")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertEqual(data["mode"], "LIVE")
+        self.assertEqual(data["total_trades"], 1)
+        self.assertAlmostEqual(data["total_net_profit"], 0.9, places=4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2094,34 +2094,50 @@ def confirm_live_trade_api():
                 )
             }), 400
 
-        # Validate recipient contract matches configured DexArbitrage address when configured
+        # Require valid deployed DexArbitrage contract address and matching recipient
         expected_contract = resolve_user_contract_address(user_settings, target_chain_id).strip().lower()
-        if expected_contract and expected_contract != "0x0000000000000000000000000000000000000000":
-            if receipt_to != expected_contract:
-                record_execution_event(
-                    event_type="INVALID_RECIPIENT_CONTRACT",
-                    route=f"{req.get('buy_dex', 'Uniswap_V2')}->{req.get('sell_dex', 'SushiSwap_V2')}",
-                    amount_in=amount_in,
-                    net_profit=0.0,
-                    status="REJECTED",
-                    reason=f"Transaction recipient ({receipt_to}) does not match configured DexArbitrage contract ({expected_contract}).",
-                    tx_hash=tx_hash,
-                    user_id=uid
-                )
-                return jsonify({
-                    "success": False,
-                    "status": "INVALID_RECIPIENT_CONTRACT",
-                    "message": (
-                        f"Transaction {tx_hash[:10]}... recipient ({receipt_to}) does not match "
-                        f"the configured DexArbitrage contract ({expected_contract})."
-                    )
-                }), 400
+        if not expected_contract or expected_contract == "0x0000000000000000000000000000000000000000" or not config.is_valid_ethereum_address(expected_contract):
+            record_execution_event(
+                event_type="CONTRACT_REQUIRED",
+                route=f"{req.get('buy_dex', 'Uniswap_V2')}->{req.get('sell_dex', 'SushiSwap_V2')}",
+                amount_in=amount_in,
+                net_profit=0.0,
+                status="REJECTED",
+                reason="Missing configured DexArbitrage contract address; cannot verify on-chain ArbitrageExecuted event.",
+                tx_hash=tx_hash,
+                user_id=uid
+            )
+            return jsonify({
+                "success": False,
+                "status": "CONTRACT_REQUIRED",
+                "message": "A deployed DexArbitrage contract address is required to verify and confirm live arbitrage trades."
+            }), 400
 
-        # Accurately compute gross profit and verified net profit without double-deducting gas
+        if receipt_to != expected_contract:
+            record_execution_event(
+                event_type="INVALID_RECIPIENT_CONTRACT",
+                route=f"{req.get('buy_dex', 'Uniswap_V2')}->{req.get('sell_dex', 'SushiSwap_V2')}",
+                amount_in=amount_in,
+                net_profit=0.0,
+                status="REJECTED",
+                reason=f"Transaction recipient ({receipt_to}) does not match configured DexArbitrage contract ({expected_contract}).",
+                tx_hash=tx_hash,
+                user_id=uid
+            )
+            return jsonify({
+                "success": False,
+                "status": "INVALID_RECIPIENT_CONTRACT",
+                "message": (
+                    f"Transaction {tx_hash[:10]}... recipient ({receipt_to}) does not match "
+                    f"the configured DexArbitrage contract ({expected_contract})."
+                )
+            }), 400
+
+        # Decode ArbitrageExecuted log strictly from expected_contract (never trust client-supplied profit)
         decoded_profit = None
         try:
             import live_executor
-            if live_executor._HAS_WEB3 and expected_contract:
+            if live_executor._HAS_WEB3:
                 w3 = live_executor.get_w3(chain_id=target_chain_id)
                 arb_c = w3.eth.contract(address=w3.to_checksum_address(expected_contract), abi=live_executor.ARB_ABI)
                 evs = arb_c.events.ArbitrageExecuted().process_receipt(receipt, errors=live_executor.DISCARD)
@@ -2135,29 +2151,17 @@ def confirm_live_trade_api():
         except Exception:
             pass
 
-        # If an arbitrage contract is configured, enforce that receipt emitted ArbitrageExecuted
-        if expected_contract and decoded_profit is None:
+        if decoded_profit is None:
             return jsonify({
                 "success": False,
                 "status": "UNVERIFIED_ARBITRAGE_RECEIPT",
                 "message": (
                     f"Transaction {tx_hash[:10]}... confirmed on-chain, but no verified ArbitrageExecuted "
-                    "event was found from the configured DexArbitrage contract. Direct router swaps cannot "
-                    "be confirmed as arbitrage."
+                    "event was found from the configured DexArbitrage contract. Profit cannot be verified."
                 )
             }), 400
 
-        req_gross = req.get("gross_profit")
-        req_expected_net = req.get("expected_profit", req.get("net_profit"))
-
-        if decoded_profit is not None:
-            gross_profit = decoded_profit
-        elif req_gross is not None and float(req_gross) > 0:
-            gross_profit = float(req_gross)
-        elif req_expected_net is not None and float(req_expected_net) > 0:
-            gross_profit = float(req_expected_net) + gas_cost_usdt
-        else:
-            gross_profit = 0.0
+        gross_profit = float(decoded_profit)
 
         amount_out = float(req.get("amount_out", amount_in + gross_profit))
         verified_net_profit = round(gross_profit - gas_cost_usdt, 4)
@@ -2437,6 +2441,21 @@ def contract_artifact_api():
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
+def _sanitize_rpc_url(url: str) -> str:
+    """Strip credentials, API-key paths, and query strings from RPC URLs before exposure."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme and parsed.netloc:
+        host = parsed.hostname or parsed.netloc
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+        has_secret_suffix = bool((parsed.path and parsed.path != "/") or parsed.query or parsed.fragment)
+        return f"{parsed.scheme}://{host}/***" if has_secret_suffix else f"{parsed.scheme}://{host}"
+    return "[REDACTED]"
+
+
 @app.route("/api/rpc-status", methods=["GET"])
 def rpc_status_api():
     """Check blockchain RPC connection, block height, and gas fee."""
@@ -2446,7 +2465,7 @@ def rpc_status_api():
         return jsonify({
             "success": True,
             "connected": block_num > 0,
-            "rpc_url": config.RPC_URL,
+            "rpc_url": _sanitize_rpc_url(config.RPC_URL),
             "chain_id": config.CHAIN_ID,
             "chain": config.DEFAULT_CHAIN,
             "block_number": block_num,
@@ -2997,8 +3016,8 @@ def pnl_api():
         uid = g.user_id
         user_settings = load_all_bot_settings(user_id=uid)
         global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
-        user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
-        effective_mode = "MOCK" if global_mode == "MOCK" else user_mode
+        user_mode = str(user_settings.get("trading_mode") or "").upper()
+        effective_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
         mode_param = request.args.get("mode") or effective_mode
         pnl = get_live_pnl_summary(mode=mode_param if mode_param != "ALL" else None, user_id=uid)
         uptime = max(0, int(time.time() - SERVER_STARTED_AT))
