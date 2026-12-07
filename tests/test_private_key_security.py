@@ -359,6 +359,8 @@ class TestPrivateKeySecurity(unittest.TestCase):
         # 2. Emergency Stop ON -> rejected despite armed + valid private key
         config.LIVE_TRADING_ARMED = True
         config.EMERGENCY_STOP = True
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        save_bot_setting("emergency_stop", True, user_id=2)
         res2 = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res2.status_code, 400)
         self.assertEqual(res2.get_json()["status"], "BLOCKED_EMERGENCY_STOP")

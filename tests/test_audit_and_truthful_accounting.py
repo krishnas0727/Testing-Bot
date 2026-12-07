@@ -332,26 +332,30 @@ class TestAuditAndTruthfulAccounting(unittest.TestCase):
     # -------------------------------------------------------------------------
     def test_emergency_stop_and_daily_loss_limits_block_execution(self):
         """Emergency Stop and daily loss breaker immediately block trading and withdrawals."""
-        with patch.object(config, "EMERGENCY_STOP", True):
-            # 1. Real trade blocked
-            res_trade = arbitrage.execute_real_trade({
-                "buy_dex": "Uniswap_V2",
-                "sell_dex": "SushiSwap_V2",
-                "amount_in": 10.0,
-                "net_profit_usdt": 1.0,
-                "is_profitable": True
-            }, user_id=2)
-            self.assertFalse(res_trade["success"])
-            self.assertIn("Emergency stop is active", res_trade["skip_reason"])
+        database.save_bot_setting("emergency_stop", True, user_id=2)
+        try:
+            with patch.object(config, "EMERGENCY_STOP", True):
+                # 1. Real trade blocked
+                res_trade = arbitrage.execute_real_trade({
+                    "buy_dex": "Uniswap_V2",
+                    "sell_dex": "SushiSwap_V2",
+                    "amount_in": 10.0,
+                    "net_profit_usdt": 1.0,
+                    "is_profitable": True
+                }, user_id=2)
+                self.assertFalse(res_trade["success"])
+                self.assertIn("Emergency stop is active", res_trade["skip_reason"])
 
-            # 2. Live withdrawal blocked
-            res_withdraw = self.client.post("/api/treasury/withdraw", headers=self.headers, json={
-                "amount": 1.0,
-                "recipient_address": "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4",
-                "mode": "LIVE"
-            })
-            self.assertEqual(res_withdraw.status_code, 400)
-            self.assertEqual(res_withdraw.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
+                # 2. Live withdrawal blocked
+                res_withdraw = self.client.post("/api/treasury/withdraw", headers=self.headers, json={
+                    "amount": 1.0,
+                    "recipient_address": "0x1bcea3bc88cd89f3a5de9c07a5c7b6f2b4f501b4",
+                    "mode": "LIVE"
+                })
+                self.assertEqual(res_withdraw.status_code, 400)
+                self.assertEqual(res_withdraw.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
+        finally:
+            database.save_bot_setting("emergency_stop", False, user_id=2)
 
     # -------------------------------------------------------------------------
     # 10. Invalid routers, missing liquidity and insufficient net profit block trading

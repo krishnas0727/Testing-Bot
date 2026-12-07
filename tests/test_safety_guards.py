@@ -45,8 +45,8 @@ class DEXSafetyGuardTests(unittest.TestCase):
                 self.assertFalse(result_mock["success"])
                 self.assertEqual(result_mock["skip_reason"], "Emergency stop is active")
 
-                # 2. Global EMERGENCY_STOP=True blocks LIVE execution even if user emergency_stop=False
-                database.save_bot_setting("emergency_stop", False, user_id=2)
+                # 2. Per-user emergency_stop=True blocks LIVE execution AND global EMERGENCY_STOP=True blocks unscoped calls
+                database.save_bot_setting("emergency_stop", True, user_id=2)
                 database.save_bot_setting("trading_mode", "LIVE", user_id=2)
                 with patch.object(config, "TRADING_MODE", "LIVE"), patch.object(config, "EMERGENCY_STOP", True):
                     result = arbitrage.execute_real_trade({
@@ -58,6 +58,9 @@ class DEXSafetyGuardTests(unittest.TestCase):
                     }, user_id=2)
                     self.assertFalse(result["success"])
                     self.assertEqual(result["skip_reason"], "Emergency stop is active")
+                    res_unscoped = execute_atomic_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2", "amount_in": 5.0})
+                    self.assertFalse(res_unscoped["success"])
+                    self.assertEqual(res_unscoped["status"], "BLOCKED_EMERGENCY_STOP")
 
     def test_mock_mode_is_safe_by_default(self):
         # MOCK mode does not broadcast real transactions

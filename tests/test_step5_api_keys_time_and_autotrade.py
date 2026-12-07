@@ -292,11 +292,11 @@ class Step5Tests(unittest.TestCase):
         database.save_bot_setting("chain_id", 8453, user_id=self.uid2)
         database.save_bot_setting("symbol", "WETH/USDT", user_id=self.uid2)
 
-        # Admin: LIVE mode, armed=True, emergency_stop=False (global emergency_stop will unblock below in part B)
+        # Admin: LIVE mode, armed=True, emergency_stop=True initially -> stays blocked until toggled OFF
         database.save_bot_setting("trading_mode", "LIVE", user_id=self.admin_uid)
         database.save_bot_setting("auto_trade", True, user_id=self.admin_uid)
         database.save_bot_setting("live_trading_armed", True, user_id=self.admin_uid)
-        database.save_bot_setting("emergency_stop", False, user_id=self.admin_uid)
+        database.save_bot_setting("emergency_stop", True, user_id=self.admin_uid)
         database.save_bot_setting("chain_id", 8453, user_id=self.admin_uid)
         database.save_bot_setting("symbol", "WETH/USDT", user_id=self.admin_uid)
 
@@ -365,9 +365,9 @@ class Step5Tests(unittest.TestCase):
         self.assertEqual(len(database.get_all_trades(user_id=self.uid2)), 0)
         self.assertEqual(len(database.get_all_trades(user_id=self.admin_uid)), 0)
 
-        # Part B: When global EMERGENCY_STOP=False and no PRIVATE_KEY is set,
-        # armed LIVE user records PENDING_SIGNATURE cleanly instead of dropping silently.
-        config.EMERGENCY_STOP = False
+        # Part B: When armed LIVE user clears per-user emergency_stop=False (even if config.EMERGENCY_STOP=True at boot),
+        # auto-trader records PENDING_SIGNATURE cleanly when no PRIVATE_KEY is configured.
+        database.save_bot_setting("emergency_stop", False, user_id=self.admin_uid)
         config.PRIVATE_KEY = ""
         with patch("app.get_auto_trade_enabled_users", return_value=[self.admin_uid]), \
              patch("app.analyze_market", return_value=fake_market):
@@ -527,6 +527,50 @@ class Step5Tests(unittest.TestCase):
         self.assertEqual(len(trades), 1)
         self.assertEqual(trades[0]["status"], "SIMULATED")
         self.assertEqual(trades[0]["mode"], "MOCK")
+
+    def test_live_emergency_stop_unlock_via_dashboard_toggle(self):
+        """Boot with config.EMERGENCY_STOP=True -> switch user to LIVE -> POST /api/emergency-stop (active=False)
+        -> POST /api/live/arm -> POST /api/trade must NOT be rejected with BLOCKED_EMERGENCY_STOP;
+        clicking Emergency Stop ON (active=True) immediately halts LIVE execution again.
+        """
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+
+        reg_user = database.register_user_atomic("live_unlock_user", "live_unlock@example.com", auth.hash_password("SecurePass123!"))
+        uid = reg_user["id"]
+        client, hdrs = self._login_client(uid, "live_unlock_user")
+
+        # 1. Switch user to LIVE -> still blocked while per-user emergency_stop is True
+        client.post("/api/settings", json={"trading_mode": "LIVE", "chain_id": 8453}, headers=hdrs)
+        res_blocked_before = client.post("/api/trade", json={"trade_amount": 5.0}, headers=hdrs)
+        self.assertEqual(res_blocked_before.status_code, 400)
+        self.assertEqual(res_blocked_before.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
+
+        # 2. Explicitly toggle Emergency Stop OFF via POST /api/emergency-stop (active=False)
+        res_off = client.post("/api/emergency-stop", json={"active": False}, headers=hdrs)
+        self.assertEqual(res_off.status_code, 200)
+        self.assertFalse(res_off.get_json()["emergency_stop"])
+
+        # 3. Arm live trading via POST /api/live/arm (confirm_live=True)
+        res_arm = client.post("/api/live/arm", json={"arm": True, "confirm_live": True}, headers=hdrs)
+        self.assertEqual(res_arm.status_code, 200)
+        self.assertTrue(res_arm.get_json()["live_trading_armed"])
+
+        # 4. POST /api/trade must proceed past emergency stop and arming checks (never BLOCKED_EMERGENCY_STOP)
+        res_live = client.post("/api/trade", json={"trade_amount": 5.0}, headers=hdrs)
+        self.assertNotEqual(res_live.get_json().get("status"), "BLOCKED_EMERGENCY_STOP")
+        self.assertNotIn("Emergency stop is active", res_live.get_json().get("message", ""))
+
+        # 5. Re-enabling Emergency Stop ON immediately halts LIVE execution again
+        res_on = client.post("/api/emergency-stop", json={"active": True}, headers=hdrs)
+        self.assertEqual(res_on.status_code, 200)
+        self.assertTrue(res_on.get_json()["emergency_stop"])
+        self.assertFalse(res_on.get_json()["live_trading_armed"])
+        res_blocked_after = client.post("/api/trade", json={"trade_amount": 5.0}, headers=hdrs)
+        self.assertEqual(res_blocked_after.status_code, 400)
+        self.assertEqual(res_blocked_after.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
 
 
 if __name__ == "__main__":

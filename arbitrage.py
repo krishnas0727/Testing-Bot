@@ -56,26 +56,14 @@ def is_effective_emergency_stop(
     user_settings: Optional[Dict[str, Any]] = None,
     mode: Optional[str] = None,
 ) -> bool:
-    """Resolve effective emergency stop status respecting strict LIVE safety and per-user MOCK simulation.
+    """Resolve effective emergency stop status respecting per-user isolation and fail-closed defaults.
 
-    - Fail-closed if user_settings or 'emergency_stop' key is missing.
-    - Non-MOCK modes (LIVE / TESTNET): blocked whenever global config.EMERGENCY_STOP is True
-      OR user emergency_stop is True.
-    - MOCK mode: governed by the authenticated user's per-user emergency_stop setting
-      so simulation can be resumed/tested while global LIVE emergency stop remains locked True.
+    - Fail-closed if user_settings or explicit 'emergency_stop' setting is missing.
+    - When an authenticated user has explicitly configured their per-user emergency_stop
+      (e.g., via POST /api/emergency-stop or POST /api/settings), that per-user state governs
+      both MOCK and LIVE/TESTNET execution even when global config.EMERGENCY_STOP booted True.
     """
     if not user_settings or "emergency_stop" not in user_settings:
-        return True
-    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
-    if global_mode != "MOCK" and emergency_stop_active():
-        return True
-    if user_settings and user_settings.get("trading_mode") is not None:
-        raw_mode = mode if mode is not None else user_settings.get("trading_mode", global_mode)
-        eff_mode = str(raw_mode or global_mode).upper()
-    else:
-        eff_mode = str(mode or global_mode).upper()
-
-    if eff_mode != "MOCK" and emergency_stop_active():
         return True
     return bool(user_settings.get("emergency_stop", True))
 

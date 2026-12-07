@@ -39,6 +39,7 @@ class TestExplicitVerificationChecks(unittest.TestCase):
         config.EMERGENCY_STOP = True
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         # 1. Blocks /api/trade
         res_trade = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})

@@ -427,8 +427,8 @@ AUTO_TRADE_ENABLED = os.getenv("AUTO_TRADE_ENABLED", "false").lower() == "true"
 # Live execution arm switch
 LIVE_TRADING_ARMED = os.getenv("LIVE_TRADING_ARMED", "false").lower() == "true"   # FIXED: was default "true"
 
-# Emergency kill switch (safe default: False; toggleable via UI or API)
-EMERGENCY_STOP = os.getenv("EMERGENCY_STOP", "false").lower() == "true"
+# Emergency kill switch (fail-closed default: True unless explicitly disabled in .env)
+EMERGENCY_STOP = os.getenv("EMERGENCY_STOP", "true").lower() != "false"
 
 
 # ============================================================

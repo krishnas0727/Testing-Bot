@@ -327,7 +327,7 @@ class TestArbitrageOpportunityGates(unittest.TestCase):
         self.assertLess(profit_res["net_profit_usdt"], 0)
 
     def test_emergency_stop_blocks_execution(self):
-        """Verify emergency stop freezes execution in MOCK (per-user) and LIVE (global) modes."""
+        """Verify emergency stop freezes execution in MOCK and LIVE (per-user) and unscoped global calls."""
         import database
         orig_mode = config.TRADING_MODE
         orig_stop = config.EMERGENCY_STOP
@@ -339,15 +339,24 @@ class TestArbitrageOpportunityGates(unittest.TestCase):
             self.assertFalse(res["success"])
             self.assertIn("Emergency stop is active", res["message"])
 
-            # In LIVE mode, global config.EMERGENCY_STOP=True blocks even if user emergency_stop=False
-            database.save_bot_setting("emergency_stop", False, user_id=2)
+            # In LIVE mode with per-user emergency_stop=True, user execution stays blocked
+            database.save_bot_setting("trading_mode", "LIVE", user_id=2)
             config.TRADING_MODE = "LIVE"
             res_live = arbitrage.execute_real_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2"}, user_id=2)
             self.assertFalse(res_live["success"])
             self.assertIn("Emergency stop is active", res_live["message"])
+
+            # Once user explicitly clears emergency_stop=False, gate advances past emergency stop to arming check
+            database.save_bot_setting("emergency_stop", False, user_id=2)
+            database.save_bot_setting("live_trading_armed", False, user_id=2)
+            res_unarmed = arbitrage.execute_real_trade({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2"}, user_id=2)
+            self.assertFalse(res_unarmed["success"])
+            self.assertIn("not armed", res_unarmed["message"].lower())
         finally:
             config.TRADING_MODE = orig_mode
             config.EMERGENCY_STOP = orig_stop
+            database.save_bot_setting("trading_mode", "MOCK", user_id=2)
+            database.save_bot_setting("emergency_stop", False, user_id=2)
 
 
 class TestReceiptBasedProfitAccounting(unittest.TestCase):

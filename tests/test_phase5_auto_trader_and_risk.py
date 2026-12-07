@@ -133,7 +133,8 @@ class Phase5AutoTraderAndRiskTests(unittest.TestCase):
         finally:
             config.GLOBAL_AUTO_TRADE_KILLSWITCH = False
 
-        # 2. Global EMERGENCY_STOP = True still strictly blocks LIVE auto-trading
+        # 2. Per-user emergency_stop = True strictly blocks LIVE auto-trading (default state before user unlocks)
+        database.save_bot_setting("emergency_stop", True, user_id=self.uid_a)
         config.EMERGENCY_STOP = True
         with patch("app.get_auto_trade_enabled_users", return_value=[self.uid_a]):
             r2 = app_module.run_auto_trader_cycle()

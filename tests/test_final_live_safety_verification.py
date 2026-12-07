@@ -151,25 +151,30 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_emergency_stop_blocks_execution(self):
         """Requirement 5 & 7: Emergency stop takes absolute precedence and halts execution."""
+        from database import save_bot_setting
         config.EMERGENCY_STOP = True
-        mock_market = {
-            "best_route": {
-                "buy_dex": "Uniswap_V2",
-                "sell_dex": "SushiSwap_V2",
-                "chain_id": 11155111,
-                "amount_in": 10.0,
-                "is_profitable": True,
-                "net_profit_usdt": 5.0,
+        save_bot_setting("emergency_stop", True, user_id=2)
+        try:
+            mock_market = {
+                "best_route": {
+                    "buy_dex": "Uniswap_V2",
+                    "sell_dex": "SushiSwap_V2",
+                    "chain_id": 11155111,
+                    "amount_in": 10.0,
+                    "is_profitable": True,
+                    "net_profit_usdt": 5.0,
+                }
             }
-        }
-        res = execute_real_trade(mock_market, is_manual=True, user_id=2)
-        self.assertFalse(res.get("success", False))
-        self.assertEqual(res.get("skip_reason"), "Emergency stop is active")
+            res = execute_real_trade(mock_market, is_manual=True, user_id=2)
+            self.assertFalse(res.get("success", False))
+            self.assertEqual(res.get("skip_reason"), "Emergency stop is active")
 
-        # Also direct live_executor call is blocked
-        live_res = live_executor.execute_live({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2", "amount_in": 10.0})
-        self.assertFalse(live_res.get("success", False))
-        self.assertEqual(live_res.get("status"), "BLOCKED_EMERGENCY_STOP")
+            # Also direct unscoped live_executor call is blocked by global EMERGENCY_STOP
+            live_res = live_executor.execute_live({"buy_dex": "Uniswap_V2", "sell_dex": "SushiSwap_V2", "amount_in": 10.0})
+            self.assertFalse(live_res.get("success", False))
+            self.assertEqual(live_res.get("status"), "BLOCKED_EMERGENCY_STOP")
+        finally:
+            save_bot_setting("emergency_stop", False, user_id=2)
 
     # ------------------------------------------------------------------
     # 3. Unarmed Live Mode Blocked

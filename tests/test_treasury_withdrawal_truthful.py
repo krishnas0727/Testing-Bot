@@ -338,6 +338,7 @@ class TestTruthfulTreasuryWithdrawal(unittest.TestCase):
         """Emergency stop must block treasury withdrawal execution."""
         self._seed_live_profit(50.0)
         config.EMERGENCY_STOP = True
+        database.save_bot_setting("emergency_stop", True, user_id=self.user_id)
 
         res = self.client.post(
             "/api/treasury/withdraw",

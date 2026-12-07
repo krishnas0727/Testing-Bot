@@ -114,6 +114,9 @@ class TestLiveTradingArming(unittest.TestCase):
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
         config.EMERGENCY_STOP = True
+        save_bot_setting("trading_mode", "LIVE", user_id=2)
+        save_bot_setting("live_trading_armed", True, user_id=2)
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         res = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res.status_code, 400)
@@ -125,6 +128,7 @@ class TestLiveTradingArming(unittest.TestCase):
         """Requirement 6 & 7: Emergency stop active prevents arming."""
         config.EMERGENCY_STOP = True
         config.LIVE_TRADING_ARMED = False
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         res = self.client.post(
             "/api/trade/arm",
@@ -315,13 +319,16 @@ class TestLiveTradingArming(unittest.TestCase):
         self.assertTrue(bool(load_all_bot_settings(user_id=2).get("live_trading_armed")))
         self.assertFalse(config.LIVE_TRADING_ARMED)
 
-        # 2. If global Emergency Stop floor is toggled ON, live trade is blocked despite armed user state
-        config.EMERGENCY_STOP = True
+        # 2. If user toggles Emergency Stop ON, live trade is blocked and user is disarmed
+        res_stop = self.client.post("/api/emergency-stop", headers=self.headers, json={"active": True})
+        self.assertEqual(res_stop.status_code, 200)
         res_blocked = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res_blocked.status_code, 400)
         self.assertEqual(res_blocked.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
 
-        # 3. If global mode floor is MOCK, arming must not allow live trade
+        # 3. Clear emergency stop, restore MOCK, and verify MOCK trade never hits LIVE
+        self.client.post("/api/emergency-stop", headers=self.headers, json={"active": False})
+        save_bot_setting("trading_mode", "MOCK", user_id=2)
         config.EMERGENCY_STOP = False
         config.TRADING_MODE = "MOCK"
         res_mock = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})

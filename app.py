@@ -1542,7 +1542,7 @@ def treasury_withdraw_api():
                 }), 400
 
         # 3. Emergency Stop Check (Blocks live withdrawals)
-        is_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
+        is_emerg = is_effective_emergency_stop(user_settings, mode=mode)
         if is_emerg and mode == "LIVE":
             return jsonify({
                 "success": False,
@@ -2021,7 +2021,7 @@ def confirm_live_trade_api():
         uid = g.user_id
         user_settings = load_all_bot_settings(user_id=uid)
 
-        is_emerg = bool(user_settings.get("emergency_stop", True)) or emergency_stop_active()
+        is_emerg = is_effective_emergency_stop(user_settings, mode="LIVE")
         if is_emerg:
             return jsonify({
                 "success": False,
@@ -2590,6 +2590,12 @@ def settings_api():
 
             uid = g.user_id
 
+            if "emergency_stop" in data:
+                val = bool(data["emergency_stop"])
+                save_bot_setting("emergency_stop", val, user_id=uid)
+                if val:
+                    save_bot_setting("live_trading_armed", False, user_id=uid)
+
             if "auto_trade" in data or "auto_trade_enabled" in data:
                 val = bool(data["auto_trade"] if "auto_trade" in data else data["auto_trade_enabled"])
                 save_bot_setting("auto_trade", val, user_id=uid)
@@ -2913,6 +2919,7 @@ def emergency_stop_api():
 
 
 @app.route("/api/trade/arm", methods=["GET", "POST"])
+@app.route("/api/live/arm", methods=["GET", "POST"])
 @app.route("/api/arm-live", methods=["GET", "POST"])
 @require_user_auth
 def arm_live_trading_api():

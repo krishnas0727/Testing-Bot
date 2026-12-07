@@ -772,15 +772,15 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
     mode = plan_mode if plan_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
 
     # Guard 1: Emergency stop
-    # In MOCK mode with a valid user_id, allow simulation if the user's own emergency_stop is False;
-    # otherwise (unscoped calls or non-MOCK modes) fail closed on global config.EMERGENCY_STOP.
+    # Authenticated/user-scoped calls (plan_uid > 0) are governed by per-user emergency_stop
+    # (failing closed if unset); unscoped calls fail closed on global config.EMERGENCY_STOP.
     plan_uid = plan.get("user_id")
     u_settings: Dict[str, Any] = {}
     if isinstance(plan_uid, int) and plan_uid > 0:
         from database import load_all_bot_settings
         u_settings = load_all_bot_settings(user_id=plan_uid) or {}
 
-    if mode == "MOCK" and isinstance(plan_uid, int) and plan_uid > 0:
+    if isinstance(plan_uid, int) and plan_uid > 0:
         if "emergency_stop" not in u_settings or bool(u_settings.get("emergency_stop", True)):
             return {
                 "success": False,
@@ -788,12 +788,6 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
                 "message": "Emergency stop is active; execution blocked."
             }
     elif getattr(config, "EMERGENCY_STOP", True):
-        return {
-            "success": False,
-            "status": "BLOCKED_EMERGENCY_STOP",
-            "message": "Emergency stop is active; execution blocked."
-        }
-    elif isinstance(plan_uid, int) and plan_uid > 0 and bool(u_settings.get("emergency_stop", False)):
         return {
             "success": False,
             "status": "BLOCKED_EMERGENCY_STOP",

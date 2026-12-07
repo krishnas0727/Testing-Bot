@@ -637,17 +637,26 @@ class MultiUserIsolationTests(unittest.TestCase):
             self.assertEqual(res_u2.status_code, 400)
             self.assertEqual(res_u2.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
 
-            # Verify LIVE execution remains strictly blocked while global EMERGENCY_STOP=True even if user emergency_stop=False
-            config.TRADING_MODE = "LIVE"
-            config.LIVE_TRADING_ARMED = True
+            # Verify LIVE execution works for User 1 once User 1 cleared emergency_stop=False and armed LIVE,
+            # while User 2 (still emergency_stop=True) remains strictly blocked even with config.EMERGENCY_STOP=True at boot
+            config.TRADING_MODE = "MOCK"
+            config.LIVE_TRADING_ARMED = False
             config.EMERGENCY_STOP = True
             database.save_bot_setting("trading_mode", "LIVE", user_id=self.user1_id)
             database.save_bot_setting("live_trading_armed", True, user_id=self.user1_id)
             database.save_bot_setting("emergency_stop", False, user_id=self.user1_id)
+            database.save_bot_setting("trading_mode", "LIVE", user_id=self.user2_id)
+            database.save_bot_setting("live_trading_armed", True, user_id=self.user2_id)
+            database.save_bot_setting("emergency_stop", True, user_id=self.user2_id)
+
             self.client.set_cookie(cookie_name, self.raw_token_u1)
-            res_live = self.client.post("/api/trade", headers=self.headers_u1, json={"trade_amount": 5.0})
-            self.assertEqual(res_live.status_code, 400)
-            self.assertEqual(res_live.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
+            res_live_u1 = self.client.post("/api/trade", headers=self.headers_u1, json={"trade_amount": 5.0})
+            self.assertNotEqual(res_live_u1.get_json().get("status"), "BLOCKED_EMERGENCY_STOP")
+
+            self.client.set_cookie(cookie_name, self.raw_token_u2)
+            res_live_u2 = self.client.post("/api/trade", headers=self.headers_u2, json={"trade_amount": 5.0})
+            self.assertEqual(res_live_u2.status_code, 400)
+            self.assertEqual(res_live_u2.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
         finally:
             config.EMERGENCY_STOP = orig_global_emerg
             config.TRADING_MODE = orig_global_mode

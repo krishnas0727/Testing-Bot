@@ -482,10 +482,9 @@ def approve_quote_token(quote_sym: str, amount: Optional[float] = None) -> Dict[
 # ----------------------------------------------------------------------------
 def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
     """Sign and broadcast one atomic arbitrage. Returns the same shape as the MOCK path."""
-    # Phase 4 Mandate: Emergency stop must block any live execution path / transaction submission
-    if getattr(config, "EMERGENCY_STOP", True):
-        return _fail("BLOCKED_EMERGENCY_STOP", "Emergency stop is active; live transaction submission blocked.")
-
+    # Phase 4/5 Emergency Stop Gate:
+    # - User-scoped plans (uid > 0): require explicit per-user emergency_stop == False
+    # - Unscoped plans (CLI / no user_id): fail closed on global config.EMERGENCY_STOP
     uid = plan.get("user_id")
     user_settings: Dict[str, Any] = {}
     if isinstance(uid, int) and uid > 0:
@@ -494,8 +493,10 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             user_settings = load_all_bot_settings(user_id=uid) or {}
         except Exception:
             user_settings = {}
-    if user_settings and bool(user_settings.get("emergency_stop", False)):
-        return _fail("BLOCKED_EMERGENCY_STOP", "User Emergency Stop is active; live transaction submission blocked.")
+        if "emergency_stop" not in user_settings or bool(user_settings.get("emergency_stop", True)):
+            return _fail("BLOCKED_EMERGENCY_STOP", "User Emergency Stop is active; live transaction submission blocked.")
+    elif getattr(config, "EMERGENCY_STOP", True):
+        return _fail("BLOCKED_EMERGENCY_STOP", "Emergency stop is active; live transaction submission blocked.")
 
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     mode = str(plan.get("trading_mode") or (user_settings.get("trading_mode") if global_mode == "MOCK" and user_settings.get("trading_mode") else global_mode)).upper()

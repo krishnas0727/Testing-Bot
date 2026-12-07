@@ -183,6 +183,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         config.EMERGENCY_STOP = True
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         res = self.client.post("/api/trade", headers=self.headers, json={"trade_amount": 5.0})
         self.assertEqual(res.status_code, 400)
@@ -193,6 +194,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
     def test_emergency_stop_blocks_confirm_live_trade(self):
         """Requirement 5: Emergency stop must block confirm_live_trade_api."""
         config.EMERGENCY_STOP = True
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         res = self.client.post(
             "/api/trade/confirm-live",
@@ -209,6 +211,7 @@ class TestLossBreakerAndEmergencyStop(unittest.TestCase):
         config.EMERGENCY_STOP = True
         config.TRADING_MODE = "LIVE"
         config.LIVE_TRADING_ARMED = True
+        save_bot_setting("emergency_stop", True, user_id=2)
 
         plan = {
             "buy_dex": "Uniswap_V2",
