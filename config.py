@@ -246,6 +246,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Arbswap_V2",
             "ArbiDex_V2",
             "Elk_V2",
+            "OreoSwap_V2",
+            "DeltaSwap_V2",
         ],
         "routers": {
             "Uniswap_V2": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
@@ -256,6 +258,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Arbswap_V2": "0xD01319F4b65b79124549dE409D36F25e04B3e551",
             "ArbiDex_V2": "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
             "Elk_V2": "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
+            "OreoSwap_V2": "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6",
+            "DeltaSwap_V2": "0x5FbE219e88f6c6F214Ce6f5B1fcAa0294F31aE1b",
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
@@ -266,6 +270,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Arbswap_V2": "0xd394e9cc20f43d2651293756f8d320668e850f1b",
             "ArbiDex_V2": "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
             "Elk_V2": "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0",
+            "OreoSwap_V2": "0x20fafd2b0ba599416d75eb54f48cda9812964f46",
+            "DeltaSwap_V2": "0xcb85e1222f715a81b8edaeb73b28182fa37cffa8",
         },
         "tokens": {
             "WETH": {"address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "decimals": 18, "symbol": "WETH"},

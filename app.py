@@ -1304,6 +1304,8 @@ def market_api():
             "dexes": list(dex_prices_map.keys()) or chain_dexes,
             "dex_prices": dex_prices_map,
             "data": market,
+            "optimal_trade_amount": float((market.get("best_route") or {}).get("optimal_trade_amount") or market.get("optimal_trade_amount") or 0.0),
+            "recommended_amount_usdt": float((market.get("best_route") or {}).get("recommended_amount_usdt") or market.get("recommended_amount_usdt") or 0.0),
             "top_opportunities": market.get("top_opportunities") or (market.get("opportunities") or [])[:10],
             "triangular_opportunities": market.get("triangular_opportunities") or [],
             "wallet": wallet,

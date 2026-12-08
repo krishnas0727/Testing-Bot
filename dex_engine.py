@@ -441,6 +441,16 @@ MOCK_POOL_STATE = {
         ("WETH", "USDC"): {"reserve_weth": 9500.0, "reserve_usdc": 28_690_000.0},
         ("USDC", "USDT"): {"reserve_weth": 4_500_000.0, "reserve_usdt": 4_486_500.0},
     },
+    "OreoSwap_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 9000.0, "reserve_usdt": 27_405_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 8500.0, "reserve_usdc": 25_755_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 4_000_000.0, "reserve_usdt": 4_016_000.0},
+    },
+    "DeltaSwap_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 13500.0, "reserve_usdt": 41_310_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 12000.0, "reserve_usdc": 36_420_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 5_500_000.0, "reserve_usdt": 5_538_500.0},
+    },
 }
 
 
@@ -590,6 +600,16 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "oreo" in dex_name.lower():
+            osc_spread = (target_spread_pct * 0.95) + (math.sin((t + 4.0) / 13.0) * 0.11)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "delta" in dex_name.lower():
+            osc_spread = (target_spread_pct * 1.25) + (math.cos((t + 6.0) / 11.0) * 0.13)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
 
     return {
         "dex": dex_name,
@@ -642,6 +662,80 @@ def calculate_price_impact(amount_in: float, amount_out: float, spot_price: floa
 def calculate_slippage_min_out(amount_out: float, slippage_pct: float = 0.50) -> float:
     """Calculate the minimum token amount accepted based on slippage tolerance."""
     return amount_out * (1.0 - (slippage_pct / 100.0))
+
+
+def estimate_optimal_trade_amount(
+    buy_q: Dict[str, Any],
+    sell_q: Dict[str, Any],
+    max_trade_amount: float,
+    gas_cost_usdt: float,
+    fee_pct: Optional[float] = None,
+    min_trade_amount: Optional[float] = None,
+    max_impact_pct: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Evaluate 10%, 25%, 50%, and 100% of max_trade_amount against pool reserves to maximize net_profit_usdt."""
+    eff_fee = float(fee_pct if fee_pct is not None else getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    eff_min = float(min_trade_amount if min_trade_amount is not None else getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+    cap_amt = max(eff_min, float(max_trade_amount or getattr(config, "MAX_TRADE_AMOUNT", 20.0)))
+    buy_base_res = float(buy_q.get("base_reserve", 0.0))
+    buy_quote_res = float(buy_q.get("quote_reserve", 0.0))
+    sell_base_res = float(sell_q.get("base_reserve", 0.0))
+    sell_quote_res = float(sell_q.get("quote_reserve", 0.0))
+    buy_spot = float(buy_q.get("spot_price", 0.0))
+    sell_spot = float(sell_q.get("spot_price", 0.0))
+
+    if buy_base_res <= 0 or buy_quote_res <= 0 or sell_base_res <= 0 or sell_quote_res <= 0:
+        return {
+            "optimal_trade_amount": round(cap_amt, 4),
+            "recommended_amount_usdt": round(cap_amt, 4),
+            "optimal_net_profit_usdt": round(-float(gas_cost_usdt), 4),
+            "max_trade_amount": round(cap_amt, 4),
+            "evaluated_sizes": [],
+        }
+
+    candidates = []
+    for ratio in (0.10, 0.25, 0.50, 1.00):
+        cand = round(min(cap_amt, max(eff_min, cap_amt * ratio)), 4)
+        if cand not in candidates:
+            candidates.append(cand)
+
+    evaluated = []
+    best_safe = None
+    best_any = None
+    for amt in candidates:
+        base_out = calculate_amount_out(amt, buy_quote_res, buy_base_res, fee_pct=eff_fee)
+        if base_out <= 0:
+            continue
+        quote_out = calculate_amount_out(base_out, sell_base_res, sell_quote_res, fee_pct=eff_fee)
+        if quote_out <= 0:
+            continue
+        b_imp = calculate_price_impact(amt, base_out, 1.0 / buy_spot if buy_spot > 0 else 0.0)
+        s_imp = calculate_price_impact(base_out, quote_out, sell_spot)
+        max_imp = max(b_imp, s_imp)
+        net_p = (quote_out - amt) - float(gas_cost_usdt)
+        entry = {
+            "amount_usdt": amt,
+            "gross_return_usdt": round(quote_out, 6),
+            "net_profit_usdt": round(net_p, 6),
+            "max_price_impact_pct": round(max_imp, 4),
+        }
+        evaluated.append(entry)
+        if best_any is None or net_p > best_any["net_profit_usdt"]:
+            best_any = entry
+        if max_impact_pct is None or max_imp <= max_impact_pct:
+            if best_safe is None or net_p > best_safe["net_profit_usdt"]:
+                best_safe = entry
+
+    winner = best_safe if (best_safe and best_safe["net_profit_usdt"] > 0) else (best_any or best_safe)
+    chosen_amt = winner["amount_usdt"] if winner else round(cap_amt, 4)
+    chosen_net = winner["net_profit_usdt"] if winner else round(-float(gas_cost_usdt), 4)
+    return {
+        "optimal_trade_amount": round(float(chosen_amt), 4),
+        "recommended_amount_usdt": round(float(chosen_amt), 4),
+        "optimal_net_profit_usdt": round(float(chosen_net), 4),
+        "max_trade_amount": round(cap_amt, 4),
+        "evaluated_sizes": evaluated,
+    }
 
 
 # ============================================================
@@ -780,7 +874,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     def _fetch_quote(dex_name):
         return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
-    with ThreadPoolExecutor(max_workers=min(len(dexes), 8)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(dexes), 10)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
         for future in futures:
             dex = futures[future]

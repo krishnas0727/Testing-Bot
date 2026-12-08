@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.2", html_src)
+        self.assertIn("?v=3.3", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -775,7 +775,10 @@ class Step5Tests(unittest.TestCase):
         arbitrage._MARKET_CACHE.clear()
 
         arb = config.CHAIN_REGISTRY[42161]
-        expected_dexes = ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
+        expected_dexes = [
+            "Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2",
+            "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2",
+        ]
         self.assertGreaterEqual(len(arb["dexes"]), 4)
         for d in expected_dexes:
             self.assertIn(d, arb["dexes"])
@@ -787,7 +790,7 @@ class Step5Tests(unittest.TestCase):
         self.assertGreaterEqual(len(valid_list), 4)
 
         with patch("dex_engine.rpc_call", return_value="0x608060405238ed1739d06ca61f"):
-            for d in ("Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"):
+            for d in ("Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"):
                 vc = dex_engine.verify_v2_router_compatibility(arb["routers"][d], chain_id=42161)
                 self.assertTrue(vc["compatible"])
 
@@ -797,7 +800,7 @@ class Step5Tests(unittest.TestCase):
             self.assertIsNotNone(scanned)
             self.assertGreaterEqual(len(scanned["dex_prices"]), 4)
             self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
-            self.assertEqual(len(scanned["opportunities"]), 3 * 8 * 7)
+            self.assertEqual(len(scanned["opportunities"]), 3 * 10 * 9)
 
             client, hdrs = self._login_client(self.uid1, "alice_step5")
             client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
@@ -824,7 +827,7 @@ class Step5Tests(unittest.TestCase):
         js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
         for el_id in ('id="dynamicDexTickers"', 'id="dynamicPoolsGrid"', 'id="dexComparisonTableBody"', 'id="buyDexSelect"', 'id="sellDexSelect"'):
             self.assertIn(el_id, html_src)
-        for js_sym in ("buildOrderedDexEntries", "populateDexSelectors", "onDexRouteSelectChange", "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E", "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad", "0xD01319F4b65b79124549dE409D36F25e04B3e551", "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac", "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0"):
+        for js_sym in ("buildOrderedDexEntries", "populateDexSelectors", "onDexRouteSelectChange", "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E", "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad", "0xD01319F4b65b79124549dE409D36F25e04B3e551", "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac", "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0", "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6", "0x5FbE219e88f6c6F214Ce6f5B1fcAa0294F31aE1b"):
             self.assertIn(js_sym, js_src)
 
     def test_arbitrum_niche_dexs_and_triangular_eth_usdt_usdc_scanner(self):
@@ -879,6 +882,54 @@ class Step5Tests(unittest.TestCase):
             # Top opportunities list is sorted descending by net_profit_usdt
             top_profits = [o["net_profit_usdt"] for o in mkt["top_opportunities"]]
             self.assertEqual(top_profits, sorted(top_profits, reverse=True))
+
+    def test_arbitrum_thin_pool_optimal_trade_sizer_and_market_recommendations(self):
+        """Reserve-aware optimal_trade_amount picks fractional cap (10%/25%/50% vs 100%) on thin niche pools
+        and surfaces recommended_amount_usdt, spread_pct, and net_profit_usdt in /api/market & top_opportunities."""
+        import dex_engine
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        # Thin niche pool ($400 liquidity) with 4% spot spread:
+        # At $20 (100%), constant-product impact (~9% combined) loses money, while $2 (10%) or $5 (25%) is profitable!
+        thin_buy = {"dex": "OreoSwap_V2", "spot_price": 2940.0, "base_reserve": 0.136054, "quote_reserve": 400.0, "source": "simulated-pool"}
+        thin_sell = {"dex": "DeltaSwap_V2", "spot_price": 3060.0, "base_reserve": 0.130719, "quote_reserve": 400.0, "source": "simulated-pool"}
+
+        opt = dex_engine.estimate_optimal_trade_amount(
+            buy_q=thin_buy,
+            sell_q=thin_sell,
+            max_trade_amount=20.0,
+            gas_cost_usdt=0.005,
+            fee_pct=0.30,
+        )
+        self.assertLessEqual(opt["recommended_amount_usdt"], 20.0)
+        self.assertIn(opt["recommended_amount_usdt"], (2.0, 5.0))
+        self.assertGreater(opt["optimal_net_profit_usdt"], 0.0)
+
+        def fake_thin_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            return {
+                "OreoSwap_V2": thin_buy,
+                "DeltaSwap_V2": thin_sell,
+            }
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK", "max_trade_amount": 20.0}, headers=hdrs)
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_thin_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            mkt = client.get("/api/market?chain_id=42161").get_json()
+            self.assertTrue(mkt["success"])
+            self.assertIn("recommended_amount_usdt", mkt)
+            self.assertIn("optimal_trade_amount", mkt)
+            self.assertIn(mkt["recommended_amount_usdt"], (2.0, 5.0))
+            self.assertLessEqual(mkt["recommended_amount_usdt"], 20.0)
+            top0 = mkt["top_opportunities"][0]
+            self.assertIn("recommended_amount_usdt", top0)
+            self.assertIn("spread_pct", top0)
+            self.assertIn("net_profit_usdt", top0)
 
 
 if __name__ == "__main__":

@@ -490,7 +490,7 @@ const SUPPORTED_CHAINS = {
         nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
         defaultPair: "WETH/USDT",
         pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     42161: {
         id: 42161,
@@ -505,7 +505,7 @@ const SUPPORTED_CHAINS = {
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
         pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     1: {
         id: 1,
@@ -591,7 +591,9 @@ const CLIENT_ROUTER_ADDRESSES = {
         ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
         Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551",
         ArbiDex_V2: "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
-        Elk_V2: "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0"
+        Elk_V2: "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
+        OreoSwap_V2: "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6",
+        DeltaSwap_V2: "0x5FbE219e88f6c6F214Ce6f5B1fcAa0294F31aE1b"
     },
     137: { // Polygon PoS
         Uniswap_V2: "0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff",
@@ -624,7 +626,9 @@ const CLIENT_FACTORY_ADDRESSES = {
         ZyberSwap_V2: "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
         Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b",
         ArbiDex_V2: "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
-        Elk_V2: "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0"
+        Elk_V2: "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0",
+        OreoSwap_V2: "0x20fafd2b0ba599416d75eb54f48cda9812964f46",
+        DeltaSwap_V2: "0xcb85e1222f715a81b8edaeb73b28182fa37cffa8"
     },
     137: {
         Uniswap_V2: "0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32",
@@ -692,6 +696,8 @@ const DEX_COLOR_PALETTE = {
     Arbswap_V2: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
     ArbiDex_V2: { border: "#fb923c", bg: "rgba(251, 146, 60, 0.08)", gradient: "linear-gradient(90deg, #fb923c, #ea580c)" },
     Elk_V2: { border: "#34d399", bg: "rgba(52, 211, 153, 0.08)", gradient: "linear-gradient(90deg, #34d399, #059669)" },
+    OreoSwap_V2: { border: "#f472b6", bg: "rgba(244, 114, 182, 0.08)", gradient: "linear-gradient(90deg, #f472b6, #db2777)" },
+    DeltaSwap_V2: { border: "#a3e635", bg: "rgba(163, 230, 53, 0.08)", gradient: "linear-gradient(90deg, #a3e635, #65a30d)" },
 };
 const FALLBACK_DEX_COLORS = [
     { border: "#00f2fe", bg: "rgba(0, 242, 254, 0.08)", gradient: "linear-gradient(90deg, #00f2fe, #0ea5e9)" },
@@ -702,6 +708,8 @@ const FALLBACK_DEX_COLORS = [
     { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
     { border: "#fb923c", bg: "rgba(251, 146, 60, 0.08)", gradient: "linear-gradient(90deg, #fb923c, #ea580c)" },
     { border: "#34d399", bg: "rgba(52, 211, 153, 0.08)", gradient: "linear-gradient(90deg, #34d399, #059669)" },
+    { border: "#f472b6", bg: "rgba(244, 114, 182, 0.08)", gradient: "linear-gradient(90deg, #f472b6, #db2777)" },
+    { border: "#a3e635", bg: "rgba(163, 230, 53, 0.08)", gradient: "linear-gradient(90deg, #a3e635, #65a30d)" },
 ];
 let lastChartPairKey = "";
 
@@ -4565,6 +4573,10 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
         const typeTag = isTri
             ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:9px; padding:1px 4px;">3-HOP</span>`
             : "";
+        const recAmt = Number(opp.recommended_amount_usdt || opp.optimal_trade_amount || 0);
+        const recChip = recAmt > 0
+            ? `<span style="color:#38bdf8; font-size:10px; background:rgba(56,189,248,0.12); padding:1px 5px; border-radius:4px;">Rec $${recAmt.toFixed(2)}</span>`
+            : "";
         return `
             <div onclick="selectOpportunity('${targetPair}', '${isTri ? '' : buyDex}', '${isTri ? '' : sellDex}')"
                  style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; border:${borderStyle}; background:${bgStyle}; cursor:pointer; font-size:11px;">
@@ -4575,6 +4587,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
                     <span style="color:var(--accent-cyan); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${routeLabel}</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-family:var(--font-mono);">
+                    ${recChip}
                     <span style="color:${profColor}; font-weight:700;">${netP >= 0 ? "+" : ""}$${netP.toFixed(4)}</span>
                     <span style="color:var(--text-muted); font-size:10px;">(${spreadPct >= 0 ? "+" : ""}${spreadPct.toFixed(2)}%)</span>
                 </div>

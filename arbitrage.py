@@ -28,6 +28,7 @@ from dex_engine import (
     calculate_amount_out,
     calculate_price_impact,
     calculate_slippage_min_out,
+    estimate_optimal_trade_amount,
     execute_atomic_trade,
     simulate_atomic_arbitrage,
 )
@@ -258,6 +259,7 @@ def _evaluate_single_pair(
     router_reason: str = "",
     is_routers_valid: bool = True,
     eth_ref_price: Optional[float] = None,
+    max_trade_amount: Optional[float] = None,
 ) -> Optional[Dict[str, Any]]:
     """Evaluate all pairwise (buy_dex, sell_dex) routes for one token pair."""
     try:
@@ -398,6 +400,15 @@ def _evaluate_single_pair(
             route_source = "on-chain-rpc" if (buy_q.get("source") == "on-chain-rpc" and sell_q.get("source") == "on-chain-rpc") else "simulated-pool"
             is_simulated = bool(mode == "MOCK" or route_source != "on-chain-rpc")
             gas_mode = "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN"
+            cap_for_opt = float(max_trade_amount if max_trade_amount is not None else getattr(config, "MAX_TRADE_AMOUNT", 20.0))
+            opt_size = estimate_optimal_trade_amount(
+                buy_q=buy_q,
+                sell_q=sell_q,
+                max_trade_amount=cap_for_opt,
+                gas_cost_usdt=gas_cost_usdt,
+                fee_pct=config.DEX_PROTOCOL_FEE_PCT,
+                max_impact_pct=limit_impact,
+            )
 
             opp = {
                 "buy_dex": buy_dex,
@@ -407,6 +418,9 @@ def _evaluate_single_pair(
                 "chain_name": chain_name_val,
                 "chain_label": chain_label_val,
                 "amount_in": trade_amount,
+                "optimal_trade_amount": opt_size["optimal_trade_amount"],
+                "recommended_amount_usdt": opt_size["recommended_amount_usdt"],
+                "optimal_net_profit_usdt": opt_size["optimal_net_profit_usdt"],
                 "weth_amount": round(weth_bought, 6),
                 "buy_price": round(buy_spot, price_dec),
                 "sell_price": round(sell_spot, price_dec),
@@ -512,6 +526,9 @@ def _evaluate_single_pair(
         "spread_pct": best["spread_pct"],
         "net_profit": best["net_profit_usdt"],
         "net_profit_percent": best["net_profit_percent"],
+        "optimal_trade_amount": best.get("optimal_trade_amount", trade_amount),
+        "recommended_amount_usdt": best.get("recommended_amount_usdt", trade_amount),
+        "optimal_net_profit_usdt": best.get("optimal_net_profit_usdt", best["net_profit_usdt"]),
         "gas_cost_usdt": best["gas_cost_usdt"],
         "gas_price_gwei": best["gas_price_gwei"],
         "price_impact": best["max_price_impact_pct"],
@@ -528,6 +545,41 @@ def _evaluate_single_pair(
     }
 
 
+def _best_tri_size(
+    q1: Dict[str, Any],
+    q2: Dict[str, Any],
+    q3: Dict[str, Any],
+    reverse_leg3: bool,
+    max_trade_amount: float,
+    tri_gas: float,
+    fee_pct: float,
+) -> Tuple[float, float]:
+    cap_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), float(max_trade_amount or 20.0))
+    best_amt = round(cap_amt, 4)
+    best_net = None
+    for ratio in (0.10, 0.25, 0.50, 1.00):
+        cand = round(min(cap_amt, max(0.0001, cap_amt * ratio)), 4)
+        w = calculate_amount_out(cand, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+        if w <= 0:
+            continue
+        mid = calculate_amount_out(w, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
+        if mid <= 0:
+            continue
+        fin = calculate_amount_out(
+            mid,
+            q3["quote_reserve"] if reverse_leg3 else q3["base_reserve"],
+            q3["base_reserve"] if reverse_leg3 else q3["quote_reserve"],
+            fee_pct=fee_pct,
+        )
+        if fin <= 0:
+            continue
+        net_v = (fin - cand) - tri_gas
+        if best_net is None or net_v > best_net:
+            best_net = net_v
+            best_amt = cand
+    return best_amt, round(float(best_net if best_net is not None else -tri_gas), 4)
+
+
 def compute_triangular_opportunities(
     quotes_by_pair: Dict[str, Dict[str, Dict[str, Any]]],
     trade_amount: float,
@@ -538,6 +590,7 @@ def compute_triangular_opportunities(
     gas_price_gwei: float,
     eth_price_usdt: float,
     mode: str = "MOCK",
+    max_trade_amount: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """Compute implied 3-token triangular spreads for WETH <-> USDT <-> USDC across all Arbitrum DEXs.
 
@@ -584,6 +637,11 @@ def compute_triangular_opportunities(
                 gross_p = usdt_out - trade_amount
                 net_p = gross_p - tri_gas
                 net_pct = (net_p / trade_amount) * 100.0
+                opt_tri_amt, opt_tri_net = _best_tri_size(
+                    q1, q2, q3, False,
+                    max_trade_amount if max_trade_amount is not None else trade_amount,
+                    tri_gas, fee_pct,
+                )
                 is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
                 results.append({
                     "route_type": "TRIANGULAR",
@@ -595,6 +653,9 @@ def compute_triangular_opportunities(
                     "buy_dex": d1,
                     "mid_dex": d2,
                     "sell_dex": d3,
+                    "optimal_trade_amount": opt_tri_amt,
+                    "recommended_amount_usdt": opt_tri_amt,
+                    "optimal_net_profit_usdt": opt_tri_net,
                     "legs": [
                         {"pair": "WETH/USDT", "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
                         {"pair": "WETH/USDC", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
@@ -641,6 +702,11 @@ def compute_triangular_opportunities(
                 gross_p = usdc_out - trade_amount
                 net_p = gross_p - tri_gas
                 net_pct = (net_p / trade_amount) * 100.0
+                opt_tri_amt, opt_tri_net = _best_tri_size(
+                    q1, q2, q3, True,
+                    max_trade_amount if max_trade_amount is not None else trade_amount,
+                    tri_gas, fee_pct,
+                )
                 is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
                 results.append({
                     "route_type": "TRIANGULAR",
@@ -652,6 +718,9 @@ def compute_triangular_opportunities(
                     "buy_dex": d1,
                     "mid_dex": d2,
                     "sell_dex": d3,
+                    "optimal_trade_amount": opt_tri_amt,
+                    "recommended_amount_usdt": opt_tri_amt,
+                    "optimal_net_profit_usdt": opt_tri_net,
                     "legs": [
                         {"pair": "WETH/USDC", "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
                         {"pair": "WETH/USDT", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
@@ -817,6 +886,7 @@ def analyze_market(
             return _evaluate_single_pair(
                 b_sym, q_sym, pair_item, trade_amount, chain_id_val, chain_name_val, chain_label_val,
                 mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
+                max_trade_amount=max_trade,
             )
 
         with ThreadPoolExecutor(max_workers=min(len(target_pairs), 4)) as ex:
@@ -854,6 +924,7 @@ def analyze_market(
             gas_price_gwei=float(winning_res.get("gas_price_gwei", 0.02)),
             eth_price_usdt=resolved_eth,
             mode=mode,
+            max_trade_amount=max_trade,
         )
         combined_top = sorted(
             all_opps[:10] + tri_opps[:10],
@@ -877,6 +948,9 @@ def analyze_market(
             "spread_pct": best["spread_pct"],
             "net_profit": best["net_profit_usdt"],
             "net_profit_percent": best["net_profit_percent"],
+            "optimal_trade_amount": best.get("optimal_trade_amount", trade_amount),
+            "recommended_amount_usdt": best.get("recommended_amount_usdt", trade_amount),
+            "optimal_net_profit_usdt": best.get("optimal_net_profit_usdt", best["net_profit_usdt"]),
             "gas_cost_usdt": best["gas_cost_usdt"],
             "gas_price_gwei": best["gas_price_gwei"],
             "price_impact": best["max_price_impact_pct"],
@@ -903,6 +977,7 @@ def analyze_market(
     market_data = _evaluate_single_pair(
         base_sym, quote_sym, active_symbol, trade_amount, chain_id_val, chain_name_val, chain_label_val,
         mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
+        max_trade_amount=max_trade,
     )
     if market_data and market_data.get("best_route"):
         _MARKET_CACHE[cache_key] = (now, market_data)
