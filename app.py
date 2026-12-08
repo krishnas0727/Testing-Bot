@@ -402,6 +402,121 @@ _stop_auto_trader_event = threading.Event()
 _wake_auto_trader_event = threading.Event()
 
 
+def _resolve_optional_user_id() -> Optional[int]:
+    """Best-effort resolve authenticated user_id without rejecting unauthenticated callers."""
+    try:
+        raw_api_key = (request.headers.get("X-API-Key") or "").strip()
+        if not raw_api_key:
+            auth_hdr = (request.headers.get("Authorization") or "").strip()
+            if auth_hdr.lower().startswith("bearer dex_"):
+                raw_api_key = auth_hdr[7:].strip()
+        if raw_api_key:
+            key_info = database.authenticate_api_key(raw_api_key)
+            if key_info and key_info.get("user_id"):
+                return int(key_info["user_id"])
+    except Exception:
+        pass
+    try:
+        cookie_name = getattr(config, "SESSION_COOKIE_NAME", "session_id")
+        raw_token = request.cookies.get(cookie_name)
+        if raw_token:
+            session_info = validate_session_token(raw_token)
+            if session_info and session_info.get("user_id"):
+                return int(session_info["user_id"])
+    except Exception:
+        pass
+    return None
+
+
+def _get_chain_supported_pairs(chain_id: int) -> List[str]:
+    """Return ordered list of supported trading pairs for a chain."""
+    chain_info = config.CHAIN_REGISTRY.get(chain_id, {})
+    pairs = chain_info.get("supported_pairs") or chain_info.get("pairs") or []
+    return [str(p) for p in pairs if p and "/" in str(p)]
+
+
+def _resolve_pair_selection(
+    chain_id: int,
+    user_settings: Optional[Dict[str, Any]] = None,
+    requested_symbol: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve effective active pair, pair_mode ('auto' vs 'manual'), and scan_all_pairs flag."""
+    user_settings = user_settings or {}
+    supported_pairs = _get_chain_supported_pairs(chain_id)
+    chain_info = config.CHAIN_REGISTRY.get(chain_id, {})
+    chain_default = str(chain_info.get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT")).strip()
+    if supported_pairs and chain_default not in supported_pairs:
+        chain_default = supported_pairs[0]
+
+    stored_pair_mode = str(user_settings.get("pair_mode", "")).strip().lower()
+    if stored_pair_mode not in ("auto", "manual"):
+        stored_pair_mode = "auto" if chain_id == 42161 else "manual"
+
+    stored_symbol = str(user_settings.get("symbol") or "").strip()
+    if stored_symbol.upper() == "AUTO":
+        stored_pair_mode = "auto"
+        stored_symbol = chain_default
+    elif not stored_symbol or "/" not in stored_symbol:
+        stored_symbol = chain_default
+
+    req_sym = str(requested_symbol or "").strip()
+    if req_sym:
+        if req_sym.upper() == "AUTO":
+            return {
+                "pair_mode": "auto",
+                "scan_all_pairs": (chain_id == 42161 or len(supported_pairs) > 1),
+                "analyze_symbol": None if chain_id == 42161 else stored_symbol,
+                "active_symbol": stored_symbol,
+                "supported_pairs": supported_pairs,
+            }
+        return {
+            "pair_mode": "manual",
+            "scan_all_pairs": False,
+            "analyze_symbol": req_sym,
+            "active_symbol": req_sym,
+            "supported_pairs": supported_pairs,
+        }
+
+    if stored_pair_mode == "auto":
+        return {
+            "pair_mode": "auto",
+            "scan_all_pairs": (chain_id == 42161 or len(supported_pairs) > 1),
+            "analyze_symbol": None if chain_id == 42161 else stored_symbol,
+            "active_symbol": stored_symbol,
+            "supported_pairs": supported_pairs,
+        }
+
+    return {
+        "pair_mode": "manual",
+        "scan_all_pairs": False,
+        "analyze_symbol": stored_symbol,
+        "active_symbol": stored_symbol,
+        "supported_pairs": supported_pairs,
+    }
+
+
+def _apply_preferred_route(
+    market: Optional[Dict[str, Any]],
+    buy_dex: str = "",
+    sell_dex: str = "",
+    symbol: str = "",
+) -> None:
+    """If an explicit (buy_dex, sell_dex) route matches an evaluated opportunity, pin it as best_route."""
+    if not isinstance(market, dict) or not buy_dex or not sell_dex:
+        return
+    opps = market.get("opportunities") or []
+    for opp in opps:
+        if opp.get("buy_dex") == buy_dex and opp.get("sell_dex") == sell_dex:
+            if not symbol or opp.get("token_pair") == symbol:
+                market["best_route"] = opp
+                market["spread_usdt"] = opp.get("spread_usdt", market.get("spread_usdt", 0.0))
+                market["spread_pct"] = opp.get("spread_pct", market.get("spread_pct", 0.0))
+                market["is_profitable"] = opp.get("is_profitable", market.get("is_profitable", False))
+                market["net_profit_usdt"] = opp.get("net_profit_usdt", market.get("net_profit_usdt", 0.0))
+                market["token_pair"] = opp.get("token_pair", market.get("token_pair", ""))
+                return
+
+
 def run_auto_trader_cycle() -> Dict[str, Any]:
     """Execute one strictly isolated per-user background auto-trade cycle (MOCK + armed LIVE)."""
     if getattr(config, "GLOBAL_AUTO_TRADE_KILLSWITCH", False):
@@ -445,14 +560,8 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 skipped.append((uid, "INVALID_CONFIG"))
                 continue
 
-            raw_sym = str(user_settings.get("symbol") or "").strip()
-            if not raw_sym:
-                symbol_str = str(
-                    config.CHAIN_REGISTRY[cid].get("default_symbol")
-                    or getattr(config, "SYMBOL", "WETH/USDT")
-                ).strip()
-            else:
-                symbol_str = raw_sym
+            pair_sel = _resolve_pair_selection(cid, user_settings)
+            symbol_str = pair_sel["active_symbol"]
             if "/" not in symbol_str:
                 user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
                 skipped.append((uid, "INVALID_CONFIG"))
@@ -492,9 +601,17 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 custom_amount=req_amt,
                 chain_id=cid,
                 user_id=uid,
-                symbol=symbol_str,
+                symbol=pair_sel["analyze_symbol"],
                 trading_mode=user_mode,
+                scan_all_pairs=pair_sel["scan_all_pairs"],
             )
+            if pair_sel["pair_mode"] == "manual":
+                _apply_preferred_route(
+                    market,
+                    buy_dex=str(user_settings.get("preferred_buy_dex") or ""),
+                    sell_dex=str(user_settings.get("preferred_sell_dex") or ""),
+                    symbol=pair_sel["active_symbol"],
+                )
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
                 user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (NO PROFITABLE SPREAD)"
                 skipped.append((uid, "NO_PROFITABLE_OPPORTUNITY"))
@@ -1060,14 +1177,22 @@ def market_api():
                 parsed_amount = None
 
         req_symbol = request.args.get("symbol")
+        pair_sel = _resolve_pair_selection(target_cid, user_settings, requested_symbol=req_symbol)
         market = analyze_market(
             custom_amount=parsed_amount,
             chain_id=target_cid,
             user_id=uid,
-            symbol=req_symbol if req_symbol else (None if target_cid == 42161 else user_settings.get("symbol")),
+            symbol=pair_sel["analyze_symbol"],
             trading_mode=user_settings.get("trading_mode"),
-            scan_all_pairs=(True if (target_cid == 42161 and not req_symbol) else False),
+            scan_all_pairs=pair_sel["scan_all_pairs"],
         )
+        if not req_symbol and pair_sel["pair_mode"] == "manual":
+            _apply_preferred_route(
+                market,
+                buy_dex=str(user_settings.get("preferred_buy_dex") or ""),
+                sell_dex=str(user_settings.get("preferred_sell_dex") or ""),
+                symbol=pair_sel["active_symbol"],
+            )
         if not market:
             return jsonify({
                 "success": False,
@@ -1141,12 +1266,17 @@ def market_api():
 
         now_iso = utc_now_iso()
         now_ms = utc_now_ms()
+        effective_sym = (market.get("best_route") or {}).get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"]
         return jsonify({
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
             "timestamp": now_ms,
             "server_time_utc": now_iso,
             "server_timestamp_ms": now_ms,
+            "symbol": effective_sym,
+            "configured_symbol": pair_sel["active_symbol"],
+            "pair_mode": pair_sel["pair_mode"],
+            "supported_pairs": pair_sel["supported_pairs"],
             "data": market,
             "top_opportunities": market.get("top_opportunities") or (market.get("opportunities") or [])[:10],
             "wallet": wallet,
@@ -1246,17 +1376,22 @@ def verify_profit_api():
                 "message": router_reason,
             })
 
-        symbol_str = str(req_data.get("symbol") or user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+        req_sym_vp = str(req_data.get("symbol") or "").strip()
+        if req_sym_vp.upper() == "AUTO":
+            req_sym_vp = ""
+        pair_sel_vp = _resolve_pair_selection(active_chain_id, user_settings, requested_symbol=req_sym_vp or None)
+        symbol_str = str(req_sym_vp or pair_sel_vp["active_symbol"] or getattr(config, "SYMBOL", "WETH/USDT"))
         parts = symbol_str.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
 
         # Fresh quote from all DEXes
         from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
-        from arbitrage import _calculate_net_profit
+        from arbitrage import _calculate_net_profit, _resolve_eth_ref_price
 
+        vp_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
         try:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=active_chain_id)
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=active_chain_id, trading_mode=vp_mode)
         except Exception as exc:
             return jsonify({
                 "is_profitable": False,
@@ -1274,19 +1409,28 @@ def verify_profit_api():
                 "message": fail_reason,
             })
 
-        # Find the best buy/sell pair
+        # Find the best buy/sell pair (or requested DEX route if specified)
         best_net = None
         best_result = None
         best_buy_dex = None
         best_sell_dex = None
 
-        avg_eth_price = sum(q["spot_price"] for q in quotes.values()) / len(quotes)
+        avg_eth_price = (
+            sum(q["spot_price"] for q in quotes.values()) / len(quotes)
+            if base_sym.upper() in ("WETH", "ETH")
+            else float(_resolve_eth_ref_price(active_chain_id, base_sym=base_sym))
+        )
         gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_chain_id)
         gas_gwei = gas_info["gas_price_gwei"]
+
+        req_buy_dex = str(req_data.get("buy_dex") or user_settings.get("preferred_buy_dex") or "").strip()
+        req_sell_dex = str(req_data.get("sell_dex") or user_settings.get("preferred_sell_dex") or "").strip()
 
         for buy_dex, buy_q in quotes.items():
             for sell_dex, sell_q in quotes.items():
                 if buy_dex == sell_dex:
+                    continue
+                if req_buy_dex and req_sell_dex and (buy_dex != req_buy_dex or sell_dex != req_sell_dex):
                     continue
                 if sell_q["spot_price"] <= buy_q["spot_price"]:
                     continue
@@ -1317,6 +1461,7 @@ def verify_profit_api():
 
         return jsonify({
             "is_profitable": True,
+            "symbol": symbol_str,
             "buy_dex": best_buy_dex,
             "sell_dex": best_sell_dex,
             "chain_id": active_chain_id,
@@ -1920,13 +2065,29 @@ def manual_trade_api():
                 "message": router_reason
             }), 400
 
+        req_trade_symbol = str(req_data.get("symbol") or "").strip()
+        pair_sel_trade = _resolve_pair_selection(
+            active_cid,
+            user_settings,
+            requested_symbol=req_trade_symbol or None,
+        )
         market = analyze_market(
             custom_amount=custom_amount,
             chain_id=active_cid,
             user_id=uid,
-            symbol=user_settings.get("symbol"),
+            symbol=pair_sel_trade["analyze_symbol"],
             trading_mode=mode,
+            scan_all_pairs=pair_sel_trade["scan_all_pairs"],
         )
+        req_buy_dex = str(req_data.get("buy_dex") or (user_settings.get("preferred_buy_dex") if pair_sel_trade["pair_mode"] == "manual" else "") or "").strip()
+        req_sell_dex = str(req_data.get("sell_dex") or (user_settings.get("preferred_sell_dex") if pair_sel_trade["pair_mode"] == "manual" else "") or "").strip()
+        if req_buy_dex and req_sell_dex:
+            _apply_preferred_route(
+                market,
+                buy_dex=req_buy_dex,
+                sell_dex=req_sell_dex,
+                symbol=pair_sel_trade["active_symbol"] if req_trade_symbol.upper() != "AUTO" else "",
+            )
         if not market:
             return jsonify({"success": False, "message": "Unable to fetch on-chain DEX reserves."}), 503
 
@@ -2273,19 +2434,40 @@ def simulate_trade_api():
         user_settings = load_all_bot_settings(user_id=uid)
         req_data = request.get_json(silent=True) or {}
         custom_amount = float(req_data.get("trade_amount", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
-        market = analyze_market(custom_amount=custom_amount, chain_id=int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161))))
+        sim_cid = int(req_data.get("chain_id") or user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        if sim_cid not in config.CHAIN_REGISTRY:
+            sim_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        sim_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
+        req_sim_sym = str(req_data.get("symbol") or "").strip()
+        pair_sel_sim = _resolve_pair_selection(sim_cid, user_settings, requested_symbol=req_sim_sym or None)
+        market = analyze_market(
+            custom_amount=custom_amount,
+            chain_id=sim_cid,
+            user_id=uid,
+            symbol=pair_sel_sim["analyze_symbol"],
+            trading_mode=sim_mode,
+            scan_all_pairs=pair_sel_sim["scan_all_pairs"],
+        )
         if not market:
             return jsonify({"success": False, "message": "Could not scan DEX pools."}), 503
 
+        req_buy_dex = str(req_data.get("buy_dex") or (user_settings.get("preferred_buy_dex") if pair_sel_sim["pair_mode"] == "manual" else "") or "").strip()
+        req_sell_dex = str(req_data.get("sell_dex") or (user_settings.get("preferred_sell_dex") if pair_sel_sim["pair_mode"] == "manual" else "") or "").strip()
+        if req_buy_dex and req_sell_dex:
+            _apply_preferred_route(market, buy_dex=req_buy_dex, sell_dex=req_sell_dex)
+
         best = market.get("best_route", {})
         plan = {
-            "buy_dex": req_data.get("buy_dex", best.get("buy_dex", "Uniswap_V2")),
-            "sell_dex": req_data.get("sell_dex", best.get("sell_dex", "SushiSwap_V2")),
+            "symbol": best.get("token_pair") or pair_sel_sim["active_symbol"],
+            "buy_dex": req_buy_dex or best.get("buy_dex", "Uniswap_V2"),
+            "sell_dex": req_sell_dex or best.get("sell_dex", "SushiSwap_V2"),
             "amount_in": custom_amount,
             "gross_return_usdt": best.get("gross_return_usdt", custom_amount + 1.0),
             "net_profit_usdt": best.get("net_profit_usdt", 0.50),
         }
         sim = simulate_atomic_arbitrage(plan)
+        if isinstance(sim, dict):
+            sim.setdefault("symbol", plan["symbol"])
         return jsonify(sim)
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
@@ -2312,16 +2494,8 @@ def wallet_api():
             except (ValueError, TypeError):
                 pass
 
-        from dex_engine import get_all_dex_quotes
-        sym = user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))
-        parts = sym.split("/")
-        base_sym = parts[0] if len(parts) > 0 else "WETH"
-        quote_sym = parts[1] if len(parts) > 1 else "USDT"
-        try:
-            quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=cid)
-            eth_price = list(quotes.values())[0]["spot_price"] if quotes else 3000.0
-        except Exception:
-            eth_price = 3000.0
+        from arbitrage import _resolve_eth_ref_price
+        eth_price = float(_resolve_eth_ref_price(cid, base_sym="WETH"))
         wallet = get_wallet_balances(eth_price, wallet_address=user_addr or None, chain_id=cid, user_id=uid)
         return jsonify({"success": True, "wallet": wallet})
     except Exception as exc:
@@ -2543,6 +2717,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
     eff_mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
     resolved_contract = resolve_user_contract_address(user_settings, cid) if user_settings else str(getattr(config, "ARBITRAGE_CONTRACT_ADDRESS", ""))
 
+    pair_sel = _resolve_pair_selection(cid, user_settings)
     return {
         "auto_trade": bool(user_settings.get("auto_trade", False)),
         "auto_trade_enabled": bool(user_settings.get("auto_trade", False)),
@@ -2558,7 +2733,11 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "max_price_impact_pct": float(user_settings.get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.00))),
         "max_gas_price_gwei": getattr(config, "MAX_GAS_PRICE_GWEI", 50.0),
         "cooldown": getattr(config, "AUTO_TRADE_COOLDOWN", 15),
-        "symbol": str(user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDT"))),
+        "symbol": pair_sel["active_symbol"],
+        "pair_mode": pair_sel["pair_mode"],
+        "supported_pairs": pair_sel["supported_pairs"],
+        "preferred_buy_dex": str(user_settings.get("preferred_buy_dex") or ""),
+        "preferred_sell_dex": str(user_settings.get("preferred_sell_dex") or ""),
         "supported_dexes": config.SUPPORTED_DEXES,
         "rpc_url": str(user_settings.get("rpc_url", chain_info.get("rpc_url", config.RPC_URL))),
         "chain_id": cid,
@@ -2718,8 +2897,32 @@ def settings_api():
                 save_bot_setting("contract_address", clean_contract, user_id=uid)
                 save_user_contract_address(target_cid, clean_contract, user_id=uid)
 
+            if "pair_mode" in data and str(data["pair_mode"]).strip().lower() in ("auto", "manual"):
+                pm_val = str(data["pair_mode"]).strip().lower()
+                save_bot_setting("pair_mode", pm_val, user_id=uid)
+                if pm_val == "auto":
+                    save_bot_setting("preferred_buy_dex", "", user_id=uid)
+                    save_bot_setting("preferred_sell_dex", "", user_id=uid)
+
             if "symbol" in data and data["symbol"]:
-                save_bot_setting("symbol", str(data["symbol"]).strip(), user_id=uid)
+                req_s = str(data["symbol"]).strip()
+                if req_s.upper() == "AUTO":
+                    save_bot_setting("pair_mode", "auto", user_id=uid)
+                    save_bot_setting("preferred_buy_dex", "", user_id=uid)
+                    save_bot_setting("preferred_sell_dex", "", user_id=uid)
+                elif "/" in req_s:
+                    save_bot_setting("symbol", req_s, user_id=uid)
+                    if "pair_mode" not in data:
+                        save_bot_setting("pair_mode", "manual", user_id=uid)
+                    if "buy_dex" not in data:
+                        save_bot_setting("preferred_buy_dex", "", user_id=uid)
+                    if "sell_dex" not in data:
+                        save_bot_setting("preferred_sell_dex", "", user_id=uid)
+
+            if "buy_dex" in data:
+                save_bot_setting("preferred_buy_dex", str(data.get("buy_dex") or "").strip(), user_id=uid)
+            if "sell_dex" in data:
+                save_bot_setting("preferred_sell_dex", str(data.get("sell_dex") or "").strip(), user_id=uid)
 
             return jsonify({
                 "success": True,
@@ -2756,13 +2959,23 @@ def switch_chain_api():
             }), 400
 
         chain_info = config.CHAIN_REGISTRY[chain_id]
+        prev_settings = load_all_bot_settings(user_id=uid)
         save_bot_setting("chain_id", chain_id, user_id=uid)
         save_bot_setting("rpc_url", chain_info["rpc_url"], user_id=uid)
         save_bot_setting("live_trading_armed", False, user_id=uid)
+        supported_pairs = _get_chain_supported_pairs(chain_id)
+        prev_sym = str(prev_settings.get("symbol") or "").strip()
+        chain_default_sym = str(chain_info.get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+        if not prev_sym or (supported_pairs and prev_sym not in supported_pairs):
+            save_bot_setting("symbol", chain_default_sym, user_id=uid)
+        save_bot_setting("pair_mode", "auto" if chain_id == 42161 else "manual", user_id=uid)
+        save_bot_setting("preferred_buy_dex", "", user_id=uid)
+        save_bot_setting("preferred_sell_dex", "", user_id=uid)
         user_settings_now = load_all_bot_settings(user_id=uid)
         resolved_contract = resolve_user_contract_address(user_settings_now, chain_id)
         save_bot_setting("contract_address", resolved_contract, user_id=uid)
         user_execution_statuses[uid] = get_engine_status(chain_id, user_id=uid)
+        pair_sel_after = _resolve_pair_selection(chain_id, user_settings_now)
 
         return jsonify({
             "success": True,
@@ -2770,6 +2983,9 @@ def switch_chain_api():
             "chain": chain_info,
             "chain_id": chain_id,
             "contract_address": resolved_contract,
+            "symbol": pair_sel_after["active_symbol"],
+            "pair_mode": pair_sel_after["pair_mode"],
+            "supported_pairs": supported_pairs,
         })
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
@@ -3079,11 +3295,27 @@ def pnl_api():
 def all_pairs_api():
     """Scan all liquid pairs on the active blockchain and identify the highest spread."""
     try:
+        uid = _resolve_optional_user_id()
+        user_settings = load_all_bot_settings(user_id=uid) if uid else {}
         client_chain_id = request.args.get("chain_id")
-        active_chain_id = int(client_chain_id) if client_chain_id and int(client_chain_id) in config.CHAIN_REGISTRY else getattr(config, "CHAIN_ID", 11155111)
+        if client_chain_id and int(client_chain_id) in config.CHAIN_REGISTRY:
+            active_chain_id = int(client_chain_id)
+        elif user_settings.get("chain_id") and int(user_settings.get("chain_id")) in config.CHAIN_REGISTRY:
+            active_chain_id = int(user_settings.get("chain_id"))
+        else:
+            active_chain_id = getattr(config, "CHAIN_ID", 42161)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
         tokens = chain_info.get("tokens", {})
-        target_pairs = list(chain_info.get("pairs", ["WETH/USDT", "WETH/USDC"]))
+        target_pairs = list(chain_info.get("supported_pairs") or chain_info.get("pairs") or ["WETH/USDT", "WETH/USDC"])
+        for extra_p in chain_info.get("pairs", []):
+            if extra_p not in target_pairs:
+                target_pairs.append(extra_p)
+
+        pair_sel = _resolve_pair_selection(active_chain_id, user_settings)
+        active_pair = pair_sel["active_symbol"]
+        pair_mode = pair_sel["pair_mode"]
+        scan_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 10.0))) if user_settings else 100.0
+        scan_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper() if user_settings else None
 
         results = []
         best_overall = None
@@ -3098,7 +3330,7 @@ def all_pairs_api():
                 return None
             try:
                 from dex_engine import get_all_dex_quotes
-                quotes = get_all_dex_quotes(100.0, base_sym, quote_sym, chain_id=active_chain_id)
+                quotes = get_all_dex_quotes(scan_amt, base_sym, quote_sym, chain_id=active_chain_id, trading_mode=scan_mode)
                 if not quotes or len(quotes) < 2:
                     return None
                 prices = {k: v["spot_price"] for k, v in quotes.items() if v.get("spot_price", 0) > 0}
@@ -3110,24 +3342,26 @@ def all_pairs_api():
                 sell_p = prices[max_dex]
                 spread_val = sell_p - buy_p
                 spread_pct = (spread_val / buy_p) * 100.0 if buy_p > 0 else 0.0
+                price_dec = 4 if (buy_p < 10.0 and sell_p < 10.0) else 2
                 return {
                     "pair": pair_str,
                     "chain_id": active_chain_id,
-                    "chain_name": chain_info.get("name", "base"),
+                    "chain_name": chain_info.get("name", "arbitrum"),
                     "base": base_sym,
                     "quote": quote_sym,
                     "buy_dex": min_dex,
                     "sell_dex": max_dex,
-                    "buy_price": round(buy_p, 2),
-                    "sell_price": round(sell_p, 2),
-                    "spread_val": round(spread_val, 2),
-                    "spread_pct": round(spread_pct, 2),
-                    "is_active": (pair_str == getattr(config, "SYMBOL", "WETH/USDC")),
+                    "buy_price": round(buy_p, price_dec),
+                    "sell_price": round(sell_p, price_dec),
+                    "spread_val": round(spread_val, price_dec),
+                    "spread_pct": round(spread_pct, 3 if abs(spread_pct) < 1.0 else 2),
+                    "dex_count": len(prices),
+                    "is_active": False,
                 }
             except Exception:
                 return None
 
-        with ThreadPoolExecutor(max_workers=min(len(target_pairs), 4)) as executor:
+        with ThreadPoolExecutor(max_workers=min(max(len(target_pairs), 1), 4)) as executor:
             scanned = list(executor.map(_scan_one_pair, target_pairs))
 
         for pair_res in scanned:
@@ -3138,11 +3372,19 @@ def all_pairs_api():
                 highest_spread_pct = pair_res["spread_pct"]
                 best_overall = pair_res
 
+        for pair_res in results:
+            if pair_mode == "auto" and best_overall:
+                pair_res["is_active"] = (pair_res["pair"] == best_overall["pair"])
+            else:
+                pair_res["is_active"] = (pair_res["pair"] == active_pair)
+
         return jsonify({
             "success": True,
             "chain_id": active_chain_id,
-            "chain_name": chain_info.get("name", "base"),
-            "chain_label": chain_info.get("label", "Base L2 Mainnet"),
+            "chain_name": chain_info.get("name", "arbitrum"),
+            "chain_label": chain_info.get("label", "Arbitrum One"),
+            "active_symbol": active_pair,
+            "pair_mode": pair_mode,
             "pairs": results,
             "best_pair": best_overall,
             "timestamp": time.time() * 1000
@@ -3154,16 +3396,75 @@ def all_pairs_api():
 @app.route("/api/pair/switch", methods=["POST"])
 @require_user_auth
 def switch_pair_api():
-    """Quick-switch active trading pair for authenticated user."""
+    """Quick-switch active trading pair (or AUTO best-spread mode) for authenticated user."""
     try:
         uid = g.user_id
         data = request.get_json(silent=True) or {}
-        new_symbol = data.get("symbol", "").strip()
-        if not new_symbol or "/" not in new_symbol:
-            return jsonify({"success": False, "message": "Invalid pair format. Expected BASE/QUOTE."}), 400
+        user_settings = load_all_bot_settings(user_id=uid)
+        req_cid = data.get("chain_id")
+        try:
+            active_cid = int(req_cid) if req_cid is not None else int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        except (TypeError, ValueError):
+            active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
 
-        save_bot_setting("symbol", new_symbol, user_id=uid)
-        return jsonify({"success": True, "symbol": new_symbol, "message": f"Trading pair switched to {new_symbol}"})
+        if active_cid not in config.CHAIN_REGISTRY:
+            return jsonify({"success": False, "message": f"Unsupported chain ID: {active_cid}"}), 400
+
+        supported_pairs = _get_chain_supported_pairs(active_cid)
+        all_chain_pairs = [str(p) for p in config.CHAIN_REGISTRY[active_cid].get("pairs", [])]
+        valid_pairs = list(dict.fromkeys(supported_pairs + all_chain_pairs))
+
+        raw_symbol = str(data.get("symbol") or "").strip()
+        raw_mode = str(data.get("pair_mode") or "").strip().lower()
+        buy_dex = str(data.get("buy_dex") or "").strip()
+        sell_dex = str(data.get("sell_dex") or "").strip()
+
+        if raw_symbol.upper() == "AUTO" or raw_mode == "auto":
+            save_bot_setting("pair_mode", "auto", user_id=uid)
+            save_bot_setting("preferred_buy_dex", "", user_id=uid)
+            save_bot_setting("preferred_sell_dex", "", user_id=uid)
+            default_sym = str(config.CHAIN_REGISTRY[active_cid].get("default_symbol") or (supported_pairs[0] if supported_pairs else "WETH/USDT"))
+            if not user_settings.get("symbol"):
+                save_bot_setting("symbol", default_sym, user_id=uid)
+            updated = load_all_bot_settings(user_id=uid)
+            pair_sel = _resolve_pair_selection(active_cid, updated)
+            return jsonify({
+                "success": True,
+                "symbol": "AUTO",
+                "active_symbol": pair_sel["active_symbol"],
+                "pair_mode": "auto",
+                "preferred_buy_dex": "",
+                "preferred_sell_dex": "",
+                "supported_pairs": supported_pairs,
+                "settings": current_settings(user_id=uid),
+                "message": "Auto-Pair best-spread scanner enabled.",
+            })
+
+        if not raw_symbol or "/" not in raw_symbol:
+            return jsonify({"success": False, "message": "Invalid pair format. Expected BASE/QUOTE or AUTO."}), 400
+        if valid_pairs and raw_symbol not in valid_pairs:
+            return jsonify({
+                "success": False,
+                "message": f"Pair {raw_symbol} is not supported on {config.CHAIN_REGISTRY[active_cid].get('label', active_cid)}. Supported: {valid_pairs}",
+            }), 400
+
+        save_bot_setting("symbol", raw_symbol, user_id=uid)
+        save_bot_setting("pair_mode", "manual", user_id=uid)
+        save_bot_setting("preferred_buy_dex", buy_dex if (buy_dex and sell_dex) else "", user_id=uid)
+        save_bot_setting("preferred_sell_dex", sell_dex if (buy_dex and sell_dex) else "", user_id=uid)
+        # Clear arbitrage market cache entry? Not needed when cache is keyed per symbol/chain
+        route_note = f" ({buy_dex} -> {sell_dex})" if (buy_dex and sell_dex) else ""
+        return jsonify({
+            "success": True,
+            "symbol": raw_symbol,
+            "active_symbol": raw_symbol,
+            "pair_mode": "manual",
+            "preferred_buy_dex": buy_dex if (buy_dex and sell_dex) else "",
+            "preferred_sell_dex": sell_dex if (buy_dex and sell_dex) else "",
+            "supported_pairs": supported_pairs,
+            "settings": current_settings(user_id=uid),
+            "message": f"Trading pair switched to {raw_symbol}{route_note}",
+        })
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 

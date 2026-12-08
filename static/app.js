@@ -489,7 +489,7 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://polygon-bor-rpc.publicnode.com", "https://polygon-rpc.com"],
         nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDT", "WETH/USDC"]
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"]
     },
     42161: {
         id: 42161,
@@ -503,7 +503,7 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDT", "WETH/USDC"]
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"]
     },
     1: {
         id: 1,
@@ -583,7 +583,8 @@ const CLIENT_ROUTER_ADDRESSES = {
     },
     42161: { // Arbitrum One
         Uniswap_V2: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
-        SushiSwap_V2: "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506"
+        SushiSwap_V2: "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506",
+        PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb"
     },
     137: { // Polygon PoS
         Uniswap_V2: "0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff",
@@ -610,7 +611,8 @@ const CLIENT_FACTORY_ADDRESSES = {
     },
     42161: {
         Uniswap_V2: "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
-        SushiSwap_V2: "0xc35DADB65012eC5796536bD9864eD8773aBc74C4"
+        SushiSwap_V2: "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
+        PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E"
     },
     137: {
         Uniswap_V2: "0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32",
@@ -638,8 +640,32 @@ let priceSnapshots = [];
 const MAX_SNAPSHOTS = 30;
 
 let currentChainEpoch = 0;
+let currentPairEpoch = 0;
 let currentSelectedChainId = parseInt(safeStorage.getItem("userSelectedChainId") || "8453", 10);
 if (isNaN(currentSelectedChainId) || !SUPPORTED_CHAINS[currentSelectedChainId]) currentSelectedChainId = 8453;
+let currentSelectedSymbol = safeStorage.getItem("userSelectedSymbol") || "";
+let currentPairMode = safeStorage.getItem("userPairMode") || (currentSelectedChainId === 42161 ? "auto" : "manual");
+let currentSelectedRoute = null;
+
+function populatePairSelectors(chainId, activeSym, pairMode) {
+    const info = SUPPORTED_CHAINS[Number(chainId)] || SUPPORTED_CHAINS[42161] || SUPPORTED_CHAINS[8453];
+    const pairs = Array.isArray(info.pairs) && info.pairs.length ? info.pairs : ["WETH/USDC", "WETH/USDT"];
+    const sel = document.getElementById("headerPairSelect");
+    if (!sel) return;
+    const optsHtml = ['<option value="AUTO">⚡ AUTO (Best)</option>']
+        .concat(pairs.map(p => `<option value="${p}">${p}</option>`))
+        .join("");
+    if (sel.innerHTML !== optsHtml) {
+        sel.innerHTML = optsHtml;
+    }
+    const resolvedMode = pairMode || (Number(chainId) === 42161 ? "auto" : "manual");
+    const targetVal = resolvedMode === "auto"
+        ? "AUTO"
+        : (pairs.includes(activeSym) ? activeSym : (info.defaultPair || pairs[0]));
+    if (sel.value !== targetVal) {
+        sel.value = targetVal;
+    }
+}
 
 function getSelectedChain() {
     return SUPPORTED_CHAINS[currentSelectedChainId] || SUPPORTED_CHAINS[8453];
@@ -650,12 +676,23 @@ function invalidateAndResetChainUI(newChainId) {
     if (!SUPPORTED_CHAINS[chainIdNum]) return;
 
     currentChainEpoch++;
+    currentPairEpoch++;
     currentSelectedChainId = chainIdNum;
     safeStorage.setItem("userSelectedChainId", chainIdNum);
     latestMarketData = null;
 
     const chainInfo = SUPPORTED_CHAINS[chainIdNum];
     const shortUpper = (chainInfo.short || chainInfo.name).toUpperCase();
+    currentPairMode = (chainIdNum === 42161) ? "auto" : "manual";
+    currentSelectedSymbol = chainInfo.defaultPair || (chainIdNum === 8453 || chainIdNum === 84532 ? "WETH/USDC" : "WETH/USDT");
+    currentSelectedRoute = null;
+    safeStorage.setItem("userPairMode", currentPairMode);
+    safeStorage.setItem("userSelectedSymbol", currentSelectedSymbol);
+    populatePairSelectors(chainIdNum, currentSelectedSymbol, currentPairMode);
+    const topOppListEl = document.getElementById("topOpportunitiesList");
+    if (topOppListEl) {
+        topOppListEl.innerHTML = `<div style="font-size:11px; color:var(--text-muted);">Scanning ${chainInfo.name} opportunities...</div>`;
+    }
 
     // 1. Invalidate live ticker prices & gas
     setText("tickerUniswap", "--");
@@ -1278,11 +1315,14 @@ async function executeAutoOpportunity(bestRoute) {
 }
 
 let isFetchingMarket = false;
-async function fetchMarketData() {
-    if (isFetchingMarket) return;
+async function fetchMarketData(force = false) {
+    if (isFetchingMarket && !force) return;
     isFetchingMarket = true;
     const thisEpoch = currentChainEpoch;
+    const thisPairEpoch = currentPairEpoch;
     const thisChainId = currentSelectedChainId;
+    const thisPairMode = currentPairMode;
+    const thisSymbol = currentSelectedSymbol;
     const t0 = performance.now();
     try {
         const customInp = document.getElementById("customTradeInput");
@@ -1292,8 +1332,13 @@ async function fetchMarketData() {
         const params = new URLSearchParams();
         if (selectedTradeAmount) params.append("amount", selectedTradeAmount);
         if (metamaskAccount) params.append("address", metamaskAccount);
-        // Always pass user's explicitly selected network ID
+        // Always pass user's explicitly selected network ID & pair/mode
         params.append("chain_id", thisChainId);
+        if (thisPairMode === "auto") {
+            params.append("symbol", "AUTO");
+        } else if (thisSymbol) {
+            params.append("symbol", thisSymbol);
+        }
 
         const qs = params.toString();
         const url = `/api/market?${qs}`;
@@ -1302,7 +1347,11 @@ async function fetchMarketData() {
         AppTime.syncFromPayload(json);
 
         // Strict Race Condition & Epoch Guard:
-        if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId) {
+        if (
+            thisEpoch !== currentChainEpoch ||
+            thisChainId !== currentSelectedChainId ||
+            thisPairEpoch !== currentPairEpoch
+        ) {
             return;
         }
         if (!json.success || !json.data) {
@@ -1379,18 +1428,22 @@ function updateDashboardUI(payload) {
 
     // 1. Ticker bar
     const activeChainId = currentSelectedChainId;
-    const sym = payload.symbol || settings.symbol || (activeChainId === 8453 ? "WETH/USDC" : "WETH/USDT");
+    const effectivePairMode = payload.pair_mode || settings.pair_mode || currentPairMode;
+    const sym = best.token_pair || data.token_pair || payload.symbol || settings.symbol || (activeChainId === 8453 ? "WETH/USDC" : "WETH/USDT");
+    const configuredSym = payload.configured_symbol || settings.symbol || sym;
+    populatePairSelectors(activeChainId, configuredSym, effectivePairMode);
     setText("tickerUniLabel", `Uniswap V2 ${sym}`);
     setText("tickerSushiLabel", `SushiSwap V2 ${sym}`);
 
     const uniP = Number(prices["Uniswap_V2"] || 0);
     const sushiP = Number(prices["SushiSwap_V2"] || 0);
-    setText("tickerUniswap", uniP > 0 ? "$" + uniP.toFixed(2) : "--");
-    setText("tickerSushiSwap", sushiP > 0 ? "$" + sushiP.toFixed(2) : "--");
+    const tickerDec = ((uniP > 0 && uniP < 10) || (sushiP > 0 && sushiP < 10) || sym === "USDC/USDT") ? 4 : 2;
+    setText("tickerUniswap", uniP > 0 ? "$" + uniP.toFixed(tickerDec) : "--");
+    setText("tickerSushiSwap", sushiP > 0 ? "$" + sushiP.toFixed(tickerDec) : "--");
 
     if (best.spread_usdt !== undefined) {
         const sign = best.spread_usdt >= 0 ? "+" : "";
-        setText("tickerSpread", `${sign}$${best.spread_usdt.toFixed(2)} (${sign}${best.spread_pct.toFixed(2)}%)`);
+        setText("tickerSpread", `${sign}$${Number(best.spread_usdt).toFixed(tickerDec)} (${sign}${Number(best.spread_pct || 0).toFixed(2)}%)`);
     }
     if (data.gas_price_gwei !== undefined) {
         const gwei = Number(data.gas_price_gwei);
@@ -1686,6 +1739,13 @@ function updateDashboardUI(payload) {
         }
     }
 
+    renderTopOpportunitiesList(
+        payload.top_opportunities || data.top_opportunities || [],
+        effectivePairMode,
+        sym,
+        best
+    );
+
     // 6. Prices Tab pool cards & Liquidity Depth Ratio Gauge
     const uniRes = reserves["Uniswap_V2"] || {};
     const sushiRes = reserves["SushiSwap_V2"] || {};
@@ -1693,11 +1753,11 @@ function updateDashboardUI(payload) {
     setText("uniChainLabel", `(${activeChainInfo.short})`);
     setText("sushiChainLabel", `(${activeChainInfo.short})`);
 
-    setText("uniSpotPrice", uniP > 0 ? `$${uniP.toFixed(2)}` : "--");
+    setText("uniSpotPrice", uniP > 0 ? `$${uniP.toFixed(tickerDec)}` : "--");
     setText("uniResBase", `${Number(uniRes.base_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}`);
     setText("uniResQuote", `$${Number(uniRes.quote_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}`);
 
-    setText("sushiSpotPrice", sushiP > 0 ? `$${sushiP.toFixed(2)}` : "--");
+    setText("sushiSpotPrice", sushiP > 0 ? `$${sushiP.toFixed(tickerDec)}` : "--");
     setText("sushiResBase", `${Number(sushiRes.base_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}`);
     setText("sushiResQuote", `$${Number(sushiRes.quote_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}`);
 
@@ -2013,10 +2073,20 @@ function onCustomAmountChange() {
 async function simulateCurrentTrade() {
     showExecModal("Simulating Atomic DEX Arbitrage", "Simulating on-chain transaction via Web3 RPC...");
     try {
+        const activeBest = latestMarketData?.best_route || latestMarketData?.data?.best_route || {};
+        const tradeSym = currentPairMode === "auto"
+            ? (activeBest.token_pair || "AUTO")
+            : (currentSelectedSymbol || activeBest.token_pair || "");
         const res = await fetch("/api/trade/simulate", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ trade_amount: selectedTradeAmount })
+            body: JSON.stringify({
+                trade_amount: selectedTradeAmount,
+                chain_id: currentSelectedChainId,
+                symbol: tradeSym,
+                buy_dex: currentSelectedRoute?.buy_dex || activeBest.buy_dex || "",
+                sell_dex: currentSelectedRoute?.sell_dex || activeBest.sell_dex || "",
+            })
         });
         const json = await res.json();
         const body = document.getElementById("execModalBody");
@@ -2051,7 +2121,9 @@ async function executeCurrentTrade() {
         const amt = (customInp && parseFloat(customInp.value) > 0) ? parseFloat(customInp.value) : (selectedTradeAmount || 10.0);
         try {
             const targetChainId = currentSelectedChainId || 8453;
-            const res = await fetch(`/api/market?amount=${amt}&chain_id=${targetChainId}${metamaskAccount ? `&address=${metamaskAccount}` : ''}`);
+            const symParam = currentPairMode === "auto" ? "AUTO" : currentSelectedSymbol;
+            const symQs = symParam ? `&symbol=${encodeURIComponent(symParam)}` : "";
+            const res = await fetch(`/api/market?amount=${amt}&chain_id=${targetChainId}${symQs}${metamaskAccount ? `&address=${metamaskAccount}` : ''}`);
             const json = await res.json();
             if (json.success && json.data) {
                 latestMarketData = {
@@ -2152,12 +2224,20 @@ async function executeCurrentTrade() {
                 tradeAmtToSend = Math.max(0.0001, Math.floor(avail * 0.95 * 10000) / 10000);
             }
         }
+        const activeRoute = currentSelectedRoute || bestRoute || {};
+        const tradeSymbol = currentPairMode === "auto"
+            ? (activeRoute.token_pair || "AUTO")
+            : (currentSelectedSymbol || activeRoute.token_pair || "");
         const res = await fetch("/api/trade", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 trade_amount: tradeAmtToSend,
-                wallet_address: metamaskAccount
+                wallet_address: metamaskAccount,
+                chain_id: currentSelectedChainId,
+                symbol: tradeSymbol,
+                buy_dex: activeRoute.buy_dex || "",
+                sell_dex: activeRoute.sell_dex || "",
             })
         });
         const json = await res.json();
@@ -2577,6 +2657,24 @@ async function loadSettings() {
             currentSelectedChainId = Number(s.chain_id);
             invalidateAndResetChainUI(currentSelectedChainId);
         }
+        const serverCid = Number(currentSelectedChainId || s.chain_id || 42161);
+        const serverPairMode = s.pair_mode || (serverCid === 42161 ? "auto" : "manual");
+        if (s.symbol) {
+            currentSelectedSymbol = s.symbol;
+            safeStorage.setItem("userSelectedSymbol", s.symbol);
+        }
+        currentPairMode = serverPairMode;
+        safeStorage.setItem("userPairMode", serverPairMode);
+        if (s.preferred_buy_dex && s.preferred_sell_dex) {
+            currentSelectedRoute = {
+                token_pair: s.symbol || "",
+                buy_dex: s.preferred_buy_dex,
+                sell_dex: s.preferred_sell_dex,
+            };
+        } else {
+            currentSelectedRoute = null;
+        }
+        populatePairSelectors(serverCid, currentSelectedSymbol, currentPairMode);
 
         if (s.wallet_address && s.wallet_address.startsWith("0x") && s.wallet_address.length === 42 && !metamaskAccount) {
             const chainHex = "0x" + Number(currentSelectedChainId || s.chain_id || 42161).toString(16);
@@ -3234,6 +3332,16 @@ async function selectNetwork(chainId, event) {
             showToast(`Selected Network: ${json.chain.label}`, "success");
             setValue("headerChainSelect", id);
             setValue("cfgChainId", id);
+            if (json.symbol) {
+                currentSelectedSymbol = json.symbol;
+                safeStorage.setItem("userSelectedSymbol", json.symbol);
+            }
+            if (json.pair_mode) {
+                currentPairMode = json.pair_mode;
+                safeStorage.setItem("userPairMode", json.pair_mode);
+            }
+            currentSelectedRoute = null;
+            populatePairSelectors(id, currentSelectedSymbol, currentPairMode);
             if (json.chain.rpc_url) setValue("cfgRpcUrl", json.chain.rpc_url);
             if (json.contract_address !== undefined) {
                 setValue("cfgContractAddress", json.contract_address || "");
@@ -4114,14 +4222,15 @@ function closeMetaMaskModal() {
 // ============================================================
 
 let isFetchingMultiPair = false;
-async function fetchMultiPairData() {
-    if (isFetchingMultiPair) return;
+async function fetchMultiPairData(force = false) {
+    if (isFetchingMultiPair && !force) return;
     const grid = document.getElementById("multiPairGrid");
     if (!grid) return;
-    if (currentTab !== "pools" && currentTab !== "dashboard") return;
+    if (!force && currentTab !== "pools" && currentTab !== "dashboard") return;
 
     isFetchingMultiPair = true;
     const thisEpoch = currentChainEpoch;
+    const thisPairEpoch = currentPairEpoch;
     const thisChainId = currentSelectedChainId;
 
     try {
@@ -4129,7 +4238,11 @@ async function fetchMultiPairData() {
         const data = await res.json();
 
         // Strict Race Condition & Epoch Guard:
-        if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId) {
+        if (
+            thisEpoch !== currentChainEpoch ||
+            thisChainId !== currentSelectedChainId ||
+            thisPairEpoch !== currentPairEpoch
+        ) {
             return;
         }
         if (!data.success || !data.pairs) return;
@@ -4155,9 +4268,13 @@ async function fetchMultiPairData() {
             const cardId = "pair_card_" + p.pair.replace("/", "_");
             const isBest = data.best_pair && data.best_pair.pair === p.pair;
             const spreadSign = p.spread_val >= 0 ? "+" : "";
-            const borderColor = p.is_active ? "var(--action-color)" : (isBest ? "var(--profit-color)" : "var(--border)");
-            const badgeHtml = p.is_active 
-                ? '<span class="badge badge-blue" style="position:absolute; top:8px; right:8px; font-size:10px;">ACTIVE PAIR</span>' 
+            const pDec = (Number(p.buy_price || 0) < 10 && Number(p.sell_price || 0) < 10) || p.pair === "USDC/USDT" ? 4 : 2;
+            const isSelectedActive = currentPairMode === "manual"
+                ? (currentSelectedSymbol === p.pair)
+                : Boolean(p.is_active || isBest);
+            const borderColor = isSelectedActive ? "var(--action-color)" : (isBest ? "var(--profit-color)" : "var(--border)");
+            const badgeHtml = isSelectedActive
+                ? `<span class="badge badge-blue" style="position:absolute; top:8px; right:8px; font-size:10px;">${currentPairMode === "auto" ? "AUTO ACTIVE" : "ACTIVE PAIR"}</span>`
                 : (isBest ? '<span class="badge badge-green" style="position:absolute; top:8px; right:8px; font-size:10px;">TOP SPREAD</span>' : '');
 
             const card = document.createElement("div");
@@ -4176,14 +4293,14 @@ async function fetchMultiPairData() {
                     <span style="font-size:10px; color:var(--text-muted); background:rgba(255,255,255,0.06); padding:1px 5px; border-radius:4px;">${chainInfo.short}</span>
                 </div>
                 <div style="margin: 8px 0;">
-                    <div style="font-size:11px; color:var(--text-muted);">Buy: ${p.buy_dex.replace("_", " ")} ($${Number(p.buy_price || 0).toFixed(2)})</div>
-                    <div style="font-size:11px; color:var(--text-muted);">Sell: ${p.sell_dex.replace("_", " ")} ($${Number(p.sell_price || 0).toFixed(2)})</div>
+                    <div style="font-size:11px; color:var(--text-muted);">Buy: ${p.buy_dex.replace("_", " ")} ($${Number(p.buy_price || 0).toFixed(pDec)})</div>
+                    <div style="font-size:11px; color:var(--text-muted);">Sell: ${p.sell_dex.replace("_", " ")} ($${Number(p.sell_price || 0).toFixed(pDec)})</div>
                 </div>
                 <h3 style="font-size:16px; color:${p.spread_val >= 0 ? "var(--profit-color)" : "var(--loss-color)"}; margin-bottom:4px; font-variant-numeric:tabular-nums;">
-                    ${spreadSign}$${Number(p.spread_val || 0).toFixed(2)} (${spreadSign}${Number(p.spread_pct || 0).toFixed(2)}%)
+                    ${spreadSign}$${Number(p.spread_val || 0).toFixed(pDec)} (${spreadSign}${Number(p.spread_pct || 0).toFixed(2)}%)
                 </h3>
                 <button class="btn btn-secondary" style="width:100%; font-size:11px; padding:4px; margin-top:6px;">
-                    ${p.is_active ? "Active" : "Switch to " + p.pair}
+                    ${isSelectedActive ? "Active (" + p.pair + ")" : "Switch to " + p.pair}
                 </button>
             `;
 
@@ -4196,19 +4313,108 @@ async function fetchMultiPairData() {
     }
 }
 
-async function quickSwitchPair(pair) {
+function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
+    const listEl = document.getElementById("topOpportunitiesList");
+    const badgeEl = document.getElementById("topOppModeBadge");
+    if (badgeEl) {
+        if (pairMode === "auto") {
+            badgeEl.innerText = "AUTO BEST";
+            badgeEl.className = "badge badge-green";
+        } else {
+            badgeEl.innerText = `PINNED: ${activeSym}`;
+            badgeEl.className = "badge badge-blue";
+        }
+    }
+    if (!listEl) return;
+    if (!Array.isArray(opps) || opps.length === 0) {
+        listEl.innerHTML = `<div style="font-size:11px; color:var(--text-muted);">No ranked DEX routes available yet.</div>`;
+        return;
+    }
+    listEl.innerHTML = opps.slice(0, 8).map((opp, idx) => {
+        const pair = opp.token_pair || activeSym;
+        const buyDex = opp.buy_dex || "";
+        const sellDex = opp.sell_dex || "";
+        const netP = Number(opp.net_profit_usdt || 0);
+        const spreadPct = Number(opp.spread_pct || 0);
+        const isCurrent = Boolean(
+            bestRoute &&
+            bestRoute.token_pair === pair &&
+            bestRoute.buy_dex === buyDex &&
+            bestRoute.sell_dex === sellDex
+        );
+        const profColor = netP > 0 ? "var(--profit-color)" : "var(--text-muted)";
+        const borderStyle = isCurrent ? "1px solid #38bdf8" : "1px solid rgba(148,163,184,0.18)";
+        const bgStyle = isCurrent ? "rgba(56,189,248,0.12)" : "rgba(30,41,59,0.5)";
+        return `
+            <div onclick="selectOpportunity('${pair}', '${buyDex}', '${sellDex}')"
+                 style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; border:${borderStyle}; background:${bgStyle}; cursor:pointer; font-size:11px;">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                    <span style="color:var(--text-muted); font-weight:700;">#${idx + 1}</span>
+                    <strong style="color:var(--text-bright);">${pair}</strong>
+                    <span style="color:var(--accent-cyan); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")}</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-family:var(--font-mono);">
+                    <span style="color:${profColor}; font-weight:700;">${netP >= 0 ? "+" : ""}$${netP.toFixed(4)}</span>
+                    <span style="color:var(--text-muted); font-size:10px;">(${spreadPct >= 0 ? "+" : ""}${spreadPct.toFixed(2)}%)</span>
+                </div>
+            </div>
+        `;
+    }).join("");
+}
+
+async function selectOpportunity(pair, buyDex, sellDex) {
+    return quickSwitchPair(pair, buyDex, sellDex);
+}
+
+async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
+    const rawPair = String(pair || "").trim();
+    if (!rawPair) return;
+    currentPairEpoch++;
+    const thisPairEpoch = currentPairEpoch;
+    const isAuto = rawPair.toUpperCase() === "AUTO";
+
+    if (isAuto) {
+        currentPairMode = "auto";
+        currentSelectedRoute = null;
+        safeStorage.setItem("userPairMode", "auto");
+        populatePairSelectors(currentSelectedChainId, currentSelectedSymbol, "auto");
+        showToast("Switching to AUTO best-spread multi-pair scanner...", "info");
+    } else {
+        currentPairMode = "manual";
+        currentSelectedSymbol = rawPair;
+        currentSelectedRoute = (buyDex && sellDex)
+            ? { token_pair: rawPair, buy_dex: buyDex, sell_dex: sellDex }
+            : null;
+        safeStorage.setItem("userPairMode", "manual");
+        safeStorage.setItem("userSelectedSymbol", rawPair);
+        populatePairSelectors(currentSelectedChainId, rawPair, "manual");
+        setText("tickerUniLabel", `Uniswap V2 ${rawPair}`);
+        setText("tickerSushiLabel", `SushiSwap V2 ${rawPair}`);
+        showToast(`Switching trading pair to ${rawPair}${buyDex && sellDex ? ` (${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")})` : ""}...`, "info");
+    }
+
     try {
-        showToast(`Switching trading pair to ${pair}...`, "info");
         const res = await fetch("/api/pair/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ symbol: pair })
+            body: JSON.stringify({
+                symbol: isAuto ? "AUTO" : rawPair,
+                pair_mode: isAuto ? "auto" : "manual",
+                chain_id: currentSelectedChainId,
+                buy_dex: isAuto ? "" : (buyDex || ""),
+                sell_dex: isAuto ? "" : (sellDex || ""),
+            })
         });
         const data = await res.json();
+        if (thisPairEpoch !== currentPairEpoch) return;
         if (data.success) {
-            showToast(`Trading pair switched to ${pair}`, "success");
-            fetchMarketData();
-            fetchMultiPairData();
+            if (!isAuto && data.symbol) {
+                currentSelectedSymbol = data.symbol;
+                safeStorage.setItem("userSelectedSymbol", data.symbol);
+            }
+            showToast(data.message || `Trading pair updated`, "success");
+            fetchMarketData(true);
+            fetchMultiPairData(true);
         } else {
             showToast(data.message || "Failed to switch pair", "error");
         }
@@ -4253,7 +4459,11 @@ async function executeMockPipelineTrade(route, targetChainInfo) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 trade_amount: tradeAmt,
-                wallet_address: metamaskAccount || "0x9cb6b2c1205a16ba947b783ed99569234decfcc0"
+                wallet_address: metamaskAccount || "0x9cb6b2c1205a16ba947b783ed99569234decfcc0",
+                chain_id: currentSelectedChainId,
+                symbol: route?.token_pair || (currentPairMode === "auto" ? "AUTO" : currentSelectedSymbol),
+                buy_dex: route?.buy_dex || currentSelectedRoute?.buy_dex || "",
+                sell_dex: route?.sell_dex || currentSelectedRoute?.sell_dex || "",
             })
         });
         const json = await res.json();
@@ -4408,12 +4618,23 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             return;
         }
 
-        // Select quote token based on chain & available wallet balance
+        // Select quote & base tokens from active route pair (supports WETH/USDC, WETH/USDT, USDC/USDT)
+        const activeRoutePair = route.token_pair || (currentPairMode === "manual" ? currentSelectedSymbol : "") || latestMarketData?.symbol || "";
+        const [routeBaseSym, routeQuoteSym] = (activeRoutePair && activeRoutePair.includes("/"))
+            ? activeRoutePair.split("/")
+            : ["WETH", ""];
         let tokenInMeta = null;
         let availStable = 0;
         let tokenSymbol = "USDT";
 
-        if (targetChainId === 8453 || targetChainId === 84532) {
+        if (routeQuoteSym && tokens[routeQuoteSym]) {
+            tokenInMeta = tokens[routeQuoteSym];
+            tokenSymbol = routeQuoteSym;
+            if (routeQuoteSym === "USDC") availStable = Number(clientWalletBalances.usdc || 0);
+            else if (routeQuoteSym === "USDbC") availStable = Number(clientWalletBalances.usdbc || 0);
+            else if (routeQuoteSym === "USDT") availStable = Number(clientWalletBalances.usdt || 0);
+            else availStable = Number(clientWalletBalances[routeQuoteSym.toLowerCase()] || 0);
+        } else if (targetChainId === 8453 || targetChainId === 84532) {
             if ((clientWalletBalances.usdc || 0) > 0 && tokens.USDC) {
                 tokenInMeta = tokens.USDC;
                 availStable = clientWalletBalances.usdc;
@@ -4432,7 +4653,6 @@ async function executeMetaMaskOnChainTrade(options = {}) {
                 tokenSymbol = "USDC";
             }
         } else if (targetChainId === 11155111) {
-            // Sepolia: Select stable token from active trading symbol or wallet balances
             const activePair = latestMarketData?.symbol || "WETH/USDC";
             const quoteSymbol = activePair.split("/")[1] || "USDC";
             if (quoteSymbol === "USDC" && tokens.USDC) {
@@ -4472,7 +4692,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             }
         }
 
-        const tokenOutMeta = tokens.WETH;
+        const tokenOutMeta = (routeBaseSym && tokens[routeBaseSym]) ? tokens[routeBaseSym] : tokens.WETH;
         if (!tokenInMeta || !tokenOutMeta) {
             renderExecutionResult({
                 success: false,
@@ -4514,7 +4734,10 @@ async function executeMetaMaskOnChainTrade(options = {}) {
                 body: JSON.stringify({
                     trade_amount: tradeAmt,
                     chain_id: targetChainId,
-                    wallet_address: metamaskAccount
+                    wallet_address: metamaskAccount,
+                    symbol: activeRoutePair || (currentPairMode === "manual" ? currentSelectedSymbol : ""),
+                    buy_dex: route.buy_dex || currentSelectedRoute?.buy_dex || "",
+                    sell_dex: route.sell_dex || currentSelectedRoute?.sell_dex || "",
                 })
             });
             verifyProfitData = await verifyProfitRes.json();

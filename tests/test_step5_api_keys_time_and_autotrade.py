@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=2.9", html_src)
+        self.assertIn("?v=3.0", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -656,6 +656,113 @@ class Step5Tests(unittest.TestCase):
             self.assertIn("top_opportunities", j_mkt)
             self.assertEqual(j_mkt["data"]["best_route"]["sell_dex"], "PancakeSwap_V2")
             self.assertEqual(j_mkt["data"]["best_route"]["token_pair"], "WETH/USDT")
+
+    def test_multipair_switching_persists_across_polls_and_executes_selected_pair_route(self):
+        """Switching Arbitrum pair via /api/pair/switch or top_opportunities persists across /api/market polls,
+        updates /api/market/all-pairs active badge (with 4-dec precision for USDC/USDT), and routes /api/trade accurately."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        def fake_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "WETH/USDC":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3025.0, "base_reserve": 5000.0, "quote_reserve": 15_125_000.0, "source": "simulated-pool"},
+                    "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3060.0, "base_reserve": 5000.0, "quote_reserve": 15_300_000.0, "source": "simulated-pool"},
+                }
+            if pair == "USDC/USDT":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0005, "base_reserve": 10_000_000.0, "quote_reserve": 10_005_000.0, "source": "simulated-pool"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1.0155, "base_reserve": 10_000_000.0, "quote_reserve": 10_155_000.0, "source": "simulated-pool"},
+                    "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 1.0040, "base_reserve": 10_000_000.0, "quote_reserve": 10_040_000.0, "source": "simulated-pool"},
+                }
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
+                "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3120.0, "base_reserve": 5000.0, "quote_reserve": 15_600_000.0, "source": "simulated-pool"},
+            }
+
+        reg = database.register_user_atomic("pair_switch_user", "pairswitch@example.com", auth.hash_password("SecurePass123!"))
+        uid = reg["id"]
+        client, hdrs = self._login_client(uid, "pair_switch_user")
+        client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK", "emergency_stop": False}, headers=hdrs)
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}), \
+             patch("wallet_manager.get_wallet_balances", return_value={"is_connected": True, "wallet_address": "0x1111111111111111111111111111111111111111", "eth": 1.0, "usdt": 1000.0, "usdc": 1000.0, "total_stable_usdt": 2000.0, "total_equity_usdt": 5000.0}):
+            # 1. Pin to USDC/USDT with specific route Uniswap_V2 -> SushiSwap_V2
+            sw_res = client.post("/api/pair/switch", json={
+                "symbol": "USDC/USDT",
+                "chain_id": 42161,
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+            }, headers=hdrs)
+            self.assertEqual(sw_res.status_code, 200)
+            sw_json = sw_res.get_json()
+            self.assertTrue(sw_json["success"])
+            self.assertEqual(sw_json["symbol"], "USDC/USDT")
+            self.assertEqual(sw_json["pair_mode"], "manual")
+
+            # 2. Polling /api/market?chain_id=42161 WITHOUT ?symbol= must NOT revert to WETH/USDT
+            mkt_pinned = client.get("/api/market?chain_id=42161").get_json()
+            self.assertEqual(mkt_pinned["pair_mode"], "manual")
+            self.assertEqual(mkt_pinned["symbol"], "USDC/USDT")
+            self.assertEqual(mkt_pinned["data"]["best_route"]["token_pair"], "USDC/USDT")
+            self.assertEqual(mkt_pinned["data"]["best_route"]["buy_dex"], "Uniswap_V2")
+            self.assertEqual(mkt_pinned["data"]["best_route"]["sell_dex"], "SushiSwap_V2")
+            self.assertEqual(set(mkt_pinned["supported_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+
+            # 3. /api/market/all-pairs highlights USDC/USDT as active and preserves 4-decimal stable pricing
+            ap_json = client.get("/api/market/all-pairs?chain_id=42161").get_json()
+            self.assertTrue(ap_json["success"])
+            usdc_usdt_row = next(p for p in ap_json["pairs"] if p["pair"] == "USDC/USDT")
+            self.assertTrue(usdc_usdt_row["is_active"])
+            self.assertAlmostEqual(usdc_usdt_row["buy_price"], 1.0005, places=4)
+            self.assertAlmostEqual(usdc_usdt_row["sell_price"], 1.0155, places=4)
+
+            # 4. Manual trade executes the switched pair (USDC/USDT) & route
+            tr_pinned = client.post("/api/trade", json={"trade_amount": 5.0}, headers=hdrs)
+            self.assertEqual(tr_pinned.status_code, 200)
+            tr_json = tr_pinned.get_json()
+            self.assertTrue(tr_json["success"])
+            self.assertEqual(tr_json["trade"]["token_pair"], "USDC/USDT")
+            self.assertEqual(tr_json["trade"]["buy_dex"], "Uniswap_V2")
+            self.assertEqual(tr_json["trade"]["sell_dex"], "SushiSwap_V2")
+
+            # 5. Switch to WETH/USDC via explicit DEX override on /api/trade (Uniswap_V2 -> SushiSwap_V2 even though Pancake is higher)
+            tr_explicit = client.post("/api/trade", json={
+                "trade_amount": 5.0,
+                "symbol": "WETH/USDC",
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+            }, headers=hdrs)
+            self.assertEqual(tr_explicit.status_code, 200)
+            self.assertEqual(tr_explicit.get_json()["trade"]["token_pair"], "WETH/USDC")
+            self.assertEqual(tr_explicit.get_json()["trade"]["sell_dex"], "SushiSwap_V2")
+
+            # 6. Switch back to AUTO mode -> picks highest overall spread (WETH/USDT -> PancakeSwap_V2)
+            sw_auto = client.post("/api/pair/switch", json={"symbol": "AUTO", "chain_id": 42161}, headers=hdrs)
+            self.assertEqual(sw_auto.status_code, 200)
+            self.assertEqual(sw_auto.get_json()["pair_mode"], "auto")
+            mkt_auto = client.get("/api/market?chain_id=42161").get_json()
+            self.assertEqual(mkt_auto["pair_mode"], "auto")
+            self.assertEqual(mkt_auto["data"]["best_route"]["token_pair"], "WETH/USDT")
+            self.assertEqual(mkt_auto["data"]["best_route"]["sell_dex"], "PancakeSwap_V2")
+
+        # 7. Verify UI wiring for multi-pair dropdown, opportunity list, and Arbitrum PancakeSwap V2
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn('id="headerPairSelect"', html_src)
+        self.assertIn('id="topOpportunitiesList"', html_src)
+        self.assertIn("quickSwitchPair", js_src)
+        self.assertIn("selectOpportunity", js_src)
+        self.assertIn("currentPairEpoch", js_src)
+        self.assertIn("0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb", js_src)
 
 
 if __name__ == "__main__":

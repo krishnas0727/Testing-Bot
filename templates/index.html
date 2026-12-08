@@ -116,6 +116,15 @@
                 </select>
             </div>
             <div class="toggle-pill">
+                <span class="toggle-label">Pair</span>
+                <select id="headerPairSelect" class="chain-dropdown" onchange="quickSwitchPair(this.value)" style="background:#0f172a; color:#22c55e; border:1px solid rgba(34, 197, 94, 0.45); border-radius:6px; font-weight:700; font-size:11px; padding:3px 8px; cursor:pointer; outline:none; width:136px; min-width:136px; max-width:136px; box-sizing:border-box;">
+                    <option value="AUTO">⚡ AUTO (Best)</option>
+                    <option value="WETH/USDC">WETH/USDC</option>
+                    <option value="WETH/USDT">WETH/USDT</option>
+                    <option value="USDC/USDT">USDC/USDT</option>
+                </select>
+            </div>
+            <div class="toggle-pill">
                 <span class="toggle-label">Mode</span>
                 <select id="headerTradingModeSelect" class="mode-dropdown" onchange="quickSwitchMode(this.value)" style="background:#dc2626; color:#ffffff; border:1px solid rgba(255,255,255,0.25); border-radius:6px; font-weight:700; font-size:11px; padding:3px 8px; cursor:pointer; outline:none; box-shadow:0 0 10px rgba(220, 38, 38, 0.4); width:154px; min-width:154px; max-width:154px; box-sizing:border-box;">
                     <option value="LIVE" selected>🔴 LIVE (ON-CHAIN)</option>
@@ -709,6 +718,17 @@
                             </div>
                         </div>
                     </div>
+
+                    <!-- TOP MULTI-PAIR / MULTI-DEX OPPORTUNITIES -->
+                    <div id="topOpportunitiesContainer" style="margin-top:12px; padding:10px 12px; background:rgba(15,23,42,0.72); border-radius:6px; border:1px solid rgba(56,189,248,0.22);">
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
+                            <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Top Ranked Routes <span id="topOppModeBadge" class="badge badge-green" style="font-size:9px; margin-left:4px;">AUTO</span></span>
+                            <button type="button" id="btnAutoBestPair" class="btn btn-secondary" style="font-size:10px; padding:2px 8px;" onclick="quickSwitchPair('AUTO')">⚡ Auto-Best</button>
+                        </div>
+                        <div id="topOpportunitiesList" style="display:flex; flex-direction:column; gap:5px; max-height:150px; overflow-y:auto;">
+                            <div style="font-size:11px; color:var(--text-muted);">Scanning multi-DEX opportunities...</div>
+                        </div>
+                    </div>
                 </div>
 
                 <!-- QUICK EXECUTION SIZING PRESETS -->
@@ -776,7 +796,10 @@
                     <h2>Multi-Pair Opportunity Heatmap <span id="heatmapChainLabel" class="badge badge-blue" style="font-size:11px; margin-left:6px; font-weight:700;">(Base L2)</span></h2>
                     <p>Live cross-pair scanning to detect the highest DEX-to-DEX arbitrage spreads across liquidity pools</p>
                 </div>
-                <button class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="fetchMultiPairData()">🔄 Refresh Pairs</button>
+                <div style="display:flex; gap:8px; align-items:center;">
+                    <button class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="quickSwitchPair('AUTO')">⚡ Auto-Best Pair</button>
+                    <button class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="fetchMultiPairData()">🔄 Refresh Pairs</button>
+                </div>
             </div>
             <div class="dex-wallet-grid" id="multiPairGrid">
                 <!-- Dynamically populated via fetchMultiPairData() -->
@@ -1601,6 +1624,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=2.9"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=3.0"></script>
 </body>
 </html>
