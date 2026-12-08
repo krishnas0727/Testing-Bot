@@ -908,6 +908,46 @@ def estimate_arbitrage_gas_cost_usd(
 # DEX LIVE QUOTES
 # ============================================================
 
+def _decode_quoter_v2_single_result(res_hex: str) -> Optional[Dict[str, Any]]:
+    """Decode IQuoterV2.quoteExactInputSingle return tuple (amountOut, sqrtPriceX96After, initializedTicksCrossed, gasEstimate)."""
+    if not res_hex or res_hex == "0x" or len(res_hex) < 66:
+        return None
+    body = res_hex[2:]
+    try:
+        out_raw = int(body[:64], 16)
+        sqrt_price_x96_after = int(body[64:128], 16) if len(body) >= 128 else None
+        ticks_crossed = int(body[128:192], 16) if len(body) >= 192 else None
+        gas_estimate = int(body[192:256], 16) if len(body) >= 256 else None
+    except ValueError:
+        return None
+    return {
+        "amount_out_raw": out_raw,
+        "sqrt_price_x96_after": sqrt_price_x96_after,
+        "ticks_crossed": ticks_crossed,
+        "gas_estimate": gas_estimate,
+    }
+
+
+def _v3_sqrt_price_x96_to_quote_per_base(
+    sqrt_price_x96: int,
+    base_addr: str,
+    quote_addr: str,
+    base_dec: int,
+    quote_dec: int,
+) -> float:
+    """Convert Uniswap/PancakeSwap V3 sqrtPriceX96 into human quote_per_base price."""
+    if not sqrt_price_x96 or sqrt_price_x96 <= 0 or not base_addr or not quote_addr:
+        return 0.0
+    base_is_token0 = base_addr.lower() < quote_addr.lower()
+    dec0 = base_dec if base_is_token0 else quote_dec
+    dec1 = quote_dec if base_is_token0 else base_dec
+    raw_p = (float(sqrt_price_x96) / float(1 << 96)) ** 2
+    p_t1_per_t0 = raw_p * (10.0 ** (dec0 - dec1))
+    if p_t1_per_t0 <= 0:
+        return 0.0
+    return p_t1_per_t0 if base_is_token0 else (1.0 / p_t1_per_t0)
+
+
 def fetch_v3_quote(
     dex_name: str,
     amount_usdt: float,
@@ -916,7 +956,7 @@ def fetch_v3_quote(
     chain_id: Optional[int] = None,
     trading_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Query Uniswap V3 / PancakeSwap V3 QuoterV2 across fee tiers [100, 500, 3000] and select best tier."""
+    """Query Uniswap V3 / PancakeSwap V3 QuoterV2 across fee tiers [100, 500, 3000] with decimal, tick & gas sanity checks."""
     cid, chain_info = _resolve_chain_context(chain_id)
     v3_cfg = config.get_v3_protocol_config(dex_name, chain_id=cid) or {}
     quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
@@ -931,18 +971,38 @@ def fetch_v3_quote(
     quote_info = tokens.get(quote_sym, {})
     base_addr = str(base_info.get("address") or "")
     quote_addr = str(quote_info.get("address") or "")
-    base_dec = int(base_info.get("decimals", 18))
-    quote_dec = int(quote_info.get("decimals", 6))
+
+    known_decimals = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
+    if "decimals" in base_info:
+        base_dec = int(base_info["decimals"])
+    elif base_addr:
+        base_dec = get_token_decimals(base_addr, fallback_decimals=known_decimals.get(base_sym.upper(), 18), chain_id=chain_id)
+    else:
+        base_dec = known_decimals.get(base_sym.upper(), 18)
+
+    if "decimals" in quote_info:
+        quote_dec = int(quote_info["decimals"])
+    elif quote_addr:
+        quote_dec = get_token_decimals(quote_addr, fallback_decimals=known_decimals.get(quote_sym.upper(), 6), chain_id=chain_id)
+    else:
+        quote_dec = known_decimals.get(quote_sym.upper(), 6)
+
+    stable_syms = ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
+    is_stable_pair = base_sym.upper() in stable_syms and quote_sym.upper() in stable_syms
 
     probe_quote = max(float(amount_usdt or 10.0), 1.0)
     best_fee = None
     best_base_out = 0.0
+    best_rev_quote_out = None
     now = time.time()
+    max_ticks_crossed = 2
+    max_quoter_gas = 450_000
 
     if quoter_v2 and base_addr and quote_addr:
         amount_in_raw = to_raw_units(probe_quote, quote_dec)
         any_call_answered = False
         failed_tiers = []
+        candidates = []
         if amount_in_raw > 0:
             for tier in fee_tiers:
                 miss_k = (cid, "v3_tier", quoter_v2.lower(), quote_addr.lower(), base_addr.lower(), tier)
@@ -951,45 +1011,101 @@ def fetch_v3_quote(
                 try:
                     calldata = encode_quoter_v2_single(quote_addr, base_addr, amount_in_raw, tier)
                     res = eth_call(quoter_v2, calldata, chain_id=chain_id)
-                    if res and res != "0x" and len(res) >= 66:
-                        any_call_answered = True
-                        out_raw = int(res[2:66], 16)
-                        out_human = float(from_raw_units(out_raw, base_dec))
-                        if out_human > best_base_out:
-                            best_base_out = out_human
-                            best_fee = tier
-                        elif out_human <= 0:
-                            failed_tiers.append(miss_k)
-                    else:
-                        failed_tiers.append(miss_k)
+                    dec = _decode_quoter_v2_single_result(res)
+                    if not dec:
+                        failed_tiers.append((miss_k, "empty/invalid QuoterV2 response"))
+                        continue
+                    any_call_answered = True
+                    out_raw = dec["amount_out_raw"]
+                    out_human = float(from_raw_units(out_raw, base_dec))
+                    if out_raw <= 0 or out_human <= 0:
+                        failed_tiers.append((miss_k, "zero output"))
+                        continue
+                    gas_est = dec.get("gas_estimate")
+                    ticks_crossed = dec.get("ticks_crossed")
+                    sqrt_after = dec.get("sqrt_price_x96_after")
+                    if gas_est is not None and (gas_est <= 0 or gas_est > max_quoter_gas):
+                        failed_tiers.append((miss_k, f"excessive gasEstimate={gas_est}"))
+                        continue
+                    if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
+                        failed_tiers.append((miss_k, f"thin pool initializedTicksCrossed={ticks_crossed}"))
+                        continue
+                    tier_fee_frac = tier / 1_000_000.0
+                    cand_spot = (probe_quote / out_human) * max(1e-9, 1.0 - tier_fee_frac)
+                    if is_stable_pair and not (0.85 <= cand_spot <= 1.15):
+                        failed_tiers.append((miss_k, f"distorted stable peg spot={cand_spot:.4f}"))
+                        continue
+                    if sqrt_after is not None:
+                        if sqrt_after <= 0:
+                            failed_tiers.append((miss_k, "zero sqrtPriceX96After"))
+                            continue
+                        post_spot = _v3_sqrt_price_x96_to_quote_per_base(
+                            sqrt_after, base_addr, quote_addr, base_dec, quote_dec
+                        )
+                        if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
+                            failed_tiers.append((miss_k, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
+                            continue
+                    candidates.append((out_human, tier, miss_k))
+                except Exception as exc:
+                    failed_tiers.append((miss_k, str(exc)))
+
+            # Validate candidate tiers from best output downward with reverse leg consistency
+            candidates.sort(key=lambda item: item[0], reverse=True)
+            for out_human, tier, miss_k in candidates:
+                tier_ok = True
+                rev_quote_out = None
+                try:
+                    rev_raw = to_raw_units(out_human, base_dec)
+                    if rev_raw > 0:
+                        rev_cd = encode_quoter_v2_single(base_addr, quote_addr, rev_raw, tier)
+                        rev_res = eth_call(quoter_v2, rev_cd, chain_id=chain_id)
+                        rev_dec = _decode_quoter_v2_single_result(rev_res)
+                        if rev_dec:
+                            rev_gas = rev_dec.get("gas_estimate")
+                            rev_ticks = rev_dec.get("ticks_crossed")
+                            if rev_gas is not None and (rev_gas <= 0 or rev_gas > max_quoter_gas):
+                                tier_ok = False
+                                failed_tiers.append((miss_k, f"reverse gasEstimate={rev_gas}"))
+                            elif rev_ticks is not None and rev_ticks > max_ticks_crossed:
+                                tier_ok = False
+                                failed_tiers.append((miss_k, f"reverse ticks_crossed={rev_ticks}"))
+                            else:
+                                rev_out_val = float(from_raw_units(rev_dec["amount_out_raw"], quote_dec))
+                                round_trip_ratio = rev_out_val / probe_quote if probe_quote > 0 else 0.0
+                                if not (0.90 <= round_trip_ratio <= 1.05):
+                                    tier_ok = False
+                                    failed_tiers.append((miss_k, f"illiquid round-trip ratio={round_trip_ratio:.4f}"))
+                                else:
+                                    rev_quote_out = rev_out_val
                 except Exception:
-                    failed_tiers.append(miss_k)
-            if any_call_answered:
-                for mk in failed_tiers:
-                    _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier missing for {dex_name} {base_sym}/{quote_sym}")
+                    pass
+                if tier_ok:
+                    best_base_out = out_human
+                    best_fee = tier
+                    best_rev_quote_out = rev_quote_out
+                    break
+
+            if any_call_answered or (candidates and best_fee is None):
+                for mk, why in failed_tiers:
+                    _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {base_sym}/{quote_sym}")
 
     if best_base_out > 0 and best_fee is not None:
         fee_pct = round(best_fee / 10_000.0, 4)
         fee_fraction = best_fee / 1_000_000.0
         buy_effective_price = probe_quote / best_base_out
         spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
+        sell_effective_price = (
+            best_rev_quote_out / best_base_out
+            if (best_rev_quote_out is not None and best_rev_quote_out > 0)
+            else spot_price * (1.0 - fee_fraction)
+        )
 
-        # Probe reverse swap for accurate sell-side V3 execution quote
-        sell_effective_price = spot_price * (1.0 - fee_fraction)
-        try:
-            rev_raw = to_raw_units(best_base_out, base_dec)
-            if rev_raw > 0:
-                rev_cd = encode_quoter_v2_single(base_addr, quote_addr, rev_raw, best_fee)
-                rev_res = eth_call(quoter_v2, rev_cd, chain_id=chain_id)
-                if rev_res and rev_res != "0x" and len(rev_res) >= 66:
-                    rev_quote_out = float(from_raw_units(int(rev_res[2:66], 16), quote_dec))
-                    if rev_quote_out > 0:
-                        sell_effective_price = rev_quote_out / best_base_out
-        except Exception:
-            pass
-
-        is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
         virtual_quote_res = 8_000_000.0 if is_stable_pair else 10_000_000.0
+        if best_rev_quote_out is not None and best_rev_quote_out > 0:
+            expected_no_slip = probe_quote * ((1.0 - fee_fraction) ** 2)
+            extra_slip = max(0.0, (expected_no_slip - best_rev_quote_out) / max(expected_no_slip, 1e-12))
+            if extra_slip > 0.002:
+                virtual_quote_res = min(virtual_quote_res, max(probe_quote, probe_quote / extra_slip))
         virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
         source = "on-chain-rpc"
         buy_impact = calculate_price_impact(probe_quote, best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
@@ -997,10 +1113,9 @@ def fetch_v3_quote(
     elif not is_mock:
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
-            f"(pair=None). Refusing to use simulated pools outside MOCK mode."
+            f"(pair=None / negligible liquidity). Refusing to use simulated pools outside MOCK mode."
         )
     else:
-        is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
         best_fee = 100 if is_stable_pair else 500
         fee_pct = round(best_fee / 10_000.0, 4)
         fee_fraction = best_fee / 1_000_000.0

@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.7", html_src)
+        self.assertIn("?v=3.8", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -1168,7 +1168,9 @@ class Step5Tests(unittest.TestCase):
                 return "0x" + hex(int(100.2 * 1e6))[2:].zfill(64)
             return "0x"
 
-        with patch("dex_engine.eth_call", side_effect=fake_v3_eth_call):
+        with patch("dex_engine.eth_call", side_effect=fake_v3_eth_call), \
+             patch.dict(os.environ, {"PANCAKESWAP_V3_ADAPTER_ADDRESS": "", "ARB_PANCAKESWAP_V3_ADAPTER": ""}), \
+             patch.dict(arb["v3_protocols"]["PancakeSwap_V3"], {"adapter_address": ""}):
             q_cake_v3 = dex_engine.fetch_v3_quote("PancakeSwap_V3", 100.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
         self.assertEqual(q_cake_v3["fee_tier_bps"], 500)
         self.assertAlmostEqual(q_cake_v3["fee_pct"], 0.05, places=4)
@@ -1196,7 +1198,9 @@ class Step5Tests(unittest.TestCase):
         database.save_bot_setting("emergency_stop", False, user_id=self.uid1)
         database.save_bot_setting("live_trading_armed", True, user_id=self.uid1)
 
-        with patch.object(config, "EMERGENCY_STOP", False):
+        with patch.object(config, "EMERGENCY_STOP", False), \
+             patch.dict(os.environ, {"PANCAKESWAP_V3_ADAPTER_ADDRESS": "", "ARB_PANCAKESWAP_V3_ADAPTER": ""}), \
+             patch.dict(arb["v3_protocols"]["PancakeSwap_V3"], {"adapter_address": ""}):
             blocked_res = dex_engine.execute_atomic_trade({
                 "user_id": self.uid1,
                 "chain_id": 42161,
@@ -1247,8 +1251,12 @@ class Step5Tests(unittest.TestCase):
             "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
         }
 
+        arb_cfg = config.CHAIN_REGISTRY[42161]
         with patch("dex_engine.get_all_dex_quotes", return_value=v3_and_v2_quotes), \
-             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}), \
+             patch.dict(os.environ, {"UNISWAP_V3_ADAPTER_ADDRESS": "", "ARB_UNISWAP_V3_ADAPTER": "", "PANCAKESWAP_V3_ADAPTER_ADDRESS": "", "ARB_PANCAKESWAP_V3_ADAPTER": ""}), \
+             patch.dict(arb_cfg["v3_protocols"]["Uniswap_V3"], {"adapter_address": ""}), \
+             patch.dict(arb_cfg["v3_protocols"]["PancakeSwap_V3"], {"adapter_address": ""}):
             # Explicit QUOTE_ONLY DEX pair is rejected
             r_qo = client.post("/api/trade/verify-profit", json={
                 "chain_id": 42161,
@@ -1393,6 +1401,175 @@ class Step5Tests(unittest.TestCase):
             self.assertIn(el_id, html_src)
         for js_tok in ("deployV3AdapterWithMetaMask", "/api/contract/v3-adapter-artifact", "Deploy V3 Adapter in Settings to execute V3 routes"):
             self.assertIn(js_tok, js_src)
+
+    def test_v3_decimal_tick_sanity_unrealistic_spread_guard_and_pending_sig_dedup(self):
+        """Regression test for:
+        1) V3 QuoterV2 18-vs-6 decimal scaling and thin-tier (ticks/gas/peg/sqrtPriceX96After) rejection
+        2) >5% UNREALISTIC_SPREAD_GUARD on blue-chip pairs in LIVE analyze_market, verify-profit & auto-trader
+        3) 60s PENDING_SIGNATURE audit log deduplication per (chain_id, symbol, buy_dex, sell_dex) & Sign UI wiring
+        """
+        import dex_engine
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        dex_engine._PAIR_ADDRESS_CACHE.clear()
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        arbitrage._MARKET_CACHE.clear()
+        app_module.user_execution_audit_logs.clear()
+        app_module.clear_user_pending_signature_cache()
+
+        arb = config.CHAIN_REGISTRY[42161]
+        weth_addr = arb["tokens"]["WETH"]["address"].lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        usdc_e_addr = arb["tokens"]["USDC.e"]["address"].lower()
+        usdt_addr = arb["tokens"]["USDT"]["address"].lower()
+
+        def _pack_quoter_v2(amount_out: int, sqrt_x96: int, ticks: int, gas: int) -> str:
+            return "0x" + "".join(
+                hex(int(v))[2:].zfill(64) for v in (amount_out, sqrt_x96, ticks, gas)
+            )
+
+        # Compute exact sqrtPriceX96 for ~3000 USDC per 1 WETH (token0=WETH dec=18, token1=USDC dec=6 => price=3000 * 10^(6-18)=3e-9)
+        import math
+        sqrt_weth_3000 = int(math.sqrt(3000.0 * (10 ** (6 - 18))) * (1 << 96))
+        # Healthy 18-vs-6 WETH/USDC on 500 bps tier vs distorted 100 bps tier (9 ticks, 2.9M gas)
+        def _fake_quoter_weth_and_stable(to_addr, calldata, block="latest", chain_id=None):
+            t_in = "0x" + calldata[10:74][-40:].lower()
+            t_out = "0x" + calldata[74:138][-40:].lower()
+            amt_in = int(calldata[138:202], 16)
+            fee_tier = int(calldata[202:266], 16)
+            if t_in == usdc_addr and t_out == weth_addr:
+                # Forward $5.00 = 5_000_000 raw (6 decimals) -> ~0.001667 WETH (18 decimals)
+                assert amt_in == 5_000_000
+                if fee_tier == 100:
+                    # Phantom thin tier crossing 9 ticks with 2.9M gas
+                    return _pack_quoter_v2(int(0.0063 * 1e18), sqrt_weth_3000 * 2, 9, 2_900_000)
+                return _pack_quoter_v2(int((5.0 / 3000.0) * 1e18), sqrt_weth_3000, 1, 95_000)
+            if t_in == weth_addr and t_out == usdc_addr:
+                # Reverse WETH -> USDC (6 decimals)
+                human_weth = amt_in / 1e18
+                return _pack_quoter_v2(int(human_weth * 2997.0 * 1e6), sqrt_weth_3000, 1, 95_000)
+            if t_in == usdt_addr and t_out == usdc_e_addr:
+                # Distorted 100 bps (5.0 USDT -> 1.31131 USDC.e = $3.81, 9 ticks, 2.98M gas) vs healthy 500 bps (4.997 USDC.e)
+                sqrt_1to1 = int(math.sqrt(1.0) * (1 << 96))
+                if fee_tier == 100:
+                    return _pack_quoter_v2(1_311_310, int(sqrt_1to1 * 0.01), 9, 2_986_588)
+                if fee_tier == 500:
+                    return _pack_quoter_v2(4_997_500, sqrt_1to1, 1, 105_000)
+                return "0x"
+            if t_in == usdc_e_addr and t_out == usdt_addr:
+                sqrt_1to1 = int(math.sqrt(1.0) * (1 << 96))
+                return _pack_quoter_v2(4_995_000, sqrt_1to1, 1, 105_000)
+            return "0x"
+
+        with patch("dex_engine.eth_call", side_effect=_fake_quoter_weth_and_stable):
+            q_weth = dex_engine.fetch_v3_quote("Uniswap_V3", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+            q_stable = dex_engine.fetch_v3_quote("PancakeSwap_V3", 5.0, "USDC.e", "USDT", chain_id=42161, trading_mode="LIVE")
+        # Both must skip thin/distorted 100 bps tier and select healthy 500 bps tier
+        self.assertEqual(q_weth["fee_tier_bps"], 500)
+        self.assertAlmostEqual(q_weth["spot_price"], 3000.0, delta=15.0)
+        self.assertEqual(q_stable["fee_tier_bps"], 500)
+        self.assertAlmostEqual(q_stable["spot_price"], 1.0, delta=0.02)
+
+        # 2. Unrealistic >5% spread guard rejects phantom spread in LIVE mode across analyze_market & verify-profit & auto-trader
+        phantom_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 1.0005, "base_reserve": 8_000_000.0, "quote_reserve": 8_004_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3.8130, "base_reserve": 8_000_000.0, "quote_reserve": 30_504_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+        }
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={
+            "chain_id": 42161,
+            "trading_mode": "LIVE",
+            "emergency_stop": False,
+            "auto_trade": True,
+            "confirm_live": True,
+            "live_trading_armed": True,
+            "min_profit": 0.01,
+            "symbol": "USDC.e/USDT",
+            "pair_mode": "manual",
+        }, headers=hdrs)
+
+        arbitrage._MARKET_CACHE.clear()
+        with patch("arbitrage.get_all_dex_quotes", return_value=phantom_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}), \
+             patch("config.is_v3_adapter_configured", return_value=True):
+            mkt_guard = arbitrage.analyze_market(custom_amount=5.0, chain_id=42161, user_id=self.uid1, symbol="USDC.e/USDT", trading_mode="LIVE", scan_all_pairs=False)
+        self.assertFalse(mkt_guard["is_profitable"])
+        self.assertEqual(mkt_guard["best_route"]["profitability_status"], "UNREALISTIC_SPREAD_GUARD")
+        self.assertTrue(mkt_guard["best_route"]["unrealistic_spread_guard"])
+
+        with patch("dex_engine.get_all_dex_quotes", return_value=phantom_quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}), \
+             patch("config.is_v3_adapter_configured", return_value=True):
+            vp_res = client.post("/api/trade/verify-profit", json={
+                "chain_id": 42161,
+                "symbol": "USDC.e/USDT",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "trade_amount": 5.0,
+            }, headers=hdrs)
+            vp_json = vp_res.get_json()
+        self.assertFalse(vp_json["is_profitable"])
+        self.assertIn("UNREALISTIC_SPREAD_GUARD", vp_json["skip_reason"])
+
+        with patch.object(config, "EMERGENCY_STOP", False), \
+             patch.object(config, "GLOBAL_AUTO_TRADE_KILLSWITCH", False), \
+             patch.object(config, "PRIVATE_KEY", ""), \
+             patch("app.get_auto_trade_enabled_users", return_value=[self.uid1]), \
+             patch("app.analyze_market", return_value=mkt_guard):
+            res_guarded = app_module.run_auto_trader_cycle()
+        self.assertIn((self.uid1, "UNREALISTIC_SPREAD_GUARD"), res_guarded["skipped"])
+        self.assertEqual(len(app_module.user_execution_audit_logs.get(self.uid1, [])), 0)
+
+        # 3. PENDING_SIGNATURE audit log deduplicates identical (chain_id, symbol, buy_dex, sell_dex) within 60s
+        realistic_market = {
+            "arbitrage_available": True,
+            "is_profitable": True,
+            "token_pair": "WETH/USDC",
+            "best_route": {
+                "chain_id": 42161,
+                "token_pair": "WETH/USDC",
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+                "amount_in": 5.0,
+                "net_profit_usdt": 0.045,
+                "spread_pct": 1.60,
+                "execution_status": "EXECUTABLE",
+                "is_profitable": True,
+                "unrealistic_spread_guard": False,
+                "profitability_status": "PROFITABLE",
+            },
+            "opportunities": [],
+        }
+        client.post("/api/settings", json={"symbol": "WETH/USDC", "pair_mode": "manual"}, headers=hdrs)
+        with patch.object(config, "EMERGENCY_STOP", False), \
+             patch.object(config, "GLOBAL_AUTO_TRADE_KILLSWITCH", False), \
+             patch.object(config, "PRIVATE_KEY", ""), \
+             patch("app.get_auto_trade_enabled_users", return_value=[self.uid1]), \
+             patch("app.analyze_market", return_value=realistic_market):
+            r1 = app_module.run_auto_trader_cycle()
+            r2 = app_module.run_auto_trader_cycle()
+            r3 = app_module.run_auto_trader_cycle()
+        self.assertIn((self.uid1, "PENDING_SIGNATURE"), r1["skipped"])
+        self.assertIn((self.uid1, "PENDING_SIGNATURE"), r2["skipped"])
+        self.assertIn((self.uid1, "PENDING_SIGNATURE"), r3["skipped"])
+        pending_entries = [
+            ev for ev in app_module.user_execution_audit_logs.get(self.uid1, [])
+            if ev.get("event_type") == "PENDING_SIGNATURE"
+        ]
+        self.assertEqual(len(pending_entries), 1)
+        last_res = app_module.user_last_trade_results.get(self.uid1) or {}
+        self.assertEqual(last_res.get("buy_dex"), "Uniswap_V2")
+        self.assertEqual(last_res.get("sell_dex"), "SushiSwap_V2")
+        self.assertEqual(last_res.get("token_pair"), "WETH/USDC")
+
+        # UI MetaMask direct-sign wiring in Diagnostics Banner, Toast, and /trades rows
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn('id="btnDiagSignMetaMask"', html_src)
+        for tok in ("signPendingRouteInMetaMask", "signPendingRouteFromEl", "btn-toast-action", "btn-sign-metamask", "Sign in MetaMask"):
+            self.assertIn(tok, js_src)
 
 
 if __name__ == "__main__":

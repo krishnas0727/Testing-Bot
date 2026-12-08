@@ -517,6 +517,9 @@ SLIPPAGE_PCT = float(os.getenv("SLIPPAGE_PCT", "0.50"))
 # Maximum allowable price impact against pool reserves (1.00%)
 MAX_PRICE_IMPACT_PCT = float(os.getenv("MAX_PRICE_IMPACT_PCT", "1.00"))
 
+# Maximum realistic DEX-to-DEX spread percentage on blue-chip pairs in LIVE mode (5.0%)
+MAX_REALISTIC_SPREAD_PCT = float(os.getenv("MAX_REALISTIC_SPREAD_PCT", "5.0"))
+
 # Gas price ceiling in Gwei
 MAX_GAS_PRICE_GWEI = float(os.getenv("MAX_GAS_PRICE_GWEI", "50.0"))   # set ~1-5 in .env for Base / L2
 

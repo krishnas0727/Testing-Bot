@@ -1404,17 +1404,72 @@ async function maybeAutoExecute(marketPayload) {
     }
 }
 
+window._latestPendingSignatureRoute = null;
+
+function buildRouteFromPendingPayload(pending) {
+    const fallbackBest = latestMarketData?.best_route || latestMarketData?.data?.best_route || {};
+    if (!pending || typeof pending !== "object") return fallbackBest;
+    if (pending.buy_dex && pending.sell_dex) {
+        return {
+            ...fallbackBest,
+            ...pending,
+            token_pair: pending.token_pair || pending.symbol || fallbackBest.token_pair || currentSelectedSymbol,
+            amount_in: Number(pending.amount_in || pending.trade_amount || selectedTradeAmount || fallbackBest.amount_in || 5.0),
+        };
+    }
+    const routeTxt = String(pending.route || "");
+    const arrowParts = routeTxt.split(/->|➔/);
+    const buyRaw = arrowParts[0] ? arrowParts[0].trim() : (fallbackBest.buy_dex || "");
+    let sellRaw = arrowParts[1] ? arrowParts[1].trim() : (fallbackBest.sell_dex || "");
+    let pairMatch = routeTxt.match(/\(([^)]+)\)\s*$/);
+    if (pairMatch) {
+        sellRaw = sellRaw.replace(pairMatch[0], "").trim();
+    }
+    return {
+        ...fallbackBest,
+        buy_dex: buyRaw || fallbackBest.buy_dex,
+        sell_dex: sellRaw || fallbackBest.sell_dex,
+        token_pair: (pairMatch && pairMatch[1]) || pending.token_pair || pending.symbol || fallbackBest.token_pair || currentSelectedSymbol,
+        amount_in: Number(pending.amount_in || pending.trade_amount || selectedTradeAmount || fallbackBest.amount_in || 5.0),
+        chain_id: Number(pending.chain_id || fallbackBest.chain_id || currentSelectedChainId),
+    };
+}
+
+async function signPendingRouteInMetaMask(pending = null) {
+    const target = buildRouteFromPendingPayload(pending || window._latestPendingSignatureRoute);
+    const amt = Number(target?.amount_in || selectedTradeAmount || 5.0);
+    return executeMetaMaskOnChainTrade({
+        freshRoute: target,
+        tradeAmount: amt,
+    });
+}
+
+async function signPendingRouteFromEl(btnEl) {
+    try {
+        const raw = btnEl?.getAttribute("data-pending");
+        const parsed = raw ? JSON.parse(decodeURIComponent(raw)) : null;
+        await signPendingRouteInMetaMask(parsed);
+    } catch (err) {
+        await signPendingRouteInMetaMask(null);
+    }
+}
+
 async function executeAutoOpportunity(bestRoute) {
     const customInp = document.getElementById("customTradeInput");
     if (customInp && parseFloat(customInp.value) > 0) {
         selectedTradeAmount = parseFloat(customInp.value);
     }
     const tradeAmt = selectedTradeAmount || Number(bestRoute.amount_in || 10.0);
+    window._latestPendingSignatureRoute = buildRouteFromPendingPayload(bestRoute);
 
-    // Step 1: Show status in UI (non-blocking toast, no modal popup for auto-exec)
+    // Step 1: Show status in UI with direct MetaMask sign button (user gesture opens popup reliably)
     showToast(
         `⚡ Auto-Exec: ${bestRoute.buy_dex?.replace("_", " ")} → ${bestRoute.sell_dex?.replace("_", " ")} | Net +$${Number(bestRoute.net_profit_usdt || 0).toFixed(4)}`,
-        "success"
+        "success",
+        {
+            label: "🦊 Sign in MetaMask",
+            onClick: () => signPendingRouteInMetaMask(bestRoute),
+        }
     );
 
     // Step 2: IMMEDIATE pre-execution fresh quote + profit recheck from backend
@@ -1446,7 +1501,17 @@ async function executeAutoOpportunity(bestRoute) {
     }
 
     const freshNet = Number(freshCheck.net_profit_usdt);
+    window._latestPendingSignatureRoute = buildRouteFromPendingPayload(freshCheck);
     console.log(`[AUTO-EXEC] Fresh profit confirmed: net=$${freshNet.toFixed(6)} USDT. Signing via MetaMask...`);
+
+    showToast(
+        `🦊 Ready to Sign: ${freshCheck.buy_dex?.replace("_", " ")} → ${freshCheck.sell_dex?.replace("_", " ")} | Net +$${freshNet.toFixed(4)}`,
+        "metamask",
+        {
+            label: "🦊 Sign in MetaMask",
+            onClick: () => signPendingRouteInMetaMask(freshCheck),
+        }
+    );
 
     // Step 4: Route to MetaMask non-custodial execution (no server private key)
     // This uses the existing executeMetaMaskOnChainTrade which handles:
@@ -1813,6 +1878,19 @@ function updateDashboardUI(payload) {
     const oppDiagBox = document.getElementById("oppExecutionDiag");
     const oppDiagBadge = document.getElementById("oppDiagBadge");
     const oppDiagReason = document.getElementById("oppDiagReason");
+    const diagSignBtn = document.getElementById("btnDiagSignMetaMask");
+    const bestOppObj = payload.data?.best_route || payload.best_route || null;
+    const isPendingSig = Boolean(
+        statusTitle.includes("PENDING SIGNATURE")
+        || /^PENDING_SIGNATURE/i.test(engineStatusText)
+        || payload.last_execution_result?.status === "PENDING_SIGNATURE"
+    );
+    if (isPendingSig) {
+        window._latestPendingSignatureRoute = buildRouteFromPendingPayload(payload.last_execution_result || bestOppObj);
+    }
+    if (diagSignBtn) {
+        diagSignBtn.style.display = (isPendingSig && !isEmergency) ? "inline-flex" : "none";
+    }
     if (oppDiagBox && oppDiagBadge && oppDiagReason) {
         oppDiagBox.style.display = "block";
         const lastReason = payload.last_skip_reason || (payload.last_execution_result && payload.last_execution_result.skip_reason) || "";
@@ -1821,6 +1899,30 @@ function updateDashboardUI(payload) {
             oppDiagBadge.innerText = "INSUFFICIENT BALANCE";
             oppDiagReason.innerText = lastReason || statusSubtitle;
             oppDiagReason.style.color = "var(--loss-color)";
+        } else if (bestOppObj && bestOppObj.profitability_status === "UNREALISTIC_SPREAD_GUARD") {
+            oppDiagBadge.className = "badge badge-red";
+            oppDiagBadge.innerText = "SPREAD GUARD";
+            oppDiagReason.innerText = bestOppObj.skip_reason || "Spread exceeded safety cap on blue-chip pair.";
+            oppDiagReason.style.color = "var(--loss-color)";
+        } else if (isPendingSig) {
+            oppDiagBadge.className = "badge badge-yellow";
+            oppDiagBadge.innerText = "PENDING SIGNATURE";
+            const pendRoute = window._latestPendingSignatureRoute || {};
+            const pendDesc = pendRoute.buy_dex && pendRoute.sell_dex
+                ? `Auto-Exec Ready: ${pendRoute.buy_dex.replace("_", " ")} → ${pendRoute.sell_dex.replace("_", " ")} (+$${Number(payload.last_execution_result?.net_profit || pendRoute.net_profit_usdt || 0).toFixed(4)}). Click 'Sign in MetaMask'.`
+                : statusSubtitle;
+            oppDiagReason.innerText = pendDesc;
+            oppDiagReason.style.color = "#f59e0b";
+            if (!settings.has_private_key && settings.auto_trade && !isEmergency) {
+                showToast(
+                    `🦊 Auto-Exec: ${pendRoute.buy_dex?.replace("_", " ") || "DEX"} → ${pendRoute.sell_dex?.replace("_", " ") || "DEX"} | Sign to execute`,
+                    "metamask",
+                    {
+                        label: "🦊 Sign in MetaMask",
+                        onClick: () => signPendingRouteInMetaMask(pendRoute),
+                    }
+                );
+            }
         } else if (statusTitle.includes("SKIPPED")) {
             oppDiagBadge.className = "badge badge-yellow";
             oppDiagBadge.innerText = "TRADE SKIPPED";
@@ -3364,6 +3466,16 @@ async function loadTrades() {
             const roiVal = t.roi != null ? Number(t.roi) : (amtIn > 0 ? (netProf / amtIn * 100) : 0);
             const roiSign = roiVal >= 0 ? "+" : "";
 
+            const isTradePendingSig = String(t.status || "").toUpperCase() === "PENDING_SIGNATURE";
+            const tradeSignData = encodeURIComponent(JSON.stringify({
+                buy_dex: t.buy_dex,
+                sell_dex: t.sell_dex,
+                token_pair: t.token_pair || "WETH/USDT",
+                amount_in: amtIn,
+                chain_id: t.chain_id || currentSelectedChainId,
+            }));
+            const tradeStatusCell = `<span class="badge ${t.status === "CONFIRMED" ? "badge-green" : (t.status === "UNPROFITABLE" ? "badge-red" : "badge-yellow")}">${t.status}</span>${isTradePendingSig ? ` <button type="button" class="btn btn-sign-metamask" data-pending="${tradeSignData}" onclick="signPendingRouteFromEl(this)" style="margin-left:6px; padding:3px 8px; font-size:10px; background:#f97316; color:#fff; font-weight:700; border:none; border-radius:4px; cursor:pointer;">🦊 Sign in MetaMask</button>` : ""}`;
+
             return `
                 <tr>
                     <td style="font-family:var(--font-mono); font-size:11px;">${hashLink}</td>
@@ -3375,7 +3487,7 @@ async function loadTrades() {
                     <td style="font-family:var(--font-mono); color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)}</td>
                     <td style="font-family:var(--font-mono); font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${profSign}$${netProf.toFixed(4)}</td>
                     <td style="font-family:var(--font-mono); font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
-                    <td><span class="badge ${t.status === "CONFIRMED" ? "badge-green" : (t.status === "UNPROFITABLE" ? "badge-red" : "badge-yellow")}">${t.status}</span></td>
+                    <td>${tradeStatusCell}</td>
                     <td style="font-size:11px; color:var(--text-muted);">${AppTime.formatDateTime(t.created_at)}</td>
                 </tr>
             `;
@@ -3404,10 +3516,19 @@ async function loadExecutionLogs() {
 
         tbody.innerHTML = logs.map(l => {
             const isFilled = l.status === "FILLED";
-            const isSkipped = l.status === "SKIPPED";
+            const isPending = l.status === "PENDING_SIGNATURE" || l.event_type === "PENDING_SIGNATURE";
+            const isSkipped = l.status === "SKIPPED" || isPending;
             const badgeClass = isFilled ? "badge-green" : (isSkipped ? "badge-yellow" : "badge-red");
             const netProf = Number(l.net_profit || 0);
             const profSign = netProf >= 0 ? "+" : "";
+            const logSignData = encodeURIComponent(JSON.stringify({
+                route: l.route || "",
+                amount_in: Number(l.amount_in || selectedTradeAmount || 5.0),
+                chain_id: currentSelectedChainId,
+            }));
+            const signBtnHtml = isPending
+                ? ` <button type="button" class="btn btn-sign-metamask" data-pending="${logSignData}" onclick="signPendingRouteFromEl(this)" style="margin-left:8px; padding:4px 10px; font-size:11px; background:#f97316; color:#fff; font-weight:700; border:none; border-radius:4px; cursor:pointer; vertical-align:middle;">🦊 Sign in MetaMask</button>`
+                : "";
 
             return `
                 <tr>
@@ -3420,7 +3541,7 @@ async function loadExecutionLogs() {
                     <td style="font-family:var(--font-mono); font-size:11px;">
                         <span style="background:${isSkipped ? 'rgba(245, 158, 11, 0.15)' : 'rgba(148, 163, 184, 0.1)'}; border:1px solid ${isSkipped ? 'rgba(245, 158, 11, 0.4)' : 'rgba(148, 163, 184, 0.2)'}; padding:3px 8px; border-radius:4px; color:${isSkipped ? '#f59e0b' : 'var(--text-bright)'}; display:inline-block; line-height:1.4; word-break:break-word;">
                             ${l.reason || "-"}
-                        </span>
+                        </span>${signBtnHtml}
                     </td>
                 </tr>
             `;
@@ -3447,17 +3568,19 @@ async function clearTradeHistory() {
 
 const _recentToastCache = new Map();
 
-function showToast(message, type = "info") {
+function showToast(message, type = "info", actionOpts = null) {
     const container = document.getElementById("toastContainer");
     if (!container) return;
 
-    // Deduplicate identical toasts within a 3.5s window
+    // Deduplicate identical toasts within a cooldown window (3.5s normal, 12s action toast)
     const now = Date.now();
-    const lastSeen = _recentToastCache.get(message) || 0;
-    if (now - lastSeen < 3500) {
+    const dedupMs = actionOpts ? 12000 : 3500;
+    const cacheKey = actionOpts?.label ? `${message}::${actionOpts.label}` : message;
+    const lastSeen = _recentToastCache.get(cacheKey) || 0;
+    if (now - lastSeen < dedupMs) {
         return;
     }
-    _recentToastCache.set(message, now);
+    _recentToastCache.set(cacheKey, now);
 
     // Limit maximum stacked toasts to 3
     while (container.children.length >= 3) {
@@ -3472,7 +3595,7 @@ function showToast(message, type = "info") {
         metamask: "🦊"
     };
     const icon = icons[type] || "ℹ️";
-    const borderColor = type === "error" ? "var(--loss-color, #ef4444)" : (type === "success" ? "var(--profit-color, #22c55e)" : (type === "warning" ? "#f59e0b" : "var(--action-color, #3b82f6)"));
+    const borderColor = type === "error" ? "var(--loss-color, #ef4444)" : (type === "success" ? "var(--profit-color, #22c55e)" : (type === "warning" ? "#f59e0b" : (type === "metamask" ? "#f97316" : "var(--action-color, #3b82f6)")));
 
     const toast = document.createElement("div");
     toast.style.cssText = `
@@ -3496,7 +3619,31 @@ function showToast(message, type = "info") {
         transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
         z-index: 999999;
     `;
-    toast.innerHTML = `<span style="font-size:16px;">${icon}</span> <span>${message}</span>`;
+    const iconSpan = document.createElement("span");
+    iconSpan.style.fontSize = "16px";
+    iconSpan.textContent = icon;
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = message;
+    toast.appendChild(iconSpan);
+    toast.appendChild(msgSpan);
+
+    if (actionOpts && typeof actionOpts.onClick === "function") {
+        const actionBtn = document.createElement("button");
+        actionBtn.type = "button";
+        actionBtn.className = "btn btn-toast-action";
+        actionBtn.textContent = actionOpts.label || "🦊 Sign in MetaMask";
+        actionBtn.style.cssText = "margin-left:8px; padding:5px 10px; font-size:11px; background:#f97316; color:#fff; font-weight:700; border:none; border-radius:6px; cursor:pointer; white-space:nowrap;";
+        actionBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            try {
+                actionOpts.onClick();
+            } finally {
+                if (toast.parentNode) toast.remove();
+            }
+        });
+        toast.appendChild(actionBtn);
+    }
+
     container.appendChild(toast);
 
     setTimeout(() => {
@@ -3510,7 +3657,7 @@ function showToast(message, type = "info") {
         setTimeout(() => {
             if (toast.parentNode) toast.remove();
         }, 300);
-    }, 4500);
+    }, actionOpts ? 10500 : 4500);
 }
 
 // ============================================================

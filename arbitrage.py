@@ -37,6 +37,19 @@ last_trade_time = 0
 last_trade_key = None
 _user_last_trade: Dict[int, Tuple[float, Optional[str]]] = {}
 
+_BLUECHIP_TOKENS = frozenset({"WETH", "ETH", "WBTC", "USDC", "USDC.E", "USDT", "DAI", "USDBC"})
+
+
+def is_bluechip_pair(symbol: str) -> bool:
+    """Return True if every token in a pair/triangular symbol is a blue-chip major asset."""
+    parts = [p.strip().upper() for p in str(symbol or "").split("/") if p.strip()]
+    return len(parts) >= 2 and all(tok in _BLUECHIP_TOKENS for tok in parts)
+
+
+def get_max_realistic_spread_pct() -> float:
+    """Return configured maximum realistic DEX spread % on blue-chip pairs in LIVE mode."""
+    return float(getattr(config, "MAX_REALISTIC_SPREAD_PCT", 5.0))
+
 
 def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: Optional[int] = None, includes_l1: bool = False, trading_mode: Optional[str] = None) -> float:
     """MOCK keeps a low-cost model for simulation. LIVE/TESTNET uses REAL gas cost (+ L1 data fee on rollups)."""
@@ -556,8 +569,16 @@ def _evaluate_single_pair(
             if config.is_chain_testnet(chain_id_val) or mode == "MOCK":
                 limit_impact = max(limit_impact, 3.0)
 
+            max_spread_cap = get_max_realistic_spread_pct()
+            is_unrealistic_spread = bool(
+                mode == "LIVE"
+                and is_bluechip_pair(active_symbol)
+                and spread_pct > max_spread_cap
+            )
+
             is_profitable = (
-                net_profit_usdt > 0.0
+                not is_unrealistic_spread
+                and net_profit_usdt > 0.0
                 and net_profit_percent > 0.0
                 and buy_price_impact <= limit_impact
                 and sell_price_impact <= limit_impact
@@ -619,7 +640,25 @@ def _evaluate_single_pair(
                 "min_profit_threshold": round(min_profit_threshold, 6),
                 "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
                 "is_profitable": is_profitable,
-                "profitability_status": "PROFITABLE" if is_profitable else ("PRICE_IMPACT_EXCEEDED" if (buy_price_impact > limit_impact or sell_price_impact > limit_impact) else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")),
+                "unrealistic_spread_guard": is_unrealistic_spread,
+                "profitability_status": (
+                    "UNREALISTIC_SPREAD_GUARD"
+                    if is_unrealistic_spread
+                    else (
+                        "PROFITABLE"
+                        if is_profitable
+                        else (
+                            "PRICE_IMPACT_EXCEEDED"
+                            if (buy_price_impact > limit_impact or sell_price_impact > limit_impact)
+                            else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")
+                        )
+                    )
+                ),
+                "skip_reason": (
+                    f"UNREALISTIC_SPREAD_GUARD: Spread {spread_pct:.2f}% exceeds {max_spread_cap:.1f}% max cap on {active_symbol}."
+                    if is_unrealistic_spread
+                    else ""
+                ),
                 "is_estimate": True,
                 "source": route_source,
                 "trading_mode": mode,
@@ -677,10 +716,35 @@ def _evaluate_single_pair(
             "timestamp_utc": utc_now_iso(),
         })
 
-    opportunities.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
+    opportunities.sort(
+        key=lambda x: (
+            bool(x.get("is_profitable")),
+            not bool(x.get("unrealistic_spread_guard")),
+            x["net_profit_usdt"],
+            x.get("min_output_usdt", 0.0),
+        ),
+        reverse=True,
+    )
     best = next(
-        (opp for opp in opportunities if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
-        opportunities[0],
+        (
+            opp for opp in opportunities
+            if opp.get("is_profitable")
+            and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+            and not opp.get("unrealistic_spread_guard")
+        ),
+        next(
+            (
+                opp for opp in opportunities
+                if (not opp.get("unrealistic_spread_guard")) and float(opp.get("spread_pct", 0.0)) >= -1.0
+            ),
+            next(
+                (opp for opp in opportunities if opp.get("unrealistic_spread_guard")),
+                next(
+                    (opp for opp in opportunities if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+                    opportunities[0],
+                ),
+            ),
+        ),
     )
     return {
         "best_route": best,
@@ -822,6 +886,12 @@ def compute_triangular_opportunities(
             )
             else "EXECUTABLE"
         )
+        max_spread_cap = get_max_realistic_spread_pct()
+        is_unrealistic_tri = bool(
+            mode == "LIVE"
+            and is_bluechip_pair(token_pair)
+            and spot_spread_pct > max_spread_cap
+        )
         results.append({
             "route_type": "TRIANGULAR",
             "is_triangular": True,
@@ -850,7 +920,9 @@ def compute_triangular_opportunities(
             "net_profit_percent": round(net_pct, 2),
             "spread_usdt": round(gross_p, 4),
             "spread_pct": round(spot_spread_pct, 3),
-            "is_profitable": bool(net_p > 0 and net_pct > 0),
+            "unrealistic_spread_guard": is_unrealistic_tri,
+            "profitability_status": "UNREALISTIC_SPREAD_GUARD" if is_unrealistic_tri else ("PROFITABLE" if (net_p > 0 and net_pct > 0) else "UNPROFITABLE_NEGATIVE_NET"),
+            "is_profitable": bool((not is_unrealistic_tri) and net_p > 0 and net_pct > 0),
             "trading_mode": mode,
             "is_simulated": is_sim,
         })
@@ -933,7 +1005,10 @@ def compute_triangular_opportunities(
                         ],
                     )
 
-    results.sort(key=lambda x: (x["net_profit_usdt"], x.get("spread_pct", 0.0)), reverse=True)
+    results.sort(
+        key=lambda x: (not bool(x.get("unrealistic_spread_guard")), bool(x.get("is_profitable")), x["net_profit_usdt"], x.get("spread_pct", 0.0)),
+        reverse=True,
+    )
     return results
 
 
@@ -1112,10 +1187,17 @@ def analyze_market(
             if ep > 10.0 and ("ETH" in str(r.get("token_pair", "")).upper()):
                 eth_prices_seen.append(ep)
 
-        all_opps.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
+        all_opps.sort(
+            key=lambda x: (not bool(x.get("unrealistic_spread_guard")), bool(x.get("is_profitable")), x["net_profit_usdt"], x.get("min_output_usdt", 0.0)),
+            reverse=True,
+        )
         best = next(
-            (opp for opp in all_opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
-            all_opps[0],
+            (
+                opp for opp in all_opps
+                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+                and not opp.get("unrealistic_spread_guard")
+            ),
+            next((opp for opp in all_opps if not opp.get("unrealistic_spread_guard")), all_opps[0]),
         )
         winning_pair = best.get("token_pair", active_symbol)
         winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
@@ -1135,7 +1217,7 @@ def analyze_market(
         )
         combined_top = sorted(
             all_opps[:10] + tri_opps[:10],
-            key=lambda x: (x["net_profit_usdt"], x.get("spread_pct", 0.0)),
+            key=lambda x: (not bool(x.get("unrealistic_spread_guard")), bool(x.get("is_profitable")), x["net_profit_usdt"], x.get("spread_pct", 0.0)),
             reverse=True,
         )[:10]
         # Attach execution_status dynamically if quotes missed it (e.g., unit mocks injecting V3 names)
@@ -1149,8 +1231,12 @@ def analyze_market(
                 )
                 opp_item["execution_status"] = "QUOTE_ONLY" if is_qo else "EXECUTABLE"
         best = next(
-            (opp for opp in all_opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
-            all_opps[0],
+            (
+                opp for opp in all_opps
+                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+                and not opp.get("unrealistic_spread_guard")
+            ),
+            next((opp for opp in all_opps if not opp.get("unrealistic_spread_guard")), all_opps[0]),
         )
         winning_pair = best.get("token_pair", active_symbol)
         winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
@@ -1569,6 +1655,16 @@ def execute_real_trade(
         return _skip(
             f"INSUFFICIENT_PROFIT: Spread disappeared — "
             f"{buy_dex} ${fresh_buy_q['spot_price']:.2f} vs {sell_dex} ${fresh_sell_q['spot_price']:.2f}"
+        )
+
+    fresh_spread_pct = (
+        ((fresh_sell_q["spot_price"] - fresh_buy_q["spot_price"]) / fresh_buy_q["spot_price"]) * 100.0
+        if fresh_buy_q["spot_price"] > 0 else 0.0
+    )
+    max_spread_cap = get_max_realistic_spread_pct()
+    if mode == "LIVE" and is_bluechip_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
+        return _skip(
+            f"UNREALISTIC_SPREAD_GUARD: Spread {fresh_spread_pct:.2f}% exceeds {max_spread_cap:.1f}% sanity cap on {symbol_str}."
         )
 
     # Get fresh gas and ETH price

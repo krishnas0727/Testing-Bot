@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 def load_and_sanitize_dotenv(dotenv_path: Optional[str] = None):
     """Load .env file and sanitize empty variables with inline comments.
@@ -280,6 +280,18 @@ user_execution_audit_logs: Dict[int, list] = {}
 user_last_trade_results: Dict[int, Optional[Dict[str, Any]]] = {}
 user_execution_statuses: Dict[int, str] = {}
 MAX_AUDIT_LOGS = 50
+PENDING_SIGNATURE_LOG_COOLDOWN_SEC = 60.0
+_pending_signature_log_cache: Dict[Tuple[int, int, str, str, str], float] = {}
+
+
+def clear_user_pending_signature_cache(user_id: Optional[int] = None) -> None:
+    """Clear deduplication timestamps for PENDING_SIGNATURE audit log entries."""
+    if user_id is None:
+        _pending_signature_log_cache.clear()
+        return
+    stale = [k for k in _pending_signature_log_cache if k[0] == int(user_id)]
+    for k in stale:
+        _pending_signature_log_cache.pop(k, None)
 
 
 def get_user_execution_status(user_id: int, chain_id: Optional[int] = None) -> str:
@@ -612,12 +624,17 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                     sell_dex=str(user_settings.get("preferred_sell_dex") or ""),
                     symbol=pair_sel["active_symbol"],
                 )
+            best = (market or {}).get("best_route") or {}
+            if user_mode == "LIVE" and (best.get("profitability_status") == "UNREALISTIC_SPREAD_GUARD" or best.get("unrealistic_spread_guard")):
+                user_execution_statuses[uid] = f"BLOCKED - UNREALISTIC_SPREAD_GUARD ({float(best.get('spread_pct', 0.0)):.2f}%)"
+                skipped.append((uid, "UNREALISTIC_SPREAD_GUARD"))
+                continue
+
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
                 user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (NO PROFITABLE SPREAD)"
                 skipped.append((uid, "NO_PROFITABLE_OPPORTUNITY"))
                 continue
 
-            best = market.get("best_route") or {}
             if user_mode in ("LIVE", "TESTNET") and best.get("execution_status") == "QUOTE_ONLY":
                 exec_cand = next(
                     (
@@ -647,6 +664,9 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
             # Non-custodial LIVE/TESTNET user without server PRIVATE_KEY records PENDING_SIGNATURE
             has_server_key = bool(str(getattr(config, "PRIVATE_KEY", "") or "").strip())
             if user_mode in ("LIVE", "TESTNET") and not has_server_key:
+                pair_sym = str(best.get("token_pair") or symbol_str)
+                buy_dex_name = str(best.get("buy_dex") or "")
+                sell_dex_name = str(best.get("sell_dex") or "")
                 user_execution_statuses[uid] = "PENDING_SIGNATURE - METAMASK SIGNING REQUIRED"
                 user_last_trade_results[uid] = {
                     "success": False,
@@ -654,19 +674,29 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                     "requires_wallet_signature": True,
                     "message": "Profitable opportunity ready; awaiting non-custodial MetaMask signature.",
                     "route": route_name,
+                    "buy_dex": buy_dex_name,
+                    "sell_dex": sell_dex_name,
+                    "token_pair": pair_sym,
+                    "symbol": pair_sym,
+                    "amount_in": amt,
                     "chain_id": cid,
                     "net_profit": np,
                     "timestamp": utc_now_iso(),
                 }
-                record_execution_event(
-                    event_type="PENDING_SIGNATURE",
-                    route=route_name,
-                    amount_in=amt,
-                    net_profit=np,
-                    status="PENDING_SIGNATURE",
-                    reason="Non-custodial LIVE opportunity detected; MetaMask signature required.",
-                    user_id=uid,
-                )
+                pending_key = (int(uid), int(cid), pair_sym, buy_dex_name, sell_dex_name)
+                now_ts = time.time()
+                last_logged_ts = _pending_signature_log_cache.get(pending_key, 0.0)
+                if (now_ts - last_logged_ts) >= PENDING_SIGNATURE_LOG_COOLDOWN_SEC:
+                    record_execution_event(
+                        event_type="PENDING_SIGNATURE",
+                        route=f"{route_name} ({pair_sym})" if pair_sym else route_name,
+                        amount_in=amt,
+                        net_profit=np,
+                        status="PENDING_SIGNATURE",
+                        reason="Non-custodial LIVE opportunity detected; MetaMask signature required.",
+                        user_id=uid,
+                    )
+                    _pending_signature_log_cache[pending_key] = now_ts
                 skipped.append((uid, "PENDING_SIGNATURE"))
                 continue
 
@@ -674,6 +704,7 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
             user_last_trade_results[uid] = result
 
             if result.get("success"):
+                clear_user_pending_signature_cache(uid)
                 user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
                 t = result.get("trade", {})
                 record_execution_event(
@@ -1433,7 +1464,7 @@ def verify_profit_api():
 
         # Fresh quote from all DEXes
         from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
-        from arbitrage import _calculate_net_profit, _resolve_eth_ref_price
+        from arbitrage import _calculate_net_profit, _resolve_eth_ref_price, is_bluechip_pair, get_max_realistic_spread_pct
 
         vp_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
         try:
@@ -1487,6 +1518,10 @@ def verify_profit_api():
                 "skip_reason": f"QUOTE_ONLY: {req_buy_dex}/{req_sell_dex} requires a configured V3ToV2RouterAdapter address on chain {active_chain_id}.",
             })
 
+        max_spread_cap = get_max_realistic_spread_pct()
+        check_unrealistic = bool(vp_mode == "LIVE" and is_bluechip_pair(symbol_str))
+        unrealistic_skip_reason = ""
+
         for buy_dex, buy_q in quotes.items():
             for sell_dex, sell_q in quotes.items():
                 if buy_dex == sell_dex:
@@ -1496,6 +1531,10 @@ def verify_profit_api():
                 if _is_v3_quote_only(buy_dex) or _is_v3_quote_only(sell_dex):
                     continue
                 if sell_q["spot_price"] <= buy_q["spot_price"]:
+                    continue
+                pair_spread_pct = ((sell_q["spot_price"] - buy_q["spot_price"]) / buy_q["spot_price"]) * 100.0 if buy_q["spot_price"] > 0 else 0.0
+                if check_unrealistic and pair_spread_pct > max_spread_cap:
+                    unrealistic_skip_reason = f"UNREALISTIC_SPREAD_GUARD: Spread {pair_spread_pct:.2f}% exceeds {max_spread_cap:.1f}% max cap on {symbol_str}."
                     continue
                 result = _calculate_net_profit(
                     trade_amt=trade_amount,
@@ -1514,7 +1553,11 @@ def verify_profit_api():
                     best_sell_dex = sell_dex
 
         if best_result is None or best_net is None or best_net <= 0:
-            reason = (best_result or {}).get("skip_reason") or "INSUFFICIENT_PROFIT: No profitable route after gas + slippage"
+            reason = (
+                unrealistic_skip_reason
+                or (best_result or {}).get("skip_reason")
+                or "INSUFFICIENT_PROFIT: No profitable route after gas + slippage"
+            )
             return jsonify({
                 "is_profitable": False,
                 "net_profit_usdt": float(best_net or 0),
@@ -3419,6 +3462,8 @@ def trades_api():
 def clear_trades_api():
     uid = g.user_id
     delete_all_trades(user_id=uid)
+    user_execution_audit_logs[uid] = []
+    clear_user_pending_signature_cache(uid)
     return jsonify({
         "success": True,
         "message": "DEX trade history cleared successfully.",
