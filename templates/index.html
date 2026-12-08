@@ -101,7 +101,7 @@
     <header>
         <div class="header-titles">
             <h1 id="pageTitle">DEX Arbitrage Terminal</h1>
-            <p id="pageSubtitle">100% Decentralized On-Chain Arbitrage Monitor (Uniswap V2 &bull; SushiSwap V2)</p>
+            <p id="pageSubtitle">100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX V2 Real-Time Scanner)</p>
         </div>
         <div class="header-status-strip">
             <div class="toggle-pill">
@@ -291,13 +291,15 @@
 
     <!-- TICKER MARQUEE BAR -->
     <div class="ticker-bar">
-        <div class="ticker-item">
-            <span class="ticker-name" id="tickerUniLabel">Uniswap V2</span>
-            <span class="ticker-val" id="tickerUniswap">--</span>
-        </div>
-        <div class="ticker-item">
-            <span class="ticker-name" id="tickerSushiLabel">SushiSwap V2</span>
-            <span class="ticker-val" id="tickerSushiSwap">--</span>
+        <div id="dynamicDexTickers" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+            <div class="ticker-item">
+                <span class="ticker-name" id="tickerUniLabel">Uniswap V2</span>
+                <span class="ticker-val" id="tickerUniswap">--</span>
+            </div>
+            <div class="ticker-item">
+                <span class="ticker-name" id="tickerSushiLabel">SushiSwap V2</span>
+                <span class="ticker-val" id="tickerSushiSwap">--</span>
+            </div>
         </div>
         <div class="ticker-item">
             <span class="ticker-name">Current DEX Spread</span>
@@ -591,7 +593,7 @@
                 <div class="panel-header">
                     <div>
                         <h2>Live DEX Pool Price Chart</h2>
-                        <p>Real-time Uniswap V2 vs SushiSwap V2 spot prices</p>
+                        <p id="chartSubtitle">Real-time multi-DEX spot prices across all active V2 liquidity pools</p>
                     </div>
                 </div>
                 <div class="chart-container" style="height:280px; position:relative;">
@@ -599,15 +601,15 @@
                 </div>
                 <!-- LIVE DEX LIQUIDITY DEPTH RATIO GAUGE -->
                 <div class="liquidity-depth-widget" style="margin-top:14px; padding:12px 14px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
                         <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Live Pool Depth Ratio</span>
-                        <span id="depthRatioSummary" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">Uni 50% / Sushi 50%</span>
+                        <span id="depthRatioSummary" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">Scanning pools...</span>
                     </div>
-                    <div class="liquidity-bar-container" style="height:8px; background:rgba(30,41,59,0.8); border-radius:4px; overflow:hidden; display:flex;">
+                    <div id="depthBarContainer" class="liquidity-bar-container" style="height:8px; background:rgba(30,41,59,0.8); border-radius:4px; overflow:hidden; display:flex;">
                         <div id="depthBarUni" style="width:50%; background:linear-gradient(90deg, #00f2fe, #0ea5e9); transition:width 0.5s ease;" title="Uniswap V2 Pool Depth"></div>
                         <div id="depthBarSushi" style="width:50%; background:linear-gradient(90deg, #00f59b, #10b981); transition:width 0.5s ease;" title="SushiSwap V2 Pool Depth"></div>
                     </div>
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:6px; font-size:10px; font-family:var(--font-mono);">
+                    <div id="depthLabelsGrid" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 12px; margin-top:6px; font-size:10px; font-family:var(--font-mono);">
                         <span id="depthLabelUni" style="color:var(--accent-cyan);">Uniswap V2: Liquid</span>
                         <span id="depthLabelSushi" style="color:var(--profit-color);">SushiSwap V2: Liquid</span>
                     </div>
@@ -719,6 +721,22 @@
                         </div>
                     </div>
 
+                    <!-- MANUAL BUY / SELL DEX OVERRIDE SELECTORS -->
+                    <div id="dexSelectorStrip" style="margin-top:10px; padding:10px 12px; background:rgba(15,23,42,0.72); border-radius:6px; border:1px solid rgba(56,189,248,0.22); display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                        <div>
+                            <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Buy DEX</label>
+                            <select id="buyDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:5px 8px; font-size:11px; height:auto;">
+                                <option value="">AUTO (Best Buy)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Sell DEX</label>
+                            <select id="sellDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:5px 8px; font-size:11px; height:auto;">
+                                <option value="">AUTO (Best Sell)</option>
+                            </select>
+                        </div>
+                    </div>
+
                     <!-- TOP MULTI-PAIR / MULTI-DEX OPPORTUNITIES -->
                     <div id="topOpportunitiesContainer" style="margin-top:12px; padding:10px 12px; background:rgba(15,23,42,0.72); border-radius:6px; border:1px solid rgba(56,189,248,0.22);">
                         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
@@ -821,8 +839,8 @@
                 </div>
             </div>
 
-            <div class="pools-grid">
-                <!-- UNISWAP POOL -->
+            <div class="pools-grid" id="dynamicPoolsGrid">
+                <!-- Dynamically populated with all active DEXs on the selected chain -->
                 <div class="pool-card">
                     <div class="pool-card-header">
                         <h3 style="color:var(--accent-blue);">Uniswap V2 <span id="uniChainLabel" style="font-size:12px; font-weight:normal; color:var(--text-muted);">(Base L2)</span></h3>
@@ -838,34 +856,33 @@
                             <span class="pool-stat-label">Quote Reserve (USDT):</span>
                             <strong class="pool-stat-val" id="uniResQuote">$0.00 USDT</strong>
                         </div>
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Pair Address:</span>
-                            <small class="pool-stat-val mono" id="uniPairAddr">0x0d4a...1852</small>
-                        </div>
                     </div>
                 </div>
+            </div>
 
-                <!-- SUSHISWAP POOL -->
-                <div class="pool-card">
-                    <div class="pool-card-header">
-                        <h3 style="color:var(--accent-cyan);">SushiSwap V2 <span id="sushiChainLabel" style="font-size:12px; font-weight:normal; color:var(--text-muted);">(Base L2)</span></h3>
-                        <span id="sushiSourceBadge" class="badge badge-green">ON-CHAIN RPC</span>
-                    </div>
-                    <div class="pool-spot-price" id="sushiSpotPrice">$0.00</div>
-                    <div class="pool-stats-list">
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Base Reserve (WETH):</span>
-                            <strong class="pool-stat-val" id="sushiResBase">0.00 WETH</strong>
-                        </div>
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Quote Reserve (USDT):</span>
-                            <strong class="pool-stat-val" id="sushiResQuote">$0.00 USDT</strong>
-                        </div>
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Pair Address:</span>
-                            <small class="pool-stat-val mono" id="sushiPairAddr">0x06da...4553</small>
-                        </div>
-                    </div>
+            <!-- LIVE ALL-DEX COMPARISON MATRIX -->
+            <div style="margin-top:20px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <h3 style="margin:0; font-size:14px; color:var(--text-bright);">Live DEX-by-DEX Comparison Matrix <span id="dexMatrixPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px;">WETH/USDT</span></h3>
+                    <span id="dexMatrixCount" style="font-size:11px; color:var(--text-muted);">Scanning DEXs...</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="data-table" id="dexComparisonTable">
+                        <thead>
+                            <tr>
+                                <th>Exchange</th>
+                                <th>Pair</th>
+                                <th>Spot Price</th>
+                                <th>Spread vs Best Buy</th>
+                                <th>Base Reserve</th>
+                                <th>Quote Reserve</th>
+                                <th>Source</th>
+                            </tr>
+                        </thead>
+                        <tbody id="dexComparisonTableBody">
+                            <tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">Loading multi-DEX quotes...</td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </div>
@@ -1624,6 +1641,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=3.0"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=3.1"></script>
 </body>
 </html>

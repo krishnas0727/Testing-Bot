@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.0", html_src)
+        self.assertIn("?v=3.1", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -763,6 +763,69 @@ class Step5Tests(unittest.TestCase):
         self.assertIn("selectOpportunity", js_src)
         self.assertIn("currentPairEpoch", js_src)
         self.assertIn("0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb", js_src)
+
+    def test_arbitrum_expands_to_all_verified_v2_dexs_with_dynamic_dex_prices_and_ui_rendering(self):
+        """Verify Arbitrum One (42161) configures >= 4 verified V2 DEXs, exposes all in /api/market & /api/prices dex_prices,
+        evaluates all pairwise routes across WETH/USDC, WETH/USDT, USDC/USDT, and removes hardcoded 2-DEX UI limits."""
+        import dex_engine
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        arb = config.CHAIN_REGISTRY[42161]
+        expected_dexes = ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
+        self.assertGreaterEqual(len(arb["dexes"]), 4)
+        for d in expected_dexes:
+            self.assertIn(d, arb["dexes"])
+            self.assertTrue(config.is_valid_ethereum_address(arb["routers"][d]))
+            self.assertTrue(config.is_valid_ethereum_address(arb["factories"][d]))
+
+        is_valid, reason, valid_list = config.validate_chain_dex_routers(42161)
+        self.assertTrue(is_valid, reason)
+        self.assertGreaterEqual(len(valid_list), 4)
+
+        with patch("dex_engine.rpc_call", return_value="0x608060405238ed1739d06ca61f"):
+            for d in ("Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"):
+                vc = dex_engine.verify_v2_router_compatibility(arb["routers"][d], chain_id=42161)
+                self.assertTrue(vc["compatible"])
+
+        with patch("dex_engine._is_mock_mode", return_value=True), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            scanned = arbitrage.scan_arbitrage_opportunities(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
+            self.assertIsNotNone(scanned)
+            self.assertGreaterEqual(len(scanned["dex_prices"]), 4)
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+            self.assertEqual(len(scanned["opportunities"]), 3 * 6 * 5)
+
+            client, hdrs = self._login_client(self.uid1, "alice_step5")
+            client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
+
+            s_json = client.get("/api/settings").get_json()["settings"]
+            self.assertGreaterEqual(len(s_json["supported_dexes"]), 4)
+            self.assertIn("Swapr_V2", s_json["supported_dexes"])
+
+            mkt_json = client.get("/api/market?chain_id=42161").get_json()
+            self.assertTrue(mkt_json["success"])
+            self.assertGreaterEqual(len(mkt_json["dex_prices"]), 4)
+            self.assertGreaterEqual(len(mkt_json["summary"]["wallet_status"]), 4)
+            for d in expected_dexes:
+                self.assertIn(d, mkt_json["dex_prices"])
+                self.assertGreater(mkt_json["dex_prices"][d]["spot_price"], 0.0)
+
+            p_json = client.get("/api/prices?chain_id=42161&symbol=WETH/USDC").get_json()
+            self.assertTrue(p_json["success"])
+            self.assertGreaterEqual(len(p_json["dex_prices"]), 4)
+            for d in expected_dexes:
+                self.assertIn(d, p_json["dex_prices"])
+
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        for el_id in ('id="dynamicDexTickers"', 'id="dynamicPoolsGrid"', 'id="dexComparisonTableBody"', 'id="buyDexSelect"', 'id="sellDexSelect"'):
+            self.assertIn(el_id, html_src)
+        for js_sym in ("buildOrderedDexEntries", "populateDexSelectors", "onDexRouteSelectChange", "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E", "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad", "0xD01319F4b65b79124549dE409D36F25e04B3e551"):
+            self.assertIn(js_sym, js_src)
 
 
 if __name__ == "__main__":

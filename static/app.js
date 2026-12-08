@@ -489,7 +489,8 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://polygon-bor-rpc.publicnode.com", "https://polygon-rpc.com"],
         nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"]
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
     },
     42161: {
         id: 42161,
@@ -503,7 +504,8 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"]
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
     },
     1: {
         id: 1,
@@ -584,7 +586,10 @@ const CLIENT_ROUTER_ADDRESSES = {
     42161: { // Arbitrum One
         Uniswap_V2: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
         SushiSwap_V2: "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506",
-        PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb"
+        PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
+        Swapr_V2: "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
+        ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
+        Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551"
     },
     137: { // Polygon PoS
         Uniswap_V2: "0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff",
@@ -612,7 +617,10 @@ const CLIENT_FACTORY_ADDRESSES = {
     42161: {
         Uniswap_V2: "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
         SushiSwap_V2: "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
-        PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E"
+        PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
+        Swapr_V2: "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
+        ZyberSwap_V2: "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
+        Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b"
     },
     137: {
         Uniswap_V2: "0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32",
@@ -671,6 +679,103 @@ function getSelectedChain() {
     return SUPPORTED_CHAINS[currentSelectedChainId] || SUPPORTED_CHAINS[8453];
 }
 
+const DEX_COLOR_PALETTE = {
+    Uniswap_V2: { border: "#00f2fe", bg: "rgba(0, 242, 254, 0.08)", gradient: "linear-gradient(90deg, #00f2fe, #0ea5e9)" },
+    SushiSwap_V2: { border: "#00f59b", bg: "rgba(0, 245, 155, 0.08)", gradient: "linear-gradient(90deg, #00f59b, #10b981)" },
+    PancakeSwap_V2: { border: "#facc15", bg: "rgba(250, 204, 21, 0.08)", gradient: "linear-gradient(90deg, #facc15, #eab308)" },
+    Swapr_V2: { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
+    ZyberSwap_V2: { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
+    Arbswap_V2: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
+};
+const FALLBACK_DEX_COLORS = [
+    { border: "#00f2fe", bg: "rgba(0, 242, 254, 0.08)", gradient: "linear-gradient(90deg, #00f2fe, #0ea5e9)" },
+    { border: "#00f59b", bg: "rgba(0, 245, 155, 0.08)", gradient: "linear-gradient(90deg, #00f59b, #10b981)" },
+    { border: "#facc15", bg: "rgba(250, 204, 21, 0.08)", gradient: "linear-gradient(90deg, #facc15, #eab308)" },
+    { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
+    { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
+    { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
+];
+let lastChartPairKey = "";
+
+function getDexStyle(dexName, idx = 0) {
+    return DEX_COLOR_PALETTE[dexName] || FALLBACK_DEX_COLORS[idx % FALLBACK_DEX_COLORS.length];
+}
+
+function getChainDexOrder(chainId, extraKeys = []) {
+    const info = SUPPORTED_CHAINS[Number(chainId)] || {};
+    const routers = CLIENT_ROUTER_ADDRESSES[Number(chainId)] || {};
+    const base = Array.isArray(info.dexes) && info.dexes.length ? info.dexes : Object.keys(routers);
+    const merged = [...base];
+    (extraKeys || []).forEach(k => {
+        if (k && !merged.includes(k)) merged.push(k);
+    });
+    return merged;
+}
+
+function buildOrderedDexEntries(payload, data) {
+    const prices = data?.prices || {};
+    const reserves = data?.reserves || {};
+    const dexPricesMap = payload?.dex_prices || data?.dex_prices || {};
+    const keys = getChainDexOrder(
+        currentSelectedChainId,
+        [...Object.keys(dexPricesMap), ...Object.keys(prices), ...Object.keys(reserves)]
+    );
+    return keys
+        .filter(dex => dexPricesMap[dex] || prices[dex] !== undefined || reserves[dex])
+        .map(dex => {
+            const dp = dexPricesMap[dex] || {};
+            const r = reserves[dex] || {};
+            const spot = Number(dp.spot_price !== undefined ? dp.spot_price : (prices[dex] || 0));
+            return {
+                dex,
+                label: dp.label || dex.replace(/_/g, " "),
+                spot_price: spot,
+                base_reserve: Number(dp.base_reserve !== undefined ? dp.base_reserve : (r.base_reserve || 0)),
+                quote_reserve: Number(dp.quote_reserve !== undefined ? dp.quote_reserve : (r.quote_reserve || 0)),
+                source: dp.source || r.source || "rpc",
+            };
+        });
+}
+
+function populateDexSelectors(chainId, dexEntries = [], buyDex = "", sellDex = "") {
+    const buySel = document.getElementById("buyDexSelect");
+    const sellSel = document.getElementById("sellDexSelect");
+    if (!buySel || !sellSel) return;
+    const names = dexEntries.length
+        ? dexEntries.map(d => d.dex)
+        : getChainDexOrder(chainId);
+    const buyHtml = ['<option value="">AUTO (Best Buy)</option>']
+        .concat(names.map(d => `<option value="${d}">${d.replace(/_/g, " ")}</option>`))
+        .join("");
+    const sellHtml = ['<option value="">AUTO (Best Sell)</option>']
+        .concat(names.map(d => `<option value="${d}">${d.replace(/_/g, " ")}</option>`))
+        .join("");
+    if (buySel.innerHTML !== buyHtml) buySel.innerHTML = buyHtml;
+    if (sellSel.innerHTML !== sellHtml) sellSel.innerHTML = sellHtml;
+    if (buySel.value !== (buyDex || "")) buySel.value = buyDex || "";
+    if (sellSel.value !== (sellDex || "")) sellSel.value = sellDex || "";
+}
+
+function onDexRouteSelectChange() {
+    const buyDex = (document.getElementById("buyDexSelect")?.value || "").trim();
+    const sellDex = (document.getElementById("sellDexSelect")?.value || "").trim();
+    const activePair = (currentPairMode === "auto"
+        ? (latestMarketData?.best_route?.token_pair || currentSelectedSymbol)
+        : currentSelectedSymbol) || getSelectedChain().defaultPair || "WETH/USDT";
+
+    if (buyDex && sellDex && buyDex === sellDex) {
+        showToast("Buy DEX and Sell DEX must be different exchanges.", "warning");
+        return;
+    }
+    if (!buyDex && !sellDex) {
+        quickSwitchPair(currentPairMode === "auto" ? "AUTO" : activePair, "", "");
+        return;
+    }
+    if (buyDex && sellDex) {
+        selectOpportunity(activePair, buyDex, sellDex);
+    }
+}
+
 function invalidateAndResetChainUI(newChainId) {
     const chainIdNum = Number(newChainId);
     if (!SUPPORTED_CHAINS[chainIdNum]) return;
@@ -695,32 +800,39 @@ function invalidateAndResetChainUI(newChainId) {
     }
 
     // 1. Invalidate live ticker prices & gas
-    setText("tickerUniswap", "--");
-    setText("tickerSushiSwap", "--");
+    const tickerContainer = document.getElementById("dynamicDexTickers");
+    const sym = chainInfo.defaultPair || (chainIdNum === 8453 || chainIdNum === 84532 ? "WETH/USDC" : "WETH/USDT");
+    if (tickerContainer) {
+        const dexNames = getChainDexOrder(chainIdNum);
+        tickerContainer.innerHTML = dexNames.map((d, i) => {
+            const st = getDexStyle(d, i);
+            const idAttr = d === "Uniswap_V2" ? ' id="tickerUniswap"' : (d === "SushiSwap_V2" ? ' id="tickerSushiSwap"' : "");
+            const lblAttr = d === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
+            return `<div class="ticker-item"><span class="ticker-name"${lblAttr} style="color:${st.border};">${d.replace(/_/g, " ")} ${sym}</span><span class="ticker-val"${idAttr}>--</span></div>`;
+        }).join("");
+    }
     setText("tickerSpread", "Switching network...");
     setText("tickerGasPrice", "--");
-    const sym = chainInfo.defaultPair || (chainIdNum === 8453 || chainIdNum === 84532 ? "WETH/USDC" : "WETH/USDT");
-    setText("tickerUniLabel", `Uniswap V2 ${sym}`);
-    setText("tickerSushiLabel", `SushiSwap V2 ${sym}`);
 
-    // 2. Invalidate Pools tab spot prices and reserves
-    setText("uniSpotPrice", "--");
-    setText("sushiSpotPrice", "--");
-    setText("uniResBase", "--");
-    setText("uniResQuote", "--");
-    setText("sushiResBase", "--");
-    setText("sushiResQuote", "--");
-    setText("uniChainLabel", `(${chainInfo.short || chainInfo.name})`);
-    setText("sushiChainLabel", `(${chainInfo.short || chainInfo.name})`);
+    // 2. Invalidate Pools tab & Comparison matrix
+    const poolsGrid = document.getElementById("dynamicPoolsGrid");
+    if (poolsGrid) {
+        poolsGrid.innerHTML = `<div style="color:var(--text-muted); font-size:12px; padding:15px;">Loading pools on ${chainInfo.name}...</div>`;
+    }
+    const matrixBody = document.getElementById("dexComparisonTableBody");
+    if (matrixBody) {
+        matrixBody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">Switching to ${chainInfo.name}...</td></tr>`;
+    }
+    const depthSummary = document.getElementById("depthRatioSummary");
+    if (depthSummary) depthSummary.innerText = "Scanning pools...";
+    populateDexSelectors(chainIdNum, [], "", "");
 
-    // 3. Clear Chart snapshots and update dataset labels
+    // 3. Clear Chart snapshots and datasets cleanly for new chain DEXs
     priceSnapshots = [];
+    lastChartPairKey = `${chainIdNum}`;
     if (liveChart) {
         liveChart.data.labels = [];
-        liveChart.data.datasets[0].data = [];
-        liveChart.data.datasets[1].data = [];
-        liveChart.data.datasets[0].label = `Uniswap V2 (${chainInfo.short || chainInfo.name})`;
-        liveChart.data.datasets[1].label = `SushiSwap V2 (${chainInfo.short || chainInfo.name})`;
+        liveChart.data.datasets = [];
         liveChart.update();
     }
 
@@ -1024,7 +1136,7 @@ function switchTab(event, tabName) {
 
     // Update header titles
     const titles = {
-        dashboard: { title: "DEX Arbitrage Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Uniswap V2 • SushiSwap V2)" },
+        dashboard: { title: "DEX Arbitrage Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX V2 Real-Time Scanner)" },
         prices: { title: "DEX Pools & Liquidity Reserves", sub: "Live On-Chain Constant-Product Pool Reserves via Web3 JSON-RPC" },
         arbitrage: { title: "DEX-to-DEX Atomic Execution", sub: "Atomic Multi-Hop Arbitrage Execution via DexArbitrage.sol" },
         trades: { title: "On-Chain & Simulated Trade Audit Log", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
@@ -1067,32 +1179,7 @@ function initChart() {
         type: "line",
         data: {
             labels: [],
-            datasets: [
-                {
-                    label: "Uniswap V2 (Base L2)",
-                    borderColor: "#00f2fe",
-                    backgroundColor: "rgba(0, 242, 254, 0.08)",
-                    borderWidth: 2.5,
-                    pointRadius: 1,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: "#00f2fe",
-                    fill: true,
-                    tension: 0.3,
-                    data: [],
-                },
-                {
-                    label: "SushiSwap V2 (Base L2)",
-                    borderColor: "#00f59b",
-                    backgroundColor: "rgba(0, 245, 155, 0.08)",
-                    borderWidth: 2.5,
-                    pointRadius: 1,
-                    pointHoverRadius: 5,
-                    pointHoverBackgroundColor: "#00f59b",
-                    fill: true,
-                    tension: 0.3,
-                    data: [],
-                }
-            ]
+            datasets: []
         },
         options: {
             responsive: true,
@@ -1137,7 +1224,10 @@ function initChart() {
                     ticks: {
                         color: "#94a3b8",
                         font: { family: "'JetBrains Mono', monospace", size: 10 },
-                        callback: (v) => "$" + Number(v).toFixed(2)
+                        callback: (v) => {
+                            const num = Number(v);
+                            return "$" + num.toFixed(num > 0 && num < 10 ? 4 : 2);
+                        }
                     }
                 }
             }
@@ -1145,26 +1235,55 @@ function initChart() {
     });
 }
 
-function updateChart(prices) {
+function updateChart(prices, sym = "") {
     if (!liveChart || !prices) return;
     const now = AppTime.formatTime();
-    const uniPrice = Number(prices["Uniswap_V2"] || 0);
-    const sushiPrice = Number(prices["SushiSwap_V2"] || 0);
+    const chainInfo = SUPPORTED_CHAINS[currentSelectedChainId] || { short: "DEX" };
+    const pairKey = `${currentSelectedChainId}:${sym}`;
+    if (lastChartPairKey && lastChartPairKey !== pairKey) {
+        priceSnapshots = [];
+    }
+    lastChartPairKey = pairKey;
 
-    priceSnapshots.push({ time: now, uni: uniPrice, sushi: sushiPrice });
+    const dexKeys = getChainDexOrder(currentSelectedChainId, Object.keys(prices))
+        .filter(d => Number(prices[d] || 0) > 0);
+    if (dexKeys.length === 0) return;
+
+    const snap = { time: now, prices: {} };
+    dexKeys.forEach(d => { snap.prices[d] = Number(prices[d]); });
+    priceSnapshots.push(snap);
     if (priceSnapshots.length > MAX_SNAPSHOTS) priceSnapshots.shift();
 
     liveChart.data.labels = priceSnapshots.map(s => s.time);
-    liveChart.data.datasets[0].data = priceSnapshots.map(s => s.uni);
-    liveChart.data.datasets[1].data = priceSnapshots.map(s => s.sushi);
+    liveChart.data.datasets = dexKeys.map((dexName, idx) => {
+        const st = getDexStyle(dexName, idx);
+        return {
+            label: `${dexName.replace(/_/g, " ")} (${chainInfo.short})`,
+            borderColor: st.border,
+            backgroundColor: st.bg,
+            borderWidth: 2,
+            pointRadius: 1,
+            pointHoverRadius: 5,
+            pointHoverBackgroundColor: st.border,
+            fill: false,
+            tension: 0.3,
+            data: priceSnapshots.map(s => (s.prices[dexName] !== undefined ? s.prices[dexName] : null)),
+        };
+    });
 
-    const validPrices = priceSnapshots.flatMap(s => [s.uni, s.sushi]).filter(p => p > 0);
+    const validPrices = priceSnapshots.flatMap(s => Object.values(s.prices)).filter(p => p > 0);
     if (validPrices.length > 0) {
         const minP = Math.min(...validPrices);
         const maxP = Math.max(...validPrices);
-        const pad = Math.max(1, (maxP - minP) * 0.25);
-        liveChart.options.scales.y.min = Math.floor(minP - pad);
-        liveChart.options.scales.y.max = Math.ceil(maxP + pad);
+        if (maxP < 10) {
+            const pad = Math.max(0.002, (maxP - minP) * 0.3);
+            liveChart.options.scales.y.min = Number((minP - pad).toFixed(4));
+            liveChart.options.scales.y.max = Number((maxP + pad).toFixed(4));
+        } else {
+            const pad = Math.max(1, (maxP - minP) * 0.25);
+            liveChart.options.scales.y.min = Math.floor(minP - pad);
+            liveChart.options.scales.y.max = Math.ceil(maxP + pad);
+        }
     }
     liveChart.update("none");
 }
@@ -1391,7 +1510,8 @@ async function fetchMarketData(force = false) {
             _lastSuccessTs: Date.now()
         };
         updateDashboardUI(json);
-        updateChart(json.data.prices);
+        const chartSym = json.data?.best_route?.token_pair || json.symbol || currentSelectedSymbol || "";
+        updateChart(json.data.prices, chartSym);
 
         // Periodically refresh client-side Web3 balances via MetaMask
         if (metamaskAccount && typeof fetchClientWalletBalances === "function") {
@@ -1426,20 +1546,40 @@ function updateDashboardUI(payload) {
     const prices = data.prices || {};
     const reserves = data.reserves || {};
 
-    // 1. Ticker bar
+    // 1. Ticker bar (Dynamic Multi-DEX)
     const activeChainId = currentSelectedChainId;
     const effectivePairMode = payload.pair_mode || settings.pair_mode || currentPairMode;
     const sym = best.token_pair || data.token_pair || payload.symbol || settings.symbol || (activeChainId === 8453 ? "WETH/USDC" : "WETH/USDT");
     const configuredSym = payload.configured_symbol || settings.symbol || sym;
     populatePairSelectors(activeChainId, configuredSym, effectivePairMode);
-    setText("tickerUniLabel", `Uniswap V2 ${sym}`);
-    setText("tickerSushiLabel", `SushiSwap V2 ${sym}`);
 
-    const uniP = Number(prices["Uniswap_V2"] || 0);
-    const sushiP = Number(prices["SushiSwap_V2"] || 0);
-    const tickerDec = ((uniP > 0 && uniP < 10) || (sushiP > 0 && sushiP < 10) || sym === "USDC/USDT") ? 4 : 2;
-    setText("tickerUniswap", uniP > 0 ? "$" + uniP.toFixed(tickerDec) : "--");
-    setText("tickerSushiSwap", sushiP > 0 ? "$" + sushiP.toFixed(tickerDec) : "--");
+    const orderedDexes = buildOrderedDexEntries(payload, data);
+    const samplePrice = orderedDexes.length ? orderedDexes[0].spot_price : 0;
+    const tickerDec = ((samplePrice > 0 && samplePrice < 10) || sym === "USDC/USDT") ? 4 : 2;
+
+    const tickerContainer = document.getElementById("dynamicDexTickers");
+    if (tickerContainer && orderedDexes.length > 0) {
+        tickerContainer.innerHTML = orderedDexes.map((d, idx) => {
+            const st = getDexStyle(d.dex, idx);
+            const isBuy = best.buy_dex === d.dex;
+            const isSell = best.sell_dex === d.dex;
+            const tag = isBuy ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>" : (isSell ? " <span style='font-size:9px; color:#22c55e;'>(SELL)</span>" : "");
+            const idAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniswap"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiSwap"' : "");
+            const lblAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
+            return `
+                <div class="ticker-item">
+                    <span class="ticker-name"${lblAttr} style="color:${st.border};">${d.label} ${sym}${tag}</span>
+                    <span class="ticker-val"${idAttr}>${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</span>
+                </div>
+            `;
+        }).join("");
+    }
+    populateDexSelectors(
+        activeChainId,
+        orderedDexes,
+        currentSelectedRoute?.buy_dex || settings.preferred_buy_dex || "",
+        currentSelectedRoute?.sell_dex || settings.preferred_sell_dex || ""
+    );
 
     if (best.spread_usdt !== undefined) {
         const sign = best.spread_usdt >= 0 ? "+" : "";
@@ -1746,39 +1886,100 @@ function updateDashboardUI(payload) {
         best
     );
 
-    // 6. Prices Tab pool cards & Liquidity Depth Ratio Gauge
-    const uniRes = reserves["Uniswap_V2"] || {};
-    const sushiRes = reserves["SushiSwap_V2"] || {};
+    // 6. Dynamic Multi-DEX Pool Cards, Comparison Matrix & Multi-Segment Liquidity Depth Ratio Gauge
     const activeChainInfo = SUPPORTED_CHAINS[activeChainId] || { short: "Base L2" };
-    setText("uniChainLabel", `(${activeChainInfo.short})`);
-    setText("sushiChainLabel", `(${activeChainInfo.short})`);
+    const positiveSpots = orderedDexes.map(d => d.spot_price).filter(p => p > 0);
+    const minSpot = positiveSpots.length ? Math.min(...positiveSpots) : 0;
 
-    setText("uniSpotPrice", uniP > 0 ? `$${uniP.toFixed(tickerDec)}` : "--");
-    setText("uniResBase", `${Number(uniRes.base_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}`);
-    setText("uniResQuote", `$${Number(uniRes.quote_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}`);
+    const poolsGrid = document.getElementById("dynamicPoolsGrid");
+    if (poolsGrid && orderedDexes.length > 0) {
+        poolsGrid.innerHTML = orderedDexes.map((d, idx) => {
+            const st = getDexStyle(d.dex, idx);
+            const isBuy = best.buy_dex === d.dex;
+            const isSell = best.sell_dex === d.dex;
+            const roleBadge = isBuy
+                ? '<span class="badge badge-blue" style="font-size:10px; margin-left:4px;">BEST BUY</span>'
+                : (isSell ? '<span class="badge badge-green" style="font-size:10px; margin-left:4px;">BEST SELL</span>' : "");
+            const srcBadge = d.source === "on-chain-rpc"
+                ? '<span class="badge badge-green">ON-CHAIN RPC</span>'
+                : '<span class="badge badge-yellow">MOCK SIMULATED</span>';
+            return `
+                <div class="pool-card" style="border-top:2px solid ${st.border};">
+                    <div class="pool-card-header">
+                        <h3 style="color:${st.border};">${d.label} <span style="font-size:12px; font-weight:normal; color:var(--text-muted);">(${activeChainInfo.short})</span>${roleBadge}</h3>
+                        ${srcBadge}
+                    </div>
+                    <div class="pool-spot-price">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</div>
+                    <div class="pool-stats-list">
+                        <div class="pool-stat-row">
+                            <span class="pool-stat-label">Active Pair:</span>
+                            <strong class="pool-stat-val">${sym}</strong>
+                        </div>
+                        <div class="pool-stat-row">
+                            <span class="pool-stat-label">Base Reserve (${baseSym}):</span>
+                            <strong class="pool-stat-val">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}</strong>
+                        </div>
+                        <div class="pool-stat-row">
+                            <span class="pool-stat-label">Quote Reserve (${quoteSym}):</span>
+                            <strong class="pool-stat-val">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}</strong>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }).join("");
+    }
 
-    setText("sushiSpotPrice", sushiP > 0 ? `$${sushiP.toFixed(tickerDec)}` : "--");
-    setText("sushiResBase", `${Number(sushiRes.base_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}`);
-    setText("sushiResQuote", `$${Number(sushiRes.quote_reserve || 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}`);
+    setText("dexMatrixPairBadge", sym);
+    setText("dexMatrixCount", `${orderedDexes.length} Active V2 DEX${orderedDexes.length === 1 ? "" : "s"}`);
+    const matrixBody = document.getElementById("dexComparisonTableBody");
+    if (matrixBody && orderedDexes.length > 0) {
+        matrixBody.innerHTML = orderedDexes.map((d, idx) => {
+            const st = getDexStyle(d.dex, idx);
+            const diff = minSpot > 0 && d.spot_price > 0 ? d.spot_price - minSpot : 0;
+            const diffPct = minSpot > 0 && d.spot_price > 0 ? (diff / minSpot) * 100.0 : 0;
+            const isBuy = best.buy_dex === d.dex;
+            const isSell = best.sell_dex === d.dex;
+            const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
+            return `
+                <tr>
+                    <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
+                    <td>${sym}</td>
+                    <td style="font-family:var(--font-mono); font-weight:700;">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</td>
+                    <td style="font-family:var(--font-mono); color:${diff > 0 ? "var(--profit-color)" : "var(--text-muted)"};">${diff >= 0 ? "+" : ""}$${diff.toFixed(tickerDec)} (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(2)}%)</td>
+                    <td style="font-family:var(--font-mono);">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}</td>
+                    <td style="font-family:var(--font-mono);">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}</td>
+                    <td><span class="badge ${d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow"}" style="font-size:9px;">${d.source === "on-chain-rpc" ? "RPC" : "MOCK"}</span></td>
+                </tr>
+            `;
+        }).join("");
+    }
 
-    // Live Pool Depth Ratio Gauge
-    const uniQuote = Number(uniRes.quote_reserve || 0);
-    const sushiQuote = Number(sushiRes.quote_reserve || 0);
-    const totalPoolDepth = uniQuote + sushiQuote;
-    const uniPct = totalPoolDepth > 0 ? Math.round((uniQuote / totalPoolDepth) * 100) : 50;
-    const sushiPct = 100 - uniPct;
-
-    const depthBarUni = document.getElementById("depthBarUni");
-    const depthBarSushi = document.getElementById("depthBarSushi");
+    // Live Multi-DEX Pool Depth Ratio Gauge
+    const totalPoolDepth = orderedDexes.reduce((acc, d) => acc + Math.max(0, d.quote_reserve), 0);
+    const depthBarContainer = document.getElementById("depthBarContainer");
+    const depthLabelsGrid = document.getElementById("depthLabelsGrid");
     const depthRatioSummary = document.getElementById("depthRatioSummary");
-    const depthLabelUni = document.getElementById("depthLabelUni");
-    const depthLabelSushi = document.getElementById("depthLabelSushi");
 
-    if (depthBarUni) depthBarUni.style.width = `${uniPct}%`;
-    if (depthBarSushi) depthBarSushi.style.width = `${sushiPct}%`;
-    if (depthRatioSummary) depthRatioSummary.innerText = `Uni ${uniPct}% / Sushi ${sushiPct}%`;
-    if (depthLabelUni) depthLabelUni.innerText = `Uniswap V2: $${uniQuote.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${uniPct}%)`;
-    if (depthLabelSushi) depthLabelSushi.innerText = `SushiSwap V2: $${sushiQuote.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${sushiPct}%)`;
+    if (orderedDexes.length > 0 && depthBarContainer && depthLabelsGrid) {
+        const shares = orderedDexes.map(d =>
+            totalPoolDepth > 0 ? (Math.max(0, d.quote_reserve) / totalPoolDepth) * 100.0 : (100.0 / orderedDexes.length)
+        );
+        depthBarContainer.innerHTML = orderedDexes.map((d, idx) => {
+            const st = getDexStyle(d.dex, idx);
+            const pct = shares[idx];
+            return `<div style="width:${pct.toFixed(1)}%; background:${st.gradient}; transition:width 0.5s ease;" title="${d.label} Pool Depth (${pct.toFixed(1)}%)"></div>`;
+        }).join("");
+
+        depthLabelsGrid.innerHTML = orderedDexes.map((d, idx) => {
+            const st = getDexStyle(d.dex, idx);
+            const pct = Math.round(shares[idx]);
+            return `<span style="color:${st.border};">${d.label}: $${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span>`;
+        }).join("");
+
+        if (depthRatioSummary) {
+            depthRatioSummary.innerText = orderedDexes.map((d, idx) => `${d.label.replace(" V2", "")} ${Math.round(shares[idx])}%`).join(" / ");
+        }
+    }
 
     // 7. Arbitrage tab breakdown
     if (best && best.buy_dex) {
@@ -3461,7 +3662,8 @@ async function preApproveTokens() {
             return;
         }
 
-        const routerAddress = routers.Uniswap_V2 || Object.values(routers)[0];
+        const routerName = currentSelectedRoute?.buy_dex || latestMarketData?.best_route?.buy_dex || "Uniswap_V2";
+        const routerAddress = routers[routerName] || routers.Uniswap_V2 || Object.values(routers)[0];
         const activeSigner = await getOrRefreshSigner(chainIdNum);
         const tokenContract = new ethers.Contract(tokenObj.address, CLIENT_ERC20_ABI, activeSigner);
 
@@ -4388,8 +4590,6 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
         safeStorage.setItem("userPairMode", "manual");
         safeStorage.setItem("userSelectedSymbol", rawPair);
         populatePairSelectors(currentSelectedChainId, rawPair, "manual");
-        setText("tickerUniLabel", `Uniswap V2 ${rawPair}`);
-        setText("tickerSushiLabel", `SushiSwap V2 ${rawPair}`);
         showToast(`Switching trading pair to ${rawPair}${buyDex && sellDex ? ` (${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")})` : ""}...`, "info");
     }
 

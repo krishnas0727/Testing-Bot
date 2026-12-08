@@ -1267,6 +1267,30 @@ def market_api():
         now_iso = utc_now_iso()
         now_ms = utc_now_ms()
         effective_sym = (market.get("best_route") or {}).get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"]
+        chain_info_resp = config.CHAIN_REGISTRY.get(target_cid, {})
+        chain_dexes = list(chain_info_resp.get("dexes") or config.SUPPORTED_DEXES)
+        chain_routers_resp = chain_info_resp.get("routers") or {}
+        chain_factories_resp = chain_info_resp.get("factories") or {}
+        reserves_map = market.get("reserves") or {}
+        dex_prices_map = market.get("dex_prices")
+        if not dex_prices_map:
+            dex_prices_map = {}
+            ordered_d = chain_dexes + [d for d in prices.keys() if d not in chain_dexes]
+            for dex in ordered_d:
+                if dex in prices or dex in reserves_map:
+                    r_item = reserves_map.get(dex) or {}
+                    spot_v = float(prices.get(dex, 0.0))
+                    dex_prices_map[dex] = {
+                        "dex": dex,
+                        "label": dex.replace("_", " "),
+                        "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
+                        "base_reserve": float(r_item.get("base_reserve", 0.0)),
+                        "quote_reserve": float(r_item.get("quote_reserve", 0.0)),
+                        "source": r_item.get("source", "rpc"),
+                        "router": chain_routers_resp.get(dex, ""),
+                        "factory": chain_factories_resp.get(dex, ""),
+                    }
+        wallet_dex_list = list(dict.fromkeys(chain_dexes + list(prices.keys())))
         return jsonify({
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
@@ -1277,6 +1301,8 @@ def market_api():
             "configured_symbol": pair_sel["active_symbol"],
             "pair_mode": pair_sel["pair_mode"],
             "supported_pairs": pair_sel["supported_pairs"],
+            "dexes": list(dex_prices_map.keys()) or chain_dexes,
+            "dex_prices": dex_prices_map,
             "data": market,
             "top_opportunities": market.get("top_opportunities") or (market.get("opportunities") or [])[:10],
             "wallet": wallet,
@@ -1294,8 +1320,8 @@ def market_api():
                 "trading_mode": mode,
                 "eth_price_usdt": round(avg_eth_price, 2),
                 "wallet_status": {
-                    dex: {"connected": True, "source": market.get("reserves", {}).get(dex, {}).get("source", "rpc")}
-                    for dex in config.SUPPORTED_DEXES
+                    dex: {"connected": (dex in prices or dex in reserves_map), "source": reserves_map.get(dex, {}).get("source", "rpc")}
+                    for dex in wallet_dex_list
                 }
             },
             "settings": current_settings(user_id=uid),
@@ -1943,7 +1969,8 @@ def prices_api():
                 pass
 
         from dex_engine import get_all_dex_quotes
-        symbol_str = str(request.args.get("symbol") or user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+        pair_sel_p = _resolve_pair_selection(active_chain_id, user_settings, requested_symbol=request.args.get("symbol"))
+        symbol_str = pair_sel_p["active_symbol"]
         parts = symbol_str.split("/")
         base_sym = parts[0] if len(parts) > 0 else "WETH"
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
@@ -1951,8 +1978,24 @@ def prices_api():
             trade_amt = float(request.args.get("amount") or user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
         except (ValueError, TypeError):
             trade_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
-        quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_chain_id)
+        p_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
+        quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_chain_id, trading_mode=p_mode)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
+        chain_routers = chain_info.get("routers") or {}
+        chain_factories = chain_info.get("factories") or {}
+        dex_prices = {
+            dex: {
+                "dex": dex,
+                "label": dex.replace("_", " "),
+                "spot_price": round(float(q.get("spot_price", 0.0)), 6 if float(q.get("spot_price", 0.0)) < 10.0 else 4),
+                "base_reserve": float(q.get("base_reserve", 0.0)),
+                "quote_reserve": float(q.get("quote_reserve", 0.0)),
+                "source": q.get("source", "rpc"),
+                "router": chain_routers.get(dex, ""),
+                "factory": chain_factories.get(dex, ""),
+            }
+            for dex, q in quotes.items()
+        }
         now_iso = utc_now_iso()
         now_ms = utc_now_ms()
         return jsonify({
@@ -1961,6 +2004,8 @@ def prices_api():
             "chain_name": chain_info.get("name", "arbitrum"),
             "chain_label": chain_info.get("label", "Arbitrum One"),
             "symbol": symbol_str,
+            "dexes": list(dex_prices.keys()),
+            "dex_prices": dex_prices,
             "quotes": quotes,
             "prices": {dex: q["spot_price"] for dex, q in quotes.items()},
             "timestamp": now_ms,
@@ -2738,7 +2783,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "supported_pairs": pair_sel["supported_pairs"],
         "preferred_buy_dex": str(user_settings.get("preferred_buy_dex") or ""),
         "preferred_sell_dex": str(user_settings.get("preferred_sell_dex") or ""),
-        "supported_dexes": config.SUPPORTED_DEXES,
+        "supported_dexes": list(chain_info.get("dexes") or config.SUPPORTED_DEXES),
         "rpc_url": str(user_settings.get("rpc_url", chain_info.get("rpc_url", config.RPC_URL))),
         "chain_id": cid,
         "chain": chain_info.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum")),

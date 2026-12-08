@@ -413,7 +413,23 @@ MOCK_POOL_STATE = {
     "PancakeSwap_V2": {
         ("WETH", "USDT"): {"reserve_weth": 20000.0, "reserve_usdt": 60_540_000.0},
         ("WETH", "USDC"): {"reserve_weth": 16000.0, "reserve_usdc": 48_432_000.0},
+        ("WETH", "USDbC"): {"reserve_weth": 12000.0, "reserve_usdc": 36_324_000.0},
         ("USDC", "USDT"): {"reserve_weth": 9_000_000.0, "reserve_usdt": 9_027_000.0},
+    },
+    "Swapr_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 22000.0, "reserve_usdt": 66_660_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 19000.0, "reserve_usdc": 57_665_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 9_500_000.0, "reserve_usdt": 9_542_750.0},
+    },
+    "ZyberSwap_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 16000.0, "reserve_usdt": 48_192_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 14000.0, "reserve_usdc": 42_168_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 7_500_000.0, "reserve_usdt": 7_515_000.0},
+    },
+    "Arbswap_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 17000.0, "reserve_usdt": 51_595_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 14500.0, "reserve_usdc": 43_935_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 7_000_000.0, "reserve_usdt": 7_045_500.0},
     },
 }
 
@@ -534,6 +550,21 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "pancake" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.6) + (math.cos(t / 14.0) * 0.10)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "swapr" in dex_name.lower():
+            osc_spread = (target_spread_pct * 0.85) + (math.sin((t + 3.0) / 11.0) * 0.11)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "zyber" in dex_name.lower():
+            osc_spread = (target_spread_pct * 0.35) + (math.cos((t + 5.0) / 13.0) * 0.09)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "arbswap" in dex_name.lower():
+            osc_spread = (target_spread_pct * 0.72) + (math.sin((t + 7.0) / 15.0) * 0.10)
             spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
@@ -727,7 +758,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     def _fetch_quote(dex_name):
         return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
-    with ThreadPoolExecutor(max_workers=min(len(dexes), 4)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(dexes), 6)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
         for future in futures:
             dex = futures[future]

@@ -287,6 +287,7 @@ def _evaluate_single_pair(
             "is_profitable": False,
             "net_profit_usdt": 0.0,
             "prices": {},
+            "dex_prices": {},
             "reserves": {},
             "source": "unknown",
             "trading_mode": mode,
@@ -305,6 +306,26 @@ def _evaluate_single_pair(
             "base_reserve": q["base_reserve"],
             "quote_reserve": q["quote_reserve"],
             "source": q.get("source", "rpc"),
+        }
+    chain_routers_map = chain_entry.get("routers") if "chain_entry" in locals() else config.CHAIN_REGISTRY.get(chain_id_val, {}).get("routers", {})
+    chain_factories_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("factories", {})
+    chain_dex_order = list(config.CHAIN_REGISTRY.get(chain_id_val, {}).get("dexes") or [])
+    ordered_dex_names = chain_dex_order + [d for d in prices.keys() if d not in chain_dex_order]
+    dex_prices = {}
+    for dex_name in ordered_dex_names:
+        if dex_name not in prices and dex_name not in reserves:
+            continue
+        r = reserves.get(dex_name) or {}
+        spot_v = float(prices.get(dex_name, 0.0))
+        dex_prices[dex_name] = {
+            "dex": dex_name,
+            "label": dex_name.replace("_", " "),
+            "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
+            "base_reserve": float(r.get("base_reserve", 0.0)),
+            "quote_reserve": float(r.get("quote_reserve", 0.0)),
+            "source": r.get("source", "rpc"),
+            "router": (chain_routers_map or {}).get(dex_name, ""),
+            "factory": (chain_factories_map or {}).get(dex_name, ""),
         }
 
     avg_eth_price = float(eth_ref_price) if (eth_ref_price and eth_ref_price > 10.0) else _resolve_eth_ref_price(chain_id_val, prices=prices, base_sym=base_sym)
@@ -476,6 +497,7 @@ def _evaluate_single_pair(
         "opportunities": opportunities,
         "top_opportunities": opportunities[:10],
         "prices": prices,
+        "dex_prices": dex_prices,
         "reserves": reserves,
         "trade_amount": trade_amount,
         "chain_id": best["chain_id"],
