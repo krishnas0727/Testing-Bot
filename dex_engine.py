@@ -371,18 +371,50 @@ def fetch_pair_reserves(pair_address: str, chain_id: Optional[int] = None) -> Op
     return None
 
 
+def verify_v2_router_compatibility(router_address: str, chain_id: Optional[int] = None) -> Dict[str, Any]:
+    """Verify router contract bytecode contains standard IUniswapV2Router02 selectors.
+
+    Checks for:
+    - 0x38ed1739: swapExactTokensForTokens(uint256,uint256,address[],address,uint256)
+    - 0xd06ca61f: getAmountsOut(uint256,address[])
+    """
+    addr = str(router_address or "").strip()
+    if not config.is_valid_ethereum_address(addr):
+        return {"compatible": False, "has_swapExactTokensForTokens": False, "has_getAmountsOut": False, "reason": "Invalid router address"}
+    try:
+        res = rpc_call("eth_getCode", [addr, "latest"], chain_id=chain_id)
+        code = str(res or "").lower()
+        has_swap = "38ed1739" in code
+        has_get_out = "d06ca61f" in code
+        return {
+            "compatible": bool(has_swap and has_get_out),
+            "has_swapExactTokensForTokens": has_swap,
+            "has_getAmountsOut": has_get_out,
+            "code_len": max(0, len(code) - 2),
+        }
+    except Exception as exc:
+        return {"compatible": False, "has_swapExactTokensForTokens": False, "has_getAmountsOut": False, "reason": str(exc)}
+
+
 # Default fallback reserves for resilient offline/mock operation
 MOCK_POOL_STATE = {
     "Uniswap_V2": {
         ("WETH", "USDT"): {"reserve_weth": 25000.0, "reserve_usdt": 75_000_000.0},
         ("WETH", "USDC"): {"reserve_weth": 20000.0, "reserve_usdc": 60_000_000.0},
         ("WETH", "USDbC"): {"reserve_weth": 15000.0, "reserve_usdc": 45_000_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 10_000_000.0, "reserve_usdt": 10_000_000.0},
     },
     "SushiSwap_V2": {
         ("WETH", "USDT"): {"reserve_weth": 18000.0, "reserve_usdt": 54_810_000.0},
         ("WETH", "USDC"): {"reserve_weth": 15000.0, "reserve_usdc": 45_675_000.0},
         ("WETH", "USDbC"): {"reserve_weth": 12000.0, "reserve_usdc": 36_540_000.0},
-    }
+        ("USDC", "USDT"): {"reserve_weth": 8_000_000.0, "reserve_usdt": 8_072_000.0},
+    },
+    "PancakeSwap_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 20000.0, "reserve_usdt": 60_540_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 16000.0, "reserve_usdc": 48_432_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 9_000_000.0, "reserve_usdt": 9_027_000.0},
+    },
 }
 
 
@@ -443,13 +475,11 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             onchain_success = False
 
     if not onchain_success:
-        # Resilient fallback mock pool reserves with realistic market oscillation
-        defaults = MOCK_POOL_STATE.get(dex_name, {}).get((base_sym, quote_sym), {
-            "reserve_weth": 20000.0,
-            "reserve_usdt": 60_000_000.0
-        })
-        base_reserve = defaults.get("reserve_weth", 20000.0)
-        base_quote = defaults.get("reserve_usdt", 60_000_000.0)
+        is_stable_pair = base_sym.upper() in ("USDC", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDT", "DAI", "USDBC")
+        fallback_default = {"reserve_weth": 10_000_000.0, "reserve_usdt": 10_000_000.0} if is_stable_pair else {"reserve_weth": 20000.0, "reserve_usdt": 60_000_000.0}
+        defaults = MOCK_POOL_STATE.get(dex_name, {}).get((base_sym, quote_sym), fallback_default)
+        base_reserve = defaults.get("reserve_weth", fallback_default["reserve_weth"])
+        base_quote = defaults.get("reserve_usdt", defaults.get("reserve_usdc", fallback_default["reserve_usdt"]))
 
         # Subtle dynamic oscillation (~0.05%) to give living chart movement without collapsing spread
         t = time.time()
@@ -493,15 +523,20 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             _last_uniswap_spot = spot_price
 
     # Arbitrage Opportunity Spread Model:
-    # Calibrate SushiSwap spot price with target arbitrage spread (default 1.50% ± dynamic oscillation)
+    # Calibrate secondary DEX spot prices relative to Uniswap V2 in MOCK mode
     target_spread_pct = getattr(config, "ARBITRAGE_SPREAD_TARGET_PCT", 1.50)
-    if _is_mock_mode(trading_mode) and "sushi" in dex_name.lower() and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0:
+    if _is_mock_mode(trading_mode) and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0 and "ETH" in base_sym.upper():
         t = time.time()
-        osc_spread = target_spread_pct + (math.sin(t / 12.0) * 0.12)
-        calibrated_spot = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
-        spot_price = calibrated_spot
-        quote_reserve = base_reserve * spot_price
-        raw_quote = int(quote_reserve * (10 ** quote_dec))
+        if "sushi" in dex_name.lower():
+            osc_spread = target_spread_pct + (math.sin(t / 12.0) * 0.12)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "pancake" in dex_name.lower():
+            osc_spread = (target_spread_pct * 0.6) + (math.cos(t / 14.0) * 0.10)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
 
     return {
         "dex": dex_name,
@@ -682,9 +717,10 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
 
 
 def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Retrieve executable quotes across all configured DEX protocols in parallel for millisecond responsiveness."""
+    """Retrieve executable quotes across all configured V2 DEX protocols for the chain in parallel."""
     quotes = {}
-    dexes = list(config.SUPPORTED_DEXES)
+    _, chain_info = _resolve_chain_context(chain_id)
+    dexes = list(chain_info.get("dexes") or getattr(config, "SUPPORTED_DEXES", []))
     if not dexes:
         return quotes
 

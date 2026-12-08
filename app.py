@@ -1059,12 +1059,14 @@ def market_api():
             except (ValueError, TypeError):
                 parsed_amount = None
 
+        req_symbol = request.args.get("symbol")
         market = analyze_market(
             custom_amount=parsed_amount,
             chain_id=target_cid,
             user_id=uid,
-            symbol=user_settings.get("symbol"),
+            symbol=req_symbol if req_symbol else (None if target_cid == 42161 else user_settings.get("symbol")),
             trading_mode=user_settings.get("trading_mode"),
+            scan_all_pairs=(True if (target_cid == 42161 and not req_symbol) else False),
         )
         if not market:
             return jsonify({
@@ -1076,7 +1078,11 @@ def market_api():
 
         # Calculate live wallet equity
         prices = market.get("prices", {})
-        avg_eth_price = sum(prices.values()) / len(prices) if prices else 3000.0
+        avg_eth_price = float(
+            market.get("eth_price_usdt")
+            or (market.get("best_route") or {}).get("eth_price_usdt")
+            or (sum(prices.values()) / len(prices) if prices else 3000.0)
+        )
         wallet = get_wallet_balances(avg_eth_price, wallet_address=client_addr or None, chain_id=target_cid, user_id=uid)
 
         # Gating rules:
@@ -1142,6 +1148,7 @@ def market_api():
             "server_time_utc": now_iso,
             "server_timestamp_ms": now_ms,
             "data": market,
+            "top_opportunities": market.get("top_opportunities") or (market.get("opportunities") or [])[:10],
             "wallet": wallet,
             "summary": {
                 "balance": total_balance,

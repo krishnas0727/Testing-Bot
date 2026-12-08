@@ -1632,27 +1632,30 @@ function updateDashboardUI(payload) {
 
     // 5. Best Opportunity card & Multi-Hop Flow Diagram
     if (best.buy_dex) {
+        const oppPair = best.token_pair || sym;
+        const [oppBase, oppQuote] = (oppPair && oppPair.includes("/")) ? oppPair.split("/") : [baseSym, quoteSym];
+        const priceDec = (Number(best.buy_price || 0) < 10 && Number(best.sell_price || 0) < 10) ? 4 : 2;
         setText("oppBuyDex", best.buy_dex.replace("_", " "));
-        setText("oppBuyPrice", `$${best.buy_price.toFixed(2)}`);
+        setText("oppBuyPrice", `$${Number(best.buy_price || 0).toFixed(priceDec)}`);
         setText("oppSellDex", best.sell_dex.replace("_", " "));
-        setText("oppSellPrice", `$${best.sell_price.toFixed(2)}`);
+        setText("oppSellPrice", `$${Number(best.sell_price || 0).toFixed(priceDec)}`);
         const spreadSign = best.spread_usdt >= 0 ? "+" : "";
-        setText("oppSpread", `${spreadSign}$${best.spread_usdt.toFixed(2)} (${spreadSign}${best.spread_pct.toFixed(2)}%)`);
+        setText("oppSpread", `${spreadSign}$${Number(best.spread_usdt || 0).toFixed(priceDec)} (${spreadSign}${Number(best.spread_pct || 0).toFixed(2)}%)`);
         setText("oppImpact", `${Number(best.max_price_impact_pct || 0).toFixed(2)}%`);
-        setText("oppGas", `$${Number(best.gas_cost_usdt || 0).toFixed(4)} ${quoteSym}`);
+        setText("oppGas", `$${Number(best.gas_cost_usdt || 0).toFixed(4)} ${oppQuote}`);
         
         const oppNetProfSign = (best.net_profit_usdt || 0) >= 0 ? "+" : "";
-        setText("oppNetProfit", `${oppNetProfSign}$${Number(best.net_profit_usdt || 0).toFixed(4)} ${quoteSym} (${oppNetProfSign}${Number(best.net_profit_percent || 0).toFixed(2)}%)`);
+        setText("oppNetProfit", `${oppNetProfSign}$${Number(best.net_profit_usdt || 0).toFixed(4)} ${oppQuote} (${oppNetProfSign}${Number(best.net_profit_percent || 0).toFixed(2)}%)`);
         const oppNetProfEl = document.getElementById("oppNetProfit");
         if (oppNetProfEl) {
             oppNetProfEl.style.color = (best.net_profit_usdt || 0) >= 0 ? "var(--profit-color)" : "var(--loss-color)";
         }
 
         // Multi-Hop Flow Nodes
-        setText("flowInputToken", quoteSym);
-        setText("flowOutputToken", quoteSym);
-        setText("flowBridgeAsset", `${baseSym} BRIDGE`);
-        setText("flowInputAmount", `$${Number(best.amount_in || selectedTradeAmount).toFixed(2)} ${quoteSym}`);
+        setText("flowInputToken", oppQuote);
+        setText("flowOutputToken", oppQuote);
+        setText("flowBridgeAsset", `${oppBase} BRIDGE`);
+        setText("flowInputAmount", `$${Number(best.amount_in || selectedTradeAmount).toFixed(2)} ${oppQuote}`);
         setText("flowImpactSub", `Impact: ${Number(best.max_price_impact_pct || 0.01).toFixed(2)}%`);
         setText("flowOutputProfit", `${oppNetProfSign}$${Number(best.net_profit_usdt || 0).toFixed(4)} (${oppNetProfSign}${Number(best.net_profit_percent || 0).toFixed(2)}%)`);
 
@@ -1664,7 +1667,7 @@ function updateDashboardUI(payload) {
 
         // Update Best Route dynamic chain badge and timestamp
         setText("bestRouteChainBadge", (targetChainInfo.short || targetChainInfo.name).toUpperCase());
-        setText("bestRouteChainName", targetChainInfo.name);
+        setText("bestRouteChainName", `${targetChainInfo.name} • ${oppPair}`);
         const bestRouteTimestamp = document.getElementById("bestRouteTimestamp");
         if (bestRouteTimestamp) {
             const rawTs = data.timestamp_utc || data.timestamp || payload.server_time_utc || payload.timestamp;

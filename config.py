@@ -237,14 +237,16 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "https://1rpc.io/arb",
             "https://arbitrum.drpc.org",
         ],
-        "dexes": ["Uniswap_V2", "SushiSwap_V2"],
+        "dexes": ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2"],
         "routers": {
             "Uniswap_V2": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
             "SushiSwap_V2": "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506",
+            "PancakeSwap_V2": "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
             "SushiSwap_V2": "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
+            "PancakeSwap_V2": "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
         },
         "tokens": {
             "WETH": {"address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "decimals": 18, "symbol": "WETH"},
@@ -255,7 +257,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "WBTC": {"address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f", "decimals": 8, "symbol": "WBTC"},
             "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
         },
-        "pairs": ["WETH/USDT", "WETH/USDC", "WETH/DAI", "ARB/USDC"],
+        "pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/DAI", "ARB/USDC"],
+        "supported_pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
         "default_symbol": "WETH/USDT",
         "arbitrage_contract": os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "")))
     },

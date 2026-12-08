@@ -572,6 +572,91 @@ class Step5Tests(unittest.TestCase):
         self.assertEqual(res_blocked_after.status_code, 400)
         self.assertEqual(res_blocked_after.get_json()["status"], "BLOCKED_EMERGENCY_STOP")
 
+    # ============================================================
+    # 5. ARBITRUM MULTI-DEX & MULTI-PAIR BEST-SPREAD SCANNER
+    # ============================================================
+
+    def test_arbitrum_config_and_router_selector_compatibility_guard(self):
+        import dex_engine
+        arb = config.CHAIN_REGISTRY[42161]
+        self.assertIn("Uniswap_V2", arb["dexes"])
+        self.assertIn("SushiSwap_V2", arb["dexes"])
+        self.assertIn("PancakeSwap_V2", arb["dexes"])
+        self.assertEqual(
+            arb["routers"]["PancakeSwap_V2"].lower(),
+            "0x8cfe327cec66d1c090dd72bd0ff11d690c33a2eb",
+        )
+        self.assertEqual(
+            arb["factories"]["PancakeSwap_V2"].lower(),
+            "0x02a84c1b3bbd7401a5f7fa08a384ebc70bb5749e",
+        )
+        for pair in ("WETH/USDC", "WETH/USDT", "USDC/USDT"):
+            self.assertIn(pair, arb["supported_pairs"])
+            self.assertIn(pair, arb["pairs"])
+
+        # Selector verification rejects routers missing swapExactTokensForTokens (0x38ed1739), e.g. Camelot V2
+        with patch("dex_engine.rpc_call", return_value="0x6080604052d06ca61f"):
+            res_incompat = dex_engine.verify_v2_router_compatibility("0xc873fEcbd354f5A56E00E710B90EF4201db2448d", chain_id=42161)
+        self.assertFalse(res_incompat["compatible"])
+        self.assertFalse(res_incompat["has_swapExactTokensForTokens"])
+        self.assertTrue(res_incompat["has_getAmountsOut"])
+
+        with patch("dex_engine.rpc_call", return_value="0x608060405238ed1739d06ca61f"):
+            res_compat = dex_engine.verify_v2_router_compatibility(arb["routers"]["PancakeSwap_V2"], chain_id=42161)
+        self.assertTrue(res_compat["compatible"])
+
+    def test_arbitrum_multipair_multidex_picks_highest_net_profit_and_exposes_top_opportunities(self):
+        # Clear market cache before test
+        arbitrage._MARKET_CACHE.clear()
+
+        def fake_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "WETH/USDC":
+                # Small spread (~0.5%)
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3015.0, "base_reserve": 5000.0, "quote_reserve": 15_075_000.0, "source": "simulated-pool"},
+                    "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3005.0, "base_reserve": 5000.0, "quote_reserve": 15_025_000.0, "source": "simulated-pool"},
+                }
+            if pair == "WETH/USDT":
+                # Winning spread: Uniswap_V2 ($3000) -> PancakeSwap_V2 ($3090 = 3.0%!)
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
+                    "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3090.0, "base_reserve": 5000.0, "quote_reserve": 15_450_000.0, "source": "simulated-pool"},
+                }
+            # USDC/USDT peg (~1.000 -> 1.012 = 1.2% spread)
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0000, "base_reserve": 10_000_000.0, "quote_reserve": 10_000_000.0, "source": "simulated-pool"},
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1.0120, "base_reserve": 10_000_000.0, "quote_reserve": 10_120_000.0, "source": "simulated-pool"},
+                "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 1.0020, "base_reserve": 10_000_000.0, "quote_reserve": 10_020_000.0, "source": "simulated-pool"},
+            }
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            scanned = arbitrage.scan_arbitrage_opportunities(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
+            self.assertIsNotNone(scanned)
+            self.assertEqual(scanned["best_route"]["token_pair"], "WETH/USDT")
+            self.assertEqual(scanned["best_route"]["buy_dex"], "Uniswap_V2")
+            self.assertEqual(scanned["best_route"]["sell_dex"], "PancakeSwap_V2")
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+            # 3 pairs * 3*2=6 directed DEX combinations = 18 total routes ranked descending
+            self.assertEqual(len(scanned["opportunities"]), 18)
+            self.assertLessEqual(len(scanned["top_opportunities"]), 10)
+            profits = [o["net_profit_usdt"] for o in scanned["opportunities"]]
+            self.assertEqual(profits, sorted(profits, reverse=True))
+
+            # /api/market on Arbitrum exposes top_opportunities & winning route
+            client1, _ = self._login_client(self.uid1, "alice_step5")
+            database.save_bot_setting("chain_id", 42161, user_id=self.uid1)
+            database.save_bot_setting("trading_mode", "MOCK", user_id=self.uid1)
+            r_mkt = client1.get("/api/market?chain_id=42161")
+            self.assertEqual(r_mkt.status_code, 200)
+            j_mkt = r_mkt.get_json()
+            self.assertIn("top_opportunities", j_mkt)
+            self.assertEqual(j_mkt["data"]["best_route"]["sell_dex"], "PancakeSwap_V2")
+            self.assertEqual(j_mkt["data"]["best_route"]["token_pair"], "WETH/USDT")
+
 
 if __name__ == "__main__":
     unittest.main()

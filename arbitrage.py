@@ -231,6 +231,300 @@ def calculate_dynamic_trade_amount(
 # MARKET SCANNER & PROFITABILITY GATES
 # ============================================================
 
+def _resolve_eth_ref_price(chain_id_val: int, prices: Optional[Dict[str, float]] = None, base_sym: str = "WETH") -> float:
+    """Resolve ETH USD reference price for accurate L2 gas USD conversion (including non-ETH pairs like USDC/USDT)."""
+    if base_sym.upper() in ("WETH", "ETH") and prices:
+        vals = [float(v) for v in prices.values() if v and float(v) > 10.0]
+        if vals:
+            return sum(vals) / len(vals)
+    try:
+        from dex_engine import _last_uniswap_spot_by_chain, _last_uniswap_spot
+        cached = float(_last_uniswap_spot_by_chain.get(chain_id_val) or _last_uniswap_spot or 3000.0)
+        return cached if cached > 10.0 else 3000.0
+    except Exception:
+        return 3000.0
+
+
+def _evaluate_single_pair(
+    base_sym: str,
+    quote_sym: str,
+    active_symbol: str,
+    trade_amount: float,
+    chain_id_val: int,
+    chain_name_val: str,
+    chain_label_val: str,
+    mode: str,
+    global_mode: str,
+    router_reason: str = "",
+    is_routers_valid: bool = True,
+    eth_ref_price: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    """Evaluate all pairwise (buy_dex, sell_dex) routes for one token pair."""
+    try:
+        if mode != global_mode:
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val, trading_mode=mode)
+        else:
+            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
+    except Exception as exc:
+        print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes for {active_symbol}: {exc}", flush=True)
+        return None
+
+    if len(quotes) < 2:
+        reason_msg = router_reason if not is_routers_valid else f"No executable DEX route found for {active_symbol}."
+        return {
+            "success": False,
+            "arbitrage_available": False,
+            "status": "ARBITRAGE_UNAVAILABLE",
+            "message": reason_msg,
+            "skip_reason": reason_msg,
+            "chain_id": chain_id_val,
+            "chain_name": chain_name_val,
+            "chain_label": chain_label_val,
+            "routes": [],
+            "opportunities": [],
+            "top_opportunities": [],
+            "best_route": None,
+            "is_profitable": False,
+            "net_profit_usdt": 0.0,
+            "prices": {},
+            "reserves": {},
+            "source": "unknown",
+            "trading_mode": mode,
+            "is_simulated": True,
+            "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
+            "includes_l1_fee": bool(mode != "MOCK"),
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
+        }
+
+    prices = {}
+    reserves = {}
+    for dex_name, q in quotes.items():
+        prices[dex_name] = q["spot_price"]
+        reserves[dex_name] = {
+            "base_reserve": q["base_reserve"],
+            "quote_reserve": q["quote_reserve"],
+            "source": q.get("source", "rpc"),
+        }
+
+    avg_eth_price = float(eth_ref_price) if (eth_ref_price and eth_ref_price > 10.0) else _resolve_eth_ref_price(chain_id_val, prices=prices, base_sym=base_sym)
+    gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=chain_id_val)
+    gas_price_gwei = gas_info["gas_price_gwei"]
+    gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
+
+    opportunities = []
+    for buy_dex, buy_q in quotes.items():
+        for sell_dex, sell_q in quotes.items():
+            if buy_dex == sell_dex:
+                continue
+
+            buy_spot = buy_q["spot_price"]
+            sell_spot = sell_q["spot_price"]
+            price_dec = 4 if (buy_spot < 10.0 and sell_spot < 10.0) else 2
+
+            weth_bought = calculate_amount_out(
+                amount_in=trade_amount,
+                reserve_in=buy_q["quote_reserve"],
+                reserve_out=buy_q["base_reserve"],
+                fee_pct=config.DEX_PROTOCOL_FEE_PCT
+            )
+            if weth_bought <= 0:
+                continue
+
+            effective_buy_price = trade_amount / weth_bought
+            buy_price_impact = calculate_price_impact(
+                trade_amount,
+                weth_bought,
+                1.0 / buy_spot if buy_spot > 0 else 0
+            )
+
+            usdt_returned = calculate_amount_out(
+                amount_in=weth_bought,
+                reserve_in=sell_q["base_reserve"],
+                reserve_out=sell_q["quote_reserve"],
+                fee_pct=config.DEX_PROTOCOL_FEE_PCT
+            )
+            if usdt_returned <= 0:
+                continue
+
+            effective_sell_price = usdt_returned / weth_bought
+            sell_price_impact = calculate_price_impact(
+                weth_bought,
+                usdt_returned,
+                sell_spot
+            )
+
+            gross_profit_usdt = usdt_returned - trade_amount
+            net_profit_usdt = gross_profit_usdt - gas_cost_usdt
+            net_profit_percent = (net_profit_usdt / trade_amount) * 100.0
+            spread_usdt = sell_spot - buy_spot
+            spread_pct = (spread_usdt / buy_spot) * 100.0 if buy_spot > 0 else 0.0
+            min_output_leg2 = calculate_slippage_min_out(usdt_returned, config.SLIPPAGE_PCT)
+
+            min_profit_threshold = 0.0
+            limit_impact = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
+            if config.is_chain_testnet(chain_id_val) or mode == "MOCK":
+                limit_impact = max(limit_impact, 3.0)
+
+            is_profitable = (
+                net_profit_usdt > 0.0
+                and net_profit_percent > 0.0
+                and buy_price_impact <= limit_impact
+                and sell_price_impact <= limit_impact
+                and gas_info.get("is_gas_acceptable", True)
+            )
+
+            route_source = "on-chain-rpc" if (buy_q.get("source") == "on-chain-rpc" and sell_q.get("source") == "on-chain-rpc") else "simulated-pool"
+            is_simulated = bool(mode == "MOCK" or route_source != "on-chain-rpc")
+            gas_mode = "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN"
+
+            opp = {
+                "buy_dex": buy_dex,
+                "sell_dex": sell_dex,
+                "token_pair": active_symbol,
+                "chain_id": chain_id_val,
+                "chain_name": chain_name_val,
+                "chain_label": chain_label_val,
+                "amount_in": trade_amount,
+                "weth_amount": round(weth_bought, 6),
+                "buy_price": round(buy_spot, price_dec),
+                "sell_price": round(sell_spot, price_dec),
+                "effective_buy_price": round(effective_buy_price, price_dec),
+                "effective_sell_price": round(effective_sell_price, price_dec),
+                "eth_price_usdt": round(avg_eth_price, 2),
+                "gross_return_usdt": round(usdt_returned, 4),
+                "gross_profit_usdt": round(gross_profit_usdt, 4),
+                "gas_cost_usdt": round(gas_cost_usdt, 4),
+                "gas_price_gwei": gas_price_gwei,
+                "dex_fees_usdt": round(calculate_two_leg_dex_fees_usd(trade_amount, trade_amount, config.DEX_PROTOCOL_FEE_PCT)["total_dex_fees_usd"], 4),
+                "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.005)), 4),
+                "net_profit_usdt": round(net_profit_usdt, 4),
+                "net_profit_percent": round(net_profit_percent, 2),
+                "roi_pct": round(net_profit_percent, 2),
+                "spread_usdt": round(spread_usdt, price_dec),
+                "spread_pct": round(spread_pct, 2),
+                "buy_price_impact_pct": round(buy_price_impact, 3),
+                "sell_price_impact_pct": round(sell_price_impact, 3),
+                "max_price_impact_pct": max(buy_price_impact, sell_price_impact),
+                "min_output_usdt": round(min_output_leg2, 4),
+                "slippage_pct": config.SLIPPAGE_PCT,
+                "min_profit_threshold": round(min_profit_threshold, 6),
+                "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
+                "is_profitable": is_profitable,
+                "profitability_status": "PROFITABLE" if is_profitable else ("PRICE_IMPACT_EXCEEDED" if (buy_price_impact > limit_impact or sell_price_impact > limit_impact) else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")),
+                "is_estimate": True,
+                "source": route_source,
+                "trading_mode": mode,
+                "is_simulated": is_simulated,
+                "gas_mode": gas_mode,
+                "includes_l1_fee": bool(mode != "MOCK"),
+                "timestamp": utc_now_ms(),
+                "timestamp_utc": utc_now_iso(),
+            }
+            opportunities.append(opp)
+
+    if not opportunities:
+        dex_keys = list(quotes.keys())
+        d1 = dex_keys[0]
+        d2 = dex_keys[1] if len(dex_keys) > 1 else d1
+        d1_src = quotes.get(d1, {}).get("source", "simulated-pool")
+        d2_src = quotes.get(d2, {}).get("source", "simulated-pool")
+        fallback_source = "on-chain-rpc" if (d1_src == "on-chain-rpc" and d2_src == "on-chain-rpc") else "simulated-pool"
+        opportunities.append({
+            "buy_dex": d1,
+            "sell_dex": d2,
+            "token_pair": active_symbol,
+            "chain_id": chain_id_val,
+            "chain_name": chain_name_val,
+            "chain_label": chain_label_val,
+            "amount_in": trade_amount,
+            "weth_amount": round(trade_amount / (quotes[d1]["spot_price"] or 3000.0), 6),
+            "buy_price": round(quotes[d1]["spot_price"], 2),
+            "sell_price": round(quotes[d2]["spot_price"], 2),
+            "effective_buy_price": round(quotes[d1]["spot_price"], 2),
+            "effective_sell_price": round(quotes[d2]["spot_price"], 2),
+            "eth_price_usdt": round(avg_eth_price, 2),
+            "gross_return_usdt": round(trade_amount, 4),
+            "gross_profit_usdt": 0.0,
+            "gas_cost_usdt": round(gas_cost_usdt, 4),
+            "gas_price_gwei": gas_price_gwei,
+            "net_profit_usdt": round(-gas_cost_usdt, 4),
+            "net_profit_percent": round((-gas_cost_usdt / trade_amount) * 100.0, 2),
+            "spread_usdt": round(quotes[d2]["spot_price"] - quotes[d1]["spot_price"], 2),
+            "spread_pct": 0.0,
+            "buy_price_impact_pct": 0.0,
+            "sell_price_impact_pct": 0.0,
+            "max_price_impact_pct": 0.0,
+            "min_output_usdt": round(trade_amount, 4),
+            "slippage_pct": config.SLIPPAGE_PCT,
+            "min_profit_threshold": 0.0,
+            "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
+            "is_profitable": False,
+            "source": fallback_source,
+            "trading_mode": mode,
+            "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
+            "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
+            "includes_l1_fee": bool(mode != "MOCK"),
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
+        })
+
+    opportunities.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
+    best = opportunities[0]
+    return {
+        "best_route": best,
+        "opportunities": opportunities,
+        "top_opportunities": opportunities[:10],
+        "prices": prices,
+        "reserves": reserves,
+        "trade_amount": trade_amount,
+        "chain_id": best["chain_id"],
+        "chain_name": best["chain_name"],
+        "chain_label": best["chain_label"],
+        "token_pair": active_symbol,
+        "buy_dex": best["buy_dex"],
+        "sell_dex": best["sell_dex"],
+        "buy_price": best["buy_price"],
+        "sell_price": best["sell_price"],
+        "spread": best["spread_usdt"],
+        "spread_pct": best["spread_pct"],
+        "net_profit": best["net_profit_usdt"],
+        "net_profit_percent": best["net_profit_percent"],
+        "gas_cost_usdt": best["gas_cost_usdt"],
+        "gas_price_gwei": best["gas_price_gwei"],
+        "price_impact": best["max_price_impact_pct"],
+        "weth_amount": best["weth_amount"],
+        "eth_price_usdt": round(avg_eth_price, 2),
+        "is_profitable": best["is_profitable"],
+        "source": best.get("source", "simulated-pool"),
+        "trading_mode": mode,
+        "is_simulated": best.get("is_simulated", True),
+        "gas_mode": best.get("gas_mode", "MOCK_SIMULATION"),
+        "includes_l1_fee": best.get("includes_l1_fee", False),
+        "timestamp": utc_now_ms(),
+        "timestamp_utc": utc_now_iso(),
+    }
+
+
+def scan_arbitrage_opportunities(
+    custom_amount: Optional[float] = None,
+    chain_id: Optional[int] = None,
+    *,
+    user_id: Optional[int] = None,
+    pairs: Optional[Any] = None,
+    trading_mode: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Scan all configured pairs and V2 DEX combinations on the target chain and rank by net profit."""
+    return analyze_market(
+        custom_amount=custom_amount,
+        chain_id=chain_id,
+        user_id=user_id,
+        trading_mode=trading_mode,
+        scan_all_pairs=True,
+        pairs=pairs,
+    )
+
+
 def analyze_market(
     custom_amount: Optional[float] = None,
     chain_id: Optional[int] = None,
@@ -238,11 +532,14 @@ def analyze_market(
     user_id: Optional[int] = None,
     symbol: Optional[str] = None,
     trading_mode: Optional[str] = None,
+    scan_all_pairs: Optional[bool] = None,
+    pairs: Optional[Any] = None,
 ) -> Optional[Dict[str, Any]]:
     """Scan all supported DEX pools for executable arbitrage routes.
     
-    Accepts optional per-user context (user_id, chain_id, symbol, trading_mode) while preserving
-    global hard safety floors (TRADING_MODE=MOCK cannot be escalated).
+    On Arbitrum One (42161) when scanning default market or scan_all_pairs=True, scans all
+    configured pairs (WETH/USDC, WETH/USDT, USDC/USDT) across all V2 DEXs and selects the
+    highest net-profit route after gas and slippage.
     """
     user_settings = {}
     if isinstance(user_id, int) and user_id > 0:
@@ -285,7 +582,6 @@ def analyze_market(
     trade_amount = max(trade_amount, min_trade)
     trade_amount = min(trade_amount, max_trade)
 
-    # Resolve chain-specific symbol cleanly without relying exclusively on globals
     if chain_id is not None:
         chain_id_val = int(chain_id)
     elif user_settings.get("chain_id") is not None:
@@ -305,13 +601,7 @@ def analyze_market(
     else:
         active_symbol = config.SYMBOL
 
-    # Parse symbol (e.g. WETH/USDT)
-    parts = active_symbol.split("/")
-    base_sym = parts[0] if len(parts) > 0 else "WETH"
-    quote_sym = parts[1] if len(parts) > 1 else "USDT"
-
-    # Phase 8 Router Uniqueness & Availability Gate
-    is_routers_valid, router_reason, valid_dexes = config.validate_chain_dex_routers(chain_id_val)
+    is_routers_valid, router_reason, _ = config.validate_chain_dex_routers(chain_id_val)
     if not is_routers_valid:
         return {
             "success": False,
@@ -336,6 +626,79 @@ def analyze_market(
             "timestamp_utc": utc_now_iso(),
         }
 
+    use_multi_pair = bool(scan_all_pairs) if scan_all_pairs is not None else (chain_id_val == 42161 and symbol is None)
+    if use_multi_pair:
+        target_pairs = list(pairs or chain_entry.get("supported_pairs") or chain_entry.get("pairs") or ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
+        now = time.time()
+        cache_key = f"{chain_id_val}_{mode}_{round(trade_amount, 4)}_MULTI_{','.join(target_pairs)}"
+        if cache_key in _MARKET_CACHE:
+            c_time, c_market = _MARKET_CACHE[cache_key]
+            if now - c_time < _MARKET_CACHE_TTL:
+                return c_market
+
+        from concurrent.futures import ThreadPoolExecutor
+        def _scan_pair(pair_item: str):
+            ps = pair_item.split("/")
+            b_sym = ps[0] if len(ps) > 0 else "WETH"
+            q_sym = ps[1] if len(ps) > 1 else "USDT"
+            return _evaluate_single_pair(
+                b_sym, q_sym, pair_item, trade_amount, chain_id_val, chain_name_val, chain_label_val,
+                mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
+            )
+
+        with ThreadPoolExecutor(max_workers=min(len(target_pairs), 4)) as ex:
+            pair_results = list(ex.map(_scan_pair, target_pairs))
+
+        valid_results = [r for r in pair_results if r and r.get("best_route")]
+        if not valid_results:
+            none_results = [r for r in pair_results if r is not None]
+            return none_results[0] if none_results else None
+
+        all_opps = []
+        eth_prices_seen = []
+        for r in valid_results:
+            all_opps.extend(r.get("opportunities") or [])
+            ep = float(r.get("eth_price_usdt") or 0.0)
+            if ep > 10.0 and ("ETH" in str(r.get("token_pair", "")).upper()):
+                eth_prices_seen.append(ep)
+
+        all_opps.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
+        best = all_opps[0]
+        winning_pair = best.get("token_pair", active_symbol)
+        winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
+        resolved_eth = round(sum(eth_prices_seen) / len(eth_prices_seen), 2) if eth_prices_seen else winning_res.get("eth_price_usdt", 3000.0)
+
+        market_data = {
+            **winning_res,
+            "best_route": best,
+            "opportunities": all_opps,
+            "top_opportunities": all_opps[:10],
+            "scanned_pairs": target_pairs,
+            "token_pair": winning_pair,
+            "buy_dex": best["buy_dex"],
+            "sell_dex": best["sell_dex"],
+            "buy_price": best["buy_price"],
+            "sell_price": best["sell_price"],
+            "spread": best["spread_usdt"],
+            "spread_pct": best["spread_pct"],
+            "net_profit": best["net_profit_usdt"],
+            "net_profit_percent": best["net_profit_percent"],
+            "gas_cost_usdt": best["gas_cost_usdt"],
+            "gas_price_gwei": best["gas_price_gwei"],
+            "price_impact": best["max_price_impact_pct"],
+            "weth_amount": best["weth_amount"],
+            "eth_price_usdt": resolved_eth,
+            "is_profitable": best["is_profitable"],
+            "source": best.get("source", "simulated-pool"),
+            "timestamp": utc_now_ms(),
+            "timestamp_utc": utc_now_iso(),
+        }
+        _MARKET_CACHE[cache_key] = (now, market_data)
+        return market_data
+
+    parts = active_symbol.split("/")
+    base_sym = parts[0] if len(parts) > 0 else "WETH"
+    quote_sym = parts[1] if len(parts) > 1 else "USDT"
     now = time.time()
     cache_key = f"{chain_id_val}_{mode}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
     if cache_key in _MARKET_CACHE:
@@ -343,262 +706,12 @@ def analyze_market(
         if now - c_time < _MARKET_CACHE_TTL:
             return c_market
 
-    try:
-        if mode != global_mode:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val, trading_mode=mode)
-        else:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
-    except Exception as exc:
-        print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes: {exc}", flush=True)
-        return None
-
-    if len(quotes) < 2:
-        reason_msg = router_reason if not is_routers_valid else "No executable DEX route found. Please check network connection or liquidity pools."
-        return {
-            "success": False,
-            "arbitrage_available": False,
-            "status": "ARBITRAGE_UNAVAILABLE",
-            "message": reason_msg,
-            "skip_reason": reason_msg,
-            "chain_id": chain_id_val,
-            "chain_name": chain_name_val,
-            "chain_label": chain_label_val,
-            "routes": [],
-            "best_route": None,
-            "is_profitable": False,
-            "net_profit_usdt": 0.0,
-            "prices": {},
-            "source": "unknown",
-            "trading_mode": mode,
-            "is_simulated": True,
-            "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
-            "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": utc_now_ms(),
-            "timestamp_utc": utc_now_iso(),
-        }
-
-    prices = {}
-    reserves = {}
-    for dex_name, q in quotes.items():
-        prices[dex_name] = q["spot_price"]
-        reserves[dex_name] = {
-            "base_reserve": q["base_reserve"],
-            "quote_reserve": q["quote_reserve"],
-            "source": q.get("source", "rpc"),
-        }
-
-    # Estimate gas in USD using average spot price
-    avg_eth_price = sum(prices.values()) / len(prices) if prices else 0.0
-    gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=chain_id_val)
-    gas_price_gwei = gas_info["gas_price_gwei"]
-
-    # Calculate realistic on-chain execution fee (Layer-2 rollup / dynamic micro-fee for atomic arbitrage)
-    # Scales proportionally with trade size ($0.0005 on $1, $0.0025 on $5, capped realistically)
-    gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
-
-    opportunities = []
-
-    # Cross-compare DEX A (Buy) -> DEX B (Sell)
-    for buy_dex, buy_q in quotes.items():
-        for sell_dex, sell_q in quotes.items():
-            if buy_dex == sell_dex:
-                continue
-
-            buy_spot = buy_q["spot_price"]
-            sell_spot = sell_q["spot_price"]
-
-            # Leg 1: Swap trade_amount USDT -> WETH on buy_dex
-            weth_bought = calculate_amount_out(
-                amount_in=trade_amount,
-                reserve_in=buy_q["quote_reserve"],
-                reserve_out=buy_q["base_reserve"],
-                fee_pct=config.DEX_PROTOCOL_FEE_PCT
-            )
-            if weth_bought <= 0:
-                continue
-
-            effective_buy_price = trade_amount / weth_bought
-            buy_price_impact = calculate_price_impact(
-                trade_amount,
-                weth_bought,
-                1.0 / buy_spot if buy_spot > 0 else 0
-            )
-
-            # Leg 2: Swap weth_bought -> USDT on sell_dex
-            usdt_returned = calculate_amount_out(
-                amount_in=weth_bought,
-                reserve_in=sell_q["base_reserve"],
-                reserve_out=sell_q["quote_reserve"],
-                fee_pct=config.DEX_PROTOCOL_FEE_PCT
-            )
-            if usdt_returned <= 0:
-                continue
-
-            effective_sell_price = usdt_returned / weth_bought
-            sell_price_impact = calculate_price_impact(
-                weth_bought,
-                usdt_returned,
-                sell_spot
-            )
-
-            # Profit math
-            gross_profit_usdt = usdt_returned - trade_amount
-            net_profit_usdt = gross_profit_usdt - gas_cost_usdt
-            net_profit_percent = (net_profit_usdt / trade_amount) * 100.0
-
-            # Real market spread between pool spot prices
-            spread_usdt = sell_spot - buy_spot
-            spread_pct = (spread_usdt / buy_spot) * 100.0 if buy_spot > 0 else 0.0
-
-            # Minimum acceptable return with slippage
-            min_output_leg2 = calculate_slippage_min_out(usdt_returned, config.SLIPPAGE_PCT)
-
-            # Profitability and safety conditions:
-            # If calculated Net Profit is positive (netProfit > 0), allow the trade execution flow
-            # without blocking it by an artificial minimum-profit threshold.
-            # If Net Profit <= 0, do not execute.
-            # Never bypass gas, liquidity, slippage, approval, and smart-contract safety checks.
-            min_profit_threshold = 0.0
-            limit_impact = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
-            if config.is_chain_testnet(chain_id_val) or mode == "MOCK":
-                limit_impact = max(limit_impact, 3.0)
-
-            is_profitable = (
-                net_profit_usdt > 0.0
-                and net_profit_percent > 0.0
-                and buy_price_impact <= limit_impact
-                and sell_price_impact <= limit_impact
-                and gas_info.get("is_gas_acceptable", True)
-            )
-
-            route_source = "on-chain-rpc" if (buy_q.get("source") == "on-chain-rpc" and sell_q.get("source") == "on-chain-rpc") else "simulated-pool"
-            is_simulated = bool(mode == "MOCK" or route_source != "on-chain-rpc")
-            gas_mode = "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN"
-
-            opp = {
-                "buy_dex": buy_dex,
-                "sell_dex": sell_dex,
-                "token_pair": active_symbol,
-                "chain_id": chain_id_val,
-                "chain_name": chain_name_val,
-                "chain_label": chain_label_val,
-                "amount_in": trade_amount,
-                "weth_amount": round(weth_bought, 6),
-                "buy_price": round(buy_spot, 2),
-                "sell_price": round(sell_spot, 2),
-                "effective_buy_price": round(effective_buy_price, 2),
-                "effective_sell_price": round(effective_sell_price, 2),
-                "gross_return_usdt": round(usdt_returned, 4),
-                "gross_profit_usdt": round(gross_profit_usdt, 4),
-                "gas_cost_usdt": round(gas_cost_usdt, 4),
-                "gas_price_gwei": gas_price_gwei,
-                "dex_fees_usdt": round(calculate_two_leg_dex_fees_usd(trade_amount, trade_amount, config.DEX_PROTOCOL_FEE_PCT)["total_dex_fees_usd"], 4),
-                "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.005)), 4),
-                "net_profit_usdt": round(net_profit_usdt, 4),
-                "net_profit_percent": round(net_profit_percent, 2),
-                "roi_pct": round(net_profit_percent, 2),
-                "spread_usdt": round(spread_usdt, 2),
-                "spread_pct": round(spread_pct, 2),
-                "buy_price_impact_pct": round(buy_price_impact, 3),
-                "sell_price_impact_pct": round(sell_price_impact, 3),
-                "max_price_impact_pct": max(buy_price_impact, sell_price_impact),
-                "min_output_usdt": round(min_output_leg2, 4),
-                "slippage_pct": config.SLIPPAGE_PCT,
-                "min_profit_threshold": round(min_profit_threshold, 6),
-                "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
-                "is_profitable": is_profitable,
-                "profitability_status": "PROFITABLE" if is_profitable else ("PRICE_IMPACT_EXCEEDED" if (buy_price_impact > limit_impact or sell_price_impact > limit_impact) else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")),
-                "is_estimate": True,
-                "source": route_source,
-                "trading_mode": mode,
-                "is_simulated": is_simulated,
-                "gas_mode": gas_mode,
-                "includes_l1_fee": bool(mode != "MOCK"),
-                "timestamp": utc_now_ms(),
-                "timestamp_utc": utc_now_iso(),
-            }
-            opportunities.append(opp)
-
-    if not opportunities:
-        dex_keys = list(quotes.keys())
-        d1 = dex_keys[0]
-        d2 = dex_keys[1] if len(dex_keys) > 1 else d1
-        d1_src = quotes.get(d1, {}).get("source", "simulated-pool")
-        d2_src = quotes.get(d2, {}).get("source", "simulated-pool")
-        fallback_source = "on-chain-rpc" if (d1_src == "on-chain-rpc" and d2_src == "on-chain-rpc") else "simulated-pool"
-        opportunities.append({
-            "buy_dex": d1,
-            "sell_dex": d2,
-            "token_pair": active_symbol,
-            "chain_id": chain_id_val,
-            "chain_name": chain_name_val,
-            "chain_label": chain_label_val,
-            "amount_in": trade_amount,
-            "weth_amount": round(trade_amount / (quotes[d1]["spot_price"] or 3000.0), 6),
-            "buy_price": round(quotes[d1]["spot_price"], 2),
-            "sell_price": round(quotes[d2]["spot_price"], 2),
-            "effective_buy_price": round(quotes[d1]["spot_price"], 2),
-            "effective_sell_price": round(quotes[d2]["spot_price"], 2),
-            "gross_return_usdt": round(trade_amount, 4),
-            "gross_profit_usdt": 0.0,
-            "gas_cost_usdt": round(gas_cost_usdt, 4),
-            "gas_price_gwei": gas_price_gwei,
-            "net_profit_usdt": round(-gas_cost_usdt, 4),
-            "net_profit_percent": round((-gas_cost_usdt / trade_amount) * 100.0, 2),
-            "spread_usdt": round(quotes[d2]["spot_price"] - quotes[d1]["spot_price"], 2),
-            "spread_pct": 0.0,
-            "buy_price_impact_pct": 0.0,
-            "sell_price_impact_pct": 0.0,
-            "max_price_impact_pct": 0.0,
-            "min_output_usdt": round(trade_amount, 4),
-            "slippage_pct": config.SLIPPAGE_PCT,
-            "min_profit_threshold": 0.0,
-            "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
-            "is_profitable": False,
-            "source": fallback_source,
-            "trading_mode": mode,
-            "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
-            "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
-            "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": utc_now_ms(),
-            "timestamp_utc": utc_now_iso(),
-        })
-
-    # Rank opportunities by net profit
-    opportunities.sort(key=lambda x: x["net_profit_usdt"], reverse=True)
-    best = opportunities[0]
-
-    market_data = {
-        "best_route": best,
-        "opportunities": opportunities,
-        "prices": prices,
-        "reserves": reserves,
-        "trade_amount": trade_amount,
-        "chain_id": best["chain_id"],
-        "chain_name": best["chain_name"],
-        "chain_label": best["chain_label"],
-        "buy_dex": best["buy_dex"],
-        "sell_dex": best["sell_dex"],
-        "buy_price": best["buy_price"],
-        "sell_price": best["sell_price"],
-        "spread": best["spread_usdt"],
-        "spread_pct": best["spread_pct"],
-        "net_profit": best["net_profit_usdt"],
-        "net_profit_percent": best["net_profit_percent"],
-        "gas_cost_usdt": best["gas_cost_usdt"],
-        "gas_price_gwei": best["gas_price_gwei"],
-        "price_impact": best["max_price_impact_pct"],
-        "weth_amount": best["weth_amount"],
-        "is_profitable": best["is_profitable"],
-        "source": best.get("source", "simulated-pool"),
-        "trading_mode": mode,
-        "is_simulated": best.get("is_simulated", True),
-        "gas_mode": best.get("gas_mode", "MOCK_SIMULATION"),
-        "includes_l1_fee": best.get("includes_l1_fee", False),
-        "timestamp": utc_now_ms(),
-        "timestamp_utc": utc_now_iso(),
-    }
-    _MARKET_CACHE[cache_key] = (now, market_data)
+    market_data = _evaluate_single_pair(
+        base_sym, quote_sym, active_symbol, trade_amount, chain_id_val, chain_name_val, chain_label_val,
+        mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
+    )
+    if market_data and market_data.get("best_route"):
+        _MARKET_CACHE[cache_key] = (now, market_data)
     return market_data
 
 
@@ -930,7 +1043,10 @@ def execute_real_trade(
 
     # Get fresh gas and ETH price
     from dex_engine import estimate_arbitrage_gas_cost_usd
-    avg_eth_price = (fresh_buy_q["spot_price"] + fresh_sell_q["spot_price"]) / 2.0
+    if base_sym.upper() in ("WETH", "ETH"):
+        avg_eth_price = (fresh_buy_q["spot_price"] + fresh_sell_q["spot_price"]) / 2.0
+    else:
+        avg_eth_price = float(route.get("eth_price_usdt") or _resolve_eth_ref_price(active_cid, base_sym=base_sym))
     gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_cid)
     fresh_gas_gwei = gas_info["gas_price_gwei"]
 
