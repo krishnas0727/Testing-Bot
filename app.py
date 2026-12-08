@@ -618,9 +618,31 @@ def run_auto_trader_cycle() -> Dict[str, Any]:
                 continue
 
             best = market.get("best_route") or {}
+            if user_mode in ("LIVE", "TESTNET") and best.get("execution_status") == "QUOTE_ONLY":
+                exec_cand = next(
+                    (
+                        opp for opp in (market.get("opportunities") or [])
+                        if opp.get("is_profitable") and opp.get("execution_status") != "QUOTE_ONLY"
+                    ),
+                    None,
+                )
+                if not exec_cand:
+                    user_execution_statuses[uid] = "STANDBY - V3 ROUTE IS QUOTE_ONLY"
+                    skipped.append((uid, "QUOTE_ONLY"))
+                    continue
+                market = {**market, "best_route": exec_cand, **{k: exec_cand[k] for k in ("buy_dex", "sell_dex", "token_pair", "net_profit_usdt", "amount_in") if k in exec_cand}}
+                best = exec_cand
+
             route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
             amt = float(req_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
             np = float(best.get("net_profit_usdt", 0.0))
+            min_prof_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+            if user_mode in ("LIVE", "TESTNET"):
+                min_prof_req = max(min_prof_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
+            if np <= 0 or np < min_prof_req:
+                user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT)"
+                skipped.append((uid, "BELOW_MIN_PROFIT"))
+                continue
 
             # Non-custodial LIVE/TESTNET user without server PRIVATE_KEY records PENDING_SIGNATURE
             has_server_key = bool(str(getattr(config, "PRIVATE_KEY", "") or "").strip())
@@ -1447,14 +1469,31 @@ def verify_profit_api():
         gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_chain_id)
         gas_gwei = gas_info["gas_price_gwei"]
 
-        req_buy_dex = str(req_data.get("buy_dex") or user_settings.get("preferred_buy_dex") or "").strip()
-        req_sell_dex = str(req_data.get("sell_dex") or user_settings.get("preferred_sell_dex") or "").strip()
+        req_buy_dex = str(req_data.get("buy_dex") or (user_settings.get("preferred_buy_dex") if pair_sel_vp["pair_mode"] == "manual" else "") or "").strip()
+        req_sell_dex = str(req_data.get("sell_dex") or (user_settings.get("preferred_sell_dex") if pair_sel_vp["pair_mode"] == "manual" else "") or "").strip()
+
+        def _is_v3_quote_only(dex_n: str) -> bool:
+            return bool(
+                vp_mode in ("LIVE", "TESTNET")
+                and config.is_v3_dex(dex_n, chain_id=active_chain_id)
+                and not config.is_v3_adapter_configured(dex_n, chain_id=active_chain_id)
+            )
+
+        if req_buy_dex and req_sell_dex and (_is_v3_quote_only(req_buy_dex) or _is_v3_quote_only(req_sell_dex)):
+            return jsonify({
+                "is_profitable": False,
+                "execution_status": "QUOTE_ONLY",
+                "net_profit_usdt": 0.0,
+                "skip_reason": f"QUOTE_ONLY: {req_buy_dex}/{req_sell_dex} requires a configured V3ToV2RouterAdapter address on chain {active_chain_id}.",
+            })
 
         for buy_dex, buy_q in quotes.items():
             for sell_dex, sell_q in quotes.items():
                 if buy_dex == sell_dex:
                     continue
                 if req_buy_dex and req_sell_dex and (buy_dex != req_buy_dex or sell_dex != req_sell_dex):
+                    continue
+                if _is_v3_quote_only(buy_dex) or _is_v3_quote_only(sell_dex):
                     continue
                 if sell_q["spot_price"] <= buy_q["spot_price"]:
                     continue
@@ -1464,6 +1503,8 @@ def verify_profit_api():
                     sell_q=sell_q,
                     gas_price_gwei=gas_gwei,
                     eth_price_usdt=avg_eth_price,
+                    chain_id=active_chain_id,
+                    trading_mode=vp_mode,
                 )
                 net = result.get("net_profit_usdt", -999.0)
                 if best_net is None or net > best_net:

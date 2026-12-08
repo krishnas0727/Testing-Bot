@@ -1,13 +1,11 @@
 """Step 3 unit tests: Solidity artifact loader, /api/contract/artifact auth/payload,
-setup_live dry-run 8-tuple compatibility, and testnet-only deploy safety guard.
+and mainnet-vs-testnet + private-key execution safety guards.
 """
 
-import json
 import os
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -15,9 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import config
 import database
 import auth
+import dex_engine
 from app import app
 from dex_contract import load_dex_arbitrage_artifact
-from scripts.deploy_testnet import validate_deploy_target, deploy_dex_arbitrage
 
 
 class Step3DeploymentPipelineTests(unittest.TestCase):
@@ -74,29 +72,36 @@ class Step3DeploymentPipelineTests(unittest.TestCase):
         self.assertTrue(data["bytecode"].startswith("0x"))
         self.assertEqual(len(data["sourceHash"]), 64)
 
-    def test_deploy_testnet_refuses_mainnet_by_default(self):
-        # Mainnet chain IDs (1, 8453, 42161, 137) must be refused without allow_mainnet=True
+    def test_mainnet_vs_testnet_mode_chain_guard_fails_closed(self):
+        database.save_bot_setting("emergency_stop", False, user_id=self.uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.uid)
         for mainnet_cid in (1, 8453, 42161, 137):
-            with self.assertRaises(PermissionError):
-                validate_deploy_target(mainnet_cid, allow_mainnet=False)
-            with self.assertRaises(PermissionError):
-                deploy_dex_arbitrage(chain_id=mainnet_cid, allow_mainnet=False)
+            self.assertFalse(config.is_chain_testnet(mainnet_cid))
+            res_mismatch = dex_engine.execute_atomic_trade({
+                "user_id": self.uid,
+                "chain_id": mainnet_cid,
+                "trading_mode": "TESTNET",
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2" if mainnet_cid != 84532 else "Uniswap_V2",
+                "amount_in": 5.0,
+            })
+            self.assertFalse(res_mismatch["success"])
+        self.assertTrue(config.is_chain_testnet(11155111))
 
-        # Sepolia testnet (11155111) passes target validation
-        sepolia_info = validate_deploy_target(11155111, allow_mainnet=False)
-        self.assertEqual(sepolia_info["chain_id"], 11155111)
-        self.assertTrue(sepolia_info["is_testnet"])
-
-        # Explicit allow_mainnet=True bypasses testnet check cleanly (still requires key/RPC)
-        arb_info = validate_deploy_target(42161, allow_mainnet=True)
-        self.assertEqual(arb_info["chain_id"], 42161)
-
-    def test_deploy_testnet_requires_deployer_private_key(self):
-        with patch.dict(os.environ, {"DEPLOYER_PRIVATE_KEY": "", "PRIVATE_KEY": ""}, clear=False), \
-             patch.object(config, "PRIVATE_KEY", ""):
-            with self.assertRaises(ValueError) as ctx:
-                deploy_dex_arbitrage(chain_id=11155111, allow_mainnet=False, dry_run=True)
-            self.assertIn("DEPLOYER_PRIVATE_KEY", str(ctx.exception))
+    def test_live_execution_requires_signer_when_unsigned_not_allowed(self):
+        database.save_bot_setting("emergency_stop", False, user_id=self.uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=self.uid)
+        with patch.object(config, "PRIVATE_KEY", ""):
+            res = dex_engine.execute_atomic_trade({
+                "user_id": self.uid,
+                "chain_id": 42161,
+                "trading_mode": "LIVE",
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+                "amount_in": 5.0,
+            })
+        self.assertFalse(res["success"])
+        self.assertEqual(res["status"], "LIVE_SIGNER_REQUIRED")
 
 
 if __name__ == "__main__":

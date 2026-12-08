@@ -1221,6 +1221,75 @@ class Step5Tests(unittest.TestCase):
         for js_tok in ("wrapEthToWeth", "unwrapWethToEth", "approveWethForContract", "MIN_ETH_GAS_RESERVE", "0.0015", "deposit() payable", "withdraw(uint256 wad)", "PancakeSwap_V3", "Uniswap_V3", "QUOTE_ONLY"):
             self.assertIn(js_tok, js_src)
 
+    def test_verify_profit_and_auto_trader_quote_only_and_min_profit_guards(self):
+        """Verify /api/trade/verify-profit skips QUOTE_ONLY V3 routes in LIVE and run_auto_trader_cycle enforces min_profit & QUOTE_ONLY."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={
+            "chain_id": 42161,
+            "trading_mode": "LIVE",
+            "emergency_stop": False,
+            "auto_trade": True,
+            "confirm_live": True,
+            "live_trading_armed": True,
+            "min_profit": 0.50,
+            "symbol": "WETH/USDC",
+        }, headers=hdrs)
+
+        v3_and_v2_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 2900.0, "base_reserve": 5000.0, "quote_reserve": 14_500_000.0, "fee_pct": 0.05, "is_v3": True, "execution_status": "QUOTE_ONLY", "source": "on-chain-rpc"},
+            "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+        }
+
+        with patch("dex_engine.get_all_dex_quotes", return_value=v3_and_v2_quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            # Explicit QUOTE_ONLY DEX pair is rejected
+            r_qo = client.post("/api/trade/verify-profit", json={
+                "chain_id": 42161,
+                "symbol": "WETH/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "SushiSwap_V2",
+                "trade_amount": 10.0,
+            }, headers=hdrs)
+            self.assertFalse(r_qo.get_json()["is_profitable"])
+            self.assertEqual(r_qo.get_json()["execution_status"], "QUOTE_ONLY")
+
+            # Unconstrained verify-profit skips Uniswap_V3 (QUOTE_ONLY) and selects executable Uniswap_V2 -> SushiSwap_V2
+            r_exec = client.post("/api/trade/verify-profit", json={
+                "chain_id": 42161,
+                "symbol": "WETH/USDC",
+                "trade_amount": 20.0,
+            }, headers=hdrs)
+            j_exec = r_exec.get_json()
+            self.assertTrue(j_exec["is_profitable"])
+            self.assertEqual(j_exec["buy_dex"], "Uniswap_V2")
+            self.assertEqual(j_exec["sell_dex"], "SushiSwap_V2")
+
+        # run_auto_trader_cycle enforces min_profit=$0.50 even when market spread yields +$0.06
+        small_profit_mkt = {
+            "arbitrage_available": True,
+            "is_profitable": True,
+            "token_pair": "WETH/USDC",
+            "best_route": {
+                "buy_dex": "Uniswap_V2",
+                "sell_dex": "SushiSwap_V2",
+                "token_pair": "WETH/USDC",
+                "amount_in": 10.0,
+                "net_profit_usdt": 0.06,
+                "execution_status": "EXECUTABLE",
+            },
+            "opportunities": [],
+        }
+        with patch("app.analyze_market", return_value=small_profit_mkt):
+            cyc = app_module.run_auto_trader_cycle()
+        self.assertIn((self.uid1, "BELOW_MIN_PROFIT"), cyc["skipped"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -52,18 +52,15 @@ def test_production_safety_defaults():
 
 
 def test_database_schema_sql_exists():
-    """Verify production schema.sql defines all required relational tables."""
-    schema_path = os.path.join(os.path.dirname(__file__), "../src/database/schema.sql")
-    assert os.path.exists(schema_path), "schema.sql missing!"
+    """Verify database migration schema defines all required multi-user relational tables."""
+    mig_path = os.path.join(os.path.dirname(__file__), "../migrations.py")
+    assert os.path.exists(mig_path), "migrations.py missing!"
 
-    with open(schema_path, "r", encoding="utf-8") as f:
+    with open(mig_path, "r", encoding="utf-8") as f:
         content = f.read()
 
-    assert "CREATE TABLE IF NOT EXISTS trades" in content
-    assert "CREATE TABLE IF NOT EXISTS transactions" in content
-    assert "CREATE TABLE IF NOT EXISTS opportunities" in content
-    assert "CREATE TABLE IF NOT EXISTS revenue_allocations" in content
-    assert "CREATE TABLE IF NOT EXISTS system_alerts" in content
+    for tbl in ("users", "trades", "bot_settings", "portfolio", "opportunity_log", "treasury_withdrawals", "treasury_allocations", "risk_ledger"):
+        assert tbl in content, f"Required table {tbl} missing from migrations.py"
 
 
 def test_render_yaml_validity():

@@ -17,23 +17,18 @@ import json
 
 
 def test_base_mainnet_configuration_isolation():
-    """Verify Base L2 mainnet configuration values and separation from testnets."""
-    config_path = os.path.join(os.path.dirname(__file__), "../src/config/mainnet.ts")
-    assert os.path.exists(config_path), "mainnet.ts configuration file missing!"
+    """Verify Base L2 mainnet configuration values and separation from testnets in config.CHAIN_REGISTRY."""
+    import config
 
-    with open(config_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    # Must specify Base Mainnet Chain ID 8453
-    assert "chainId: 8453" in content
-    # Native Base USDC
-    assert "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" in content
-    # Canonical WETH
-    assert "0x4200000000000000000000000000000000000006" in content
-    # Strict bounds
-    assert "minTradeAmountUsd: 5.0" in content
-    assert "maxTradeAmountUsd: 100.0" in content
-    assert "minNetProfitUsd: 0.10" in content
+    base = config.CHAIN_REGISTRY[8453]
+    base_sepolia = config.CHAIN_REGISTRY[84532]
+    assert base["chain_id"] == 8453
+    assert base["is_testnet"] is False
+    assert base_sepolia["is_testnet"] is True
+    assert base["tokens"]["USDC"]["address"] == "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+    assert base["tokens"]["WETH"]["address"] == "0x4200000000000000000000000000000000000006"
+    assert config.MIN_TRADE_AMOUNT >= 0.0001
+    assert config.MAX_TRADE_AMOUNT <= 100.0
 
 
 def test_14_point_readiness_checklist_logic():

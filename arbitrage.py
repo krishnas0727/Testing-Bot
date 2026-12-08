@@ -1199,7 +1199,15 @@ def analyze_market(
 # ATOMIC TRADE EXECUTION
 # ============================================================
 
-def _calculate_net_profit(trade_amt: float, buy_q: dict, sell_q: dict, gas_price_gwei: float, eth_price_usdt: float) -> dict:
+def _calculate_net_profit(
+    trade_amt: float,
+    buy_q: dict,
+    sell_q: dict,
+    gas_price_gwei: float,
+    eth_price_usdt: float,
+    chain_id: Optional[int] = None,
+    trading_mode: Optional[str] = None,
+) -> dict:
     """Calculate complete net profit for a proposed arbitrage trade.
 
     Accounts for:
@@ -1263,8 +1271,9 @@ def _calculate_net_profit(trade_amt: float, buy_q: dict, sell_q: dict, gas_price
     GAS_UNITS_ESTIMATE = 250_000
     gas_cost_eth = (GAS_UNITS_ESTIMATE * gas_price_gwei * 1e-9)
     raw_l2_gas_usd = gas_cost_eth * eth_price_f
-    buy_cid = buy_q.get("chain_id") or getattr(config, "CHAIN_ID", 42161)
-    gas_cost_usdt = _effective_gas_cost_usd(raw_l2_gas_usd, trade_amt, chain_id=buy_cid)
+    buy_cid = chain_id if chain_id is not None else (buy_q.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
+    eff_mode = str(trading_mode or getattr(config, "TRADING_MODE", "MOCK")).upper()
+    gas_cost_usdt = _effective_gas_cost_usd(raw_l2_gas_usd, trade_amt, chain_id=buy_cid, trading_mode=eff_mode)
 
     # Gross profit = expected raw output − input
     # (DEX swap fees and pool price impact are already embedded in usdt_out via constant-product formula)
@@ -1279,7 +1288,7 @@ def _calculate_net_profit(trade_amt: float, buy_q: dict, sell_q: dict, gas_price
     is_gas_ok = (gas_price_gwei <= float(getattr(config, "MAX_GAS_PRICE_GWEI", 50.0))) and (gas_cost_usdt > 0)
     is_impact_ok = max_impact <= float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
     min_profit_threshold = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
-    if getattr(config, "TRADING_MODE", "MOCK").upper() != "MOCK":
+    if eff_mode != "MOCK":
         min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
 
     is_profitable = (

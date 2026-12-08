@@ -1381,9 +1381,9 @@ async function maybeAutoExecute(marketPayload) {
     const emergencyOn = Boolean(settings.emergency_stop || marketPayload.summary?.emergency_stop);
     if (emergencyOn) return;
 
-    // Guard 7: Best route must be profitable (net_profit_usdt > 0) based on latest scan
+    // Guard 7: Best route must be executable and profitable (net_profit_usdt > 0) based on latest scan
     const best = marketPayload.data?.best_route || marketPayload.best_route;
-    if (!best) return;
+    if (!best || best.execution_status === "QUOTE_ONLY") return;
     const latestNet = Number(best.net_profit_usdt || 0);
     if (latestNet <= 0) return;
 
@@ -1425,6 +1425,9 @@ async function executeAutoOpportunity(bestRoute) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 trade_amount: tradeAmt,
+                symbol: bestRoute.token_pair || (currentPairMode === "manual" ? currentSelectedSymbol : ""),
+                buy_dex: bestRoute.buy_dex || "",
+                sell_dex: bestRoute.sell_dex || "",
                 wallet_address: metamaskAccount,
                 chain_id: currentSelectedChainId,
             })
@@ -1698,7 +1701,8 @@ function updateDashboardUI(payload) {
     const dispEth = (wallet.eth !== undefined && Number(wallet.eth) > 0) ? Number(wallet.eth) : Number(clientWalletBalances.eth || 0);
     const dispWeth = (wallet.weth !== undefined && Number(wallet.weth) > 0) ? Number(wallet.weth) : Number(clientWalletBalances.weth || 0);
     const dispUsdt = (wallet.usdt !== undefined && Number(wallet.usdt) > 0) ? Number(wallet.usdt) : Number(clientWalletBalances.usdt || 0);
-    const dispUsdc = (wallet.usdc !== undefined && Number(wallet.usdc) > 0) ? Number(wallet.usdc) : Number(clientWalletBalances.usdc || 0);
+    const clientUsdcSum = Number(clientWalletBalances.usdc || 0) + Number(clientWalletBalances.usdbc || 0) + Number(clientWalletBalances.usdc_e || 0);
+    const dispUsdc = (wallet.usdc !== undefined && Number(wallet.usdc) > 0) ? Number(wallet.usdc) : clientUsdcSum;
 
     const totalStable = dispUsdt + dispUsdc;
     const totalEthEq = (dispEth + dispWeth) * ethPrice;
@@ -2450,9 +2454,10 @@ async function executeCurrentTrade() {
     }
 
     // In LIVE mode without server private key, route to MetaMask non-custodial signing
+    const selectedOrBestRoute = currentSelectedRoute || bestRoute;
     if (isLiveMode && !hasServerSigner) {
         showToast("Routing to MetaMask for secure non-custodial signing...", "info");
-        await executeMetaMaskOnChainTrade({ freshRoute: bestRoute });
+        await executeMetaMaskOnChainTrade({ freshRoute: selectedOrBestRoute });
         return;
     }
 

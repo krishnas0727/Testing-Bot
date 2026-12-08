@@ -647,7 +647,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                              f"Need {amount_in_f} {quote_sym}; wallet has {wallet_bal / 10 ** dec:.4f} and contract holds {contract_bal / 10 ** dec:.4f}.")
             if shortfall > 0 and allowance < shortfall:
                 return _fail("TOKEN_ALLOWANCE_REQUIRED",
-                             f"Approve the contract to spend {quote_sym} (python setup_live.py approve), or transfer {quote_sym} to the contract.")
+                             f"Approve the contract to spend {quote_sym} in the Dashboard Wallet Card, or transfer {quote_sym} to the contract.")
 
             try:
                 profitable, exp_profit_raw, leg1_raw, leg2_raw = f_quote.result()
