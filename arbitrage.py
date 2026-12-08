@@ -375,14 +375,42 @@ def _evaluate_single_pair(
         print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes for {active_symbol}: {exc}", flush=True)
         return None
 
-    if len(quotes) < 2:
+    quotes_map = quotes if isinstance(quotes, dict) else {}
+    if len(quotes_map) < 2:
         reason_msg = router_reason if not is_routers_valid else f"No executable DEX route found for {active_symbol}."
+        chain_routers_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("routers", {})
+        chain_factories_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("factories", {})
+        partial_prices = {dex_name: q["spot_price"] for dex_name, q in quotes_map.items()}
+        partial_reserves = {
+            dex_name: {
+                "base_reserve": q["base_reserve"],
+                "quote_reserve": q["quote_reserve"],
+                "source": q.get("source", "rpc"),
+            }
+            for dex_name, q in quotes_map.items()
+        }
+        partial_dex_prices = {
+            dex_name: {
+                "dex": dex_name,
+                "label": dex_name.replace("_", " "),
+                "status": "ACTIVE",
+                "available_pair": active_symbol,
+                "spot_price": round(float(q.get("spot_price", 0.0)), 6 if float(q.get("spot_price", 0.0)) < 10.0 else 4),
+                "base_reserve": float(q.get("base_reserve", 0.0)),
+                "quote_reserve": float(q.get("quote_reserve", 0.0)),
+                "source": q.get("source", "rpc"),
+                "router": (chain_routers_map or {}).get(dex_name, ""),
+                "factory": (chain_factories_map or {}).get(dex_name, ""),
+            }
+            for dex_name, q in quotes_map.items()
+        }
         return {
             "success": False,
             "arbitrage_available": False,
             "status": "ARBITRAGE_UNAVAILABLE",
             "message": reason_msg,
             "skip_reason": reason_msg,
+            "token_pair": active_symbol,
             "chain_id": chain_id_val,
             "chain_name": chain_name_val,
             "chain_label": chain_label_val,
@@ -392,9 +420,9 @@ def _evaluate_single_pair(
             "best_route": None,
             "is_profitable": False,
             "net_profit_usdt": 0.0,
-            "prices": {},
-            "dex_prices": {},
-            "reserves": {},
+            "prices": partial_prices,
+            "dex_prices": partial_dex_prices,
+            "reserves": partial_reserves,
             "source": "unknown",
             "trading_mode": mode,
             "is_simulated": True,
@@ -696,20 +724,19 @@ def compute_triangular_opportunities(
     mode: str = "MOCK",
     max_trade_amount: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """Compute implied 3-token triangular spreads for WETH <-> USDT <-> USDC across all Arbitrum DEXs.
+    """Compute implied 3-token triangular spreads for WETH <-> USDT <-> (USDC / USDC.e) across all Arbitrum DEXs.
 
-    Evaluates both Cycle A (USDT -> WETH -> USDC -> USDT / WETH -> USDT -> USDC -> WETH)
-    and Cycle B (USDC -> WETH -> USDT -> USDC / WETH -> USDC -> USDT -> WETH).
+    Evaluates Cycle A (USDT -> WETH -> <STABLE> -> USDT) and Cycle B (<STABLE> -> WETH -> USDT -> <STABLE>)
+    for both native USDC and bridged USDC.e.
     """
     q_weth_usdt = quotes_by_pair.get("WETH/USDT") or {}
-    q_weth_usdc = quotes_by_pair.get("WETH/USDC") or {}
-    q_usdc_usdt = quotes_by_pair.get("USDC/USDT") or {}
-    if not q_weth_usdt or not q_weth_usdc or not q_usdc_usdt or trade_amount <= 0:
+    if not q_weth_usdt or trade_amount <= 0:
         return []
 
     fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
     tri_gas = round(max(0.0001, float(gas_cost_usdt) * 1.35), 4)
     results: List[Dict[str, Any]] = []
+    cap_for_opt = max_trade_amount if max_trade_amount is not None else trade_amount
 
     def _valid(q: Dict[str, Any]) -> bool:
         return (
@@ -718,135 +745,130 @@ def compute_triangular_opportunities(
             and float(q.get("quote_reserve", 0.0)) > 0
         )
 
-    # Cycle A: USDT -> WETH (d1: WETH/USDT) -> USDC (d2: WETH/USDC) -> USDT (d3: USDC/USDT)
-    for d1, q1 in q_weth_usdt.items():
-        if not _valid(q1):
+    def _append_tri(
+        token_pair: str,
+        underlying_pair: str,
+        eth_path: str,
+        path: str,
+        d1: str,
+        d2: str,
+        d3: str,
+        q1: Dict[str, Any],
+        q2: Dict[str, Any],
+        q3: Dict[str, Any],
+        reverse_leg3: bool,
+        final_out: float,
+        spot_spread_pct: float,
+        legs: List[Dict[str, Any]],
+    ) -> None:
+        gross_p = final_out - trade_amount
+        net_p = gross_p - tri_gas
+        net_pct = (net_p / trade_amount) * 100.0
+        opt_tri_amt, opt_tri_net = _best_tri_size(q1, q2, q3, reverse_leg3, cap_for_opt, tri_gas, fee_pct)
+        is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
+        results.append({
+            "route_type": "TRIANGULAR",
+            "is_triangular": True,
+            "token_pair": token_pair,
+            "underlying_pair": underlying_pair,
+            "eth_path": eth_path,
+            "path": path,
+            "buy_dex": d1,
+            "mid_dex": d2,
+            "sell_dex": d3,
+            "optimal_trade_amount": opt_tri_amt,
+            "recommended_amount_usdt": opt_tri_amt,
+            "optimal_net_profit_usdt": opt_tri_net,
+            "legs": legs,
+            "chain_id": chain_id,
+            "chain_name": chain_name,
+            "chain_label": chain_label,
+            "amount_in": trade_amount,
+            "gross_return_usdt": round(final_out, 4),
+            "gross_profit_usdt": round(gross_p, 4),
+            "gas_cost_usdt": tri_gas,
+            "gas_price_gwei": gas_price_gwei,
+            "eth_price_usdt": round(eth_price_usdt, 2),
+            "net_profit_usdt": round(net_p, 4),
+            "net_profit_percent": round(net_pct, 2),
+            "spread_usdt": round(gross_p, 4),
+            "spread_pct": round(spot_spread_pct, 3),
+            "is_profitable": bool(net_p > 0 and net_pct > 0),
+            "trading_mode": mode,
+            "is_simulated": is_sim,
+        })
+
+    for stable_sym in ("USDC", "USDC.e"):
+        pair_weth_stable = f"WETH/{stable_sym}"
+        pair_stable_usdt = f"{stable_sym}/USDT"
+        q_weth_stable = quotes_by_pair.get(pair_weth_stable) or {}
+        q_stable_usdt = quotes_by_pair.get(pair_stable_usdt) or {}
+        if not q_weth_stable or not q_stable_usdt:
             continue
-        weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
-        if weth_out <= 0:
-            continue
-        for d2, q2 in q_weth_usdc.items():
-            if not _valid(q2):
+
+        # Cycle A: USDT -> WETH (d1: WETH/USDT) -> <stable_sym> (d2: WETH/<stable_sym>) -> USDT (d3: <stable_sym>/USDT)
+        for d1, q1 in q_weth_usdt.items():
+            if not _valid(q1):
                 continue
-            usdc_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
-            if usdc_out <= 0:
+            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+            if weth_out <= 0:
                 continue
-            for d3, q3 in q_usdc_usdt.items():
-                if not _valid(q3):
+            for d2, q2 in q_weth_stable.items():
+                if not _valid(q2):
                     continue
-                usdt_out = calculate_amount_out(usdc_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=fee_pct)
+                stable_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
+                if stable_out <= 0:
+                    continue
+                for d3, q3 in q_stable_usdt.items():
+                    if not _valid(q3):
+                        continue
+                    usdt_out = calculate_amount_out(stable_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=fee_pct)
+                    if usdt_out <= 0:
+                        continue
+                    spot_spread_pct = ((q2["spot_price"] * q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
+                    _append_tri(
+                        f"WETH/USDT/{stable_sym}", "WETH/USDT",
+                        f"WETH -> USDT -> {stable_sym} -> WETH",
+                        f"USDT -> WETH -> {stable_sym} -> USDT",
+                        d1, d2, d3, q1, q2, q3, False, usdt_out, spot_spread_pct,
+                        [
+                            {"pair": "WETH/USDT", "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
+                            {"pair": pair_weth_stable, "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
+                            {"pair": pair_stable_usdt, "dex": d3, "action": f"{stable_sym}->USDT", "spot_price": q3["spot_price"]},
+                        ],
+                    )
+
+        # Cycle B: <stable_sym> -> WETH (d1: WETH/<stable_sym>) -> USDT (d2: WETH/USDT) -> <stable_sym> (d3: <stable_sym>/USDT reversed)
+        for d1, q1 in q_weth_stable.items():
+            if not _valid(q1):
+                continue
+            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+            if weth_out <= 0:
+                continue
+            for d2, q2 in q_weth_usdt.items():
+                if not _valid(q2):
+                    continue
+                usdt_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
                 if usdt_out <= 0:
                     continue
-                spot_spread_pct = ((q2["spot_price"] * q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
-                gross_p = usdt_out - trade_amount
-                net_p = gross_p - tri_gas
-                net_pct = (net_p / trade_amount) * 100.0
-                opt_tri_amt, opt_tri_net = _best_tri_size(
-                    q1, q2, q3, False,
-                    max_trade_amount if max_trade_amount is not None else trade_amount,
-                    tri_gas, fee_pct,
-                )
-                is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
-                results.append({
-                    "route_type": "TRIANGULAR",
-                    "is_triangular": True,
-                    "token_pair": "WETH/USDT/USDC",
-                    "underlying_pair": "WETH/USDT",
-                    "eth_path": "WETH -> USDT -> USDC -> WETH",
-                    "path": "USDT -> WETH -> USDC -> USDT",
-                    "buy_dex": d1,
-                    "mid_dex": d2,
-                    "sell_dex": d3,
-                    "optimal_trade_amount": opt_tri_amt,
-                    "recommended_amount_usdt": opt_tri_amt,
-                    "optimal_net_profit_usdt": opt_tri_net,
-                    "legs": [
-                        {"pair": "WETH/USDT", "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
-                        {"pair": "WETH/USDC", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
-                        {"pair": "USDC/USDT", "dex": d3, "action": "USDC->USDT", "spot_price": q3["spot_price"]},
-                    ],
-                    "chain_id": chain_id,
-                    "chain_name": chain_name,
-                    "chain_label": chain_label,
-                    "amount_in": trade_amount,
-                    "gross_return_usdt": round(usdt_out, 4),
-                    "gross_profit_usdt": round(gross_p, 4),
-                    "gas_cost_usdt": tri_gas,
-                    "gas_price_gwei": gas_price_gwei,
-                    "eth_price_usdt": round(eth_price_usdt, 2),
-                    "net_profit_usdt": round(net_p, 4),
-                    "net_profit_percent": round(net_pct, 2),
-                    "spread_usdt": round(gross_p, 4),
-                    "spread_pct": round(spot_spread_pct, 3),
-                    "is_profitable": bool(net_p > 0 and net_pct > 0),
-                    "trading_mode": mode,
-                    "is_simulated": is_sim,
-                })
-
-    # Cycle B: USDC -> WETH (d1: WETH/USDC) -> USDT (d2: WETH/USDT) -> USDC (d3: USDC/USDT reversed)
-    for d1, q1 in q_weth_usdc.items():
-        if not _valid(q1):
-            continue
-        weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
-        if weth_out <= 0:
-            continue
-        for d2, q2 in q_weth_usdt.items():
-            if not _valid(q2):
-                continue
-            usdt_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
-            if usdt_out <= 0:
-                continue
-            for d3, q3 in q_usdc_usdt.items():
-                if not _valid(q3):
-                    continue
-                usdc_out = calculate_amount_out(usdt_out, q3["quote_reserve"], q3["base_reserve"], fee_pct=fee_pct)
-                if usdc_out <= 0:
-                    continue
-                spot_spread_pct = ((q2["spot_price"] / q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
-                gross_p = usdc_out - trade_amount
-                net_p = gross_p - tri_gas
-                net_pct = (net_p / trade_amount) * 100.0
-                opt_tri_amt, opt_tri_net = _best_tri_size(
-                    q1, q2, q3, True,
-                    max_trade_amount if max_trade_amount is not None else trade_amount,
-                    tri_gas, fee_pct,
-                )
-                is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
-                results.append({
-                    "route_type": "TRIANGULAR",
-                    "is_triangular": True,
-                    "token_pair": "WETH/USDC/USDT",
-                    "underlying_pair": "WETH/USDC",
-                    "eth_path": "WETH -> USDC -> USDT -> WETH",
-                    "path": "USDC -> WETH -> USDT -> USDC",
-                    "buy_dex": d1,
-                    "mid_dex": d2,
-                    "sell_dex": d3,
-                    "optimal_trade_amount": opt_tri_amt,
-                    "recommended_amount_usdt": opt_tri_amt,
-                    "optimal_net_profit_usdt": opt_tri_net,
-                    "legs": [
-                        {"pair": "WETH/USDC", "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
-                        {"pair": "WETH/USDT", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
-                        {"pair": "USDC/USDT", "dex": d3, "action": "USDT->USDC", "spot_price": q3["spot_price"]},
-                    ],
-                    "chain_id": chain_id,
-                    "chain_name": chain_name,
-                    "chain_label": chain_label,
-                    "amount_in": trade_amount,
-                    "gross_return_usdt": round(usdc_out, 4),
-                    "gross_profit_usdt": round(gross_p, 4),
-                    "gas_cost_usdt": tri_gas,
-                    "gas_price_gwei": gas_price_gwei,
-                    "eth_price_usdt": round(eth_price_usdt, 2),
-                    "net_profit_usdt": round(net_p, 4),
-                    "net_profit_percent": round(net_pct, 2),
-                    "spread_usdt": round(gross_p, 4),
-                    "spread_pct": round(spot_spread_pct, 3),
-                    "is_profitable": bool(net_p > 0 and net_pct > 0),
-                    "trading_mode": mode,
-                    "is_simulated": is_sim,
-                })
+                for d3, q3 in q_stable_usdt.items():
+                    if not _valid(q3):
+                        continue
+                    stable_out = calculate_amount_out(usdt_out, q3["quote_reserve"], q3["base_reserve"], fee_pct=fee_pct)
+                    if stable_out <= 0:
+                        continue
+                    spot_spread_pct = ((q2["spot_price"] / q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
+                    _append_tri(
+                        f"WETH/{stable_sym}/USDT", pair_weth_stable,
+                        f"WETH -> {stable_sym} -> USDT -> WETH",
+                        f"{stable_sym} -> WETH -> USDT -> {stable_sym}",
+                        d1, d2, d3, q1, q2, q3, True, stable_out, spot_spread_pct,
+                        [
+                            {"pair": pair_weth_stable, "dex": d1, "action": "BUY WETH", "spot_price": q1["spot_price"]},
+                            {"pair": "WETH/USDT", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
+                            {"pair": pair_stable_usdt, "dex": d3, "action": f"USDT->{stable_sym}", "spot_price": q3["spot_price"]},
+                        ],
+                    )
 
     results.sort(key=lambda x: (x["net_profit_usdt"], x.get("spread_pct", 0.0)), reverse=True)
     return results
@@ -996,18 +1018,33 @@ def analyze_market(
         with ThreadPoolExecutor(max_workers=min(len(target_pairs), 2)) as ex:
             pair_results = list(ex.map(_scan_pair, target_pairs))
 
+        quotes_by_pair: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        for pair_item, r in zip(target_pairs, pair_results):
+            if isinstance(r, dict):
+                pair_k = r.get("token_pair") or pair_item
+                quotes_by_pair[pair_k] = r.get("dex_prices") or {}
+
         valid_results = [r for r in pair_results if r and r.get("best_route")]
         if not valid_results:
             none_results = [r for r in pair_results if r is not None]
-            return none_results[0] if none_results else None
+            if none_results:
+                fallback_res = dict(none_results[0])
+                fallback_res["dex_prices"] = enrich_dex_prices_for_chain(
+                    chain_id=chain_id_val,
+                    active_symbol=fallback_res.get("token_pair") or active_symbol,
+                    prices=fallback_res.get("prices") or {},
+                    reserves=fallback_res.get("reserves") or {},
+                    quotes_by_pair=quotes_by_pair,
+                    alt_fetch_amount=trade_amount,
+                    trading_mode=mode,
+                )
+                return fallback_res
+            return None
 
         all_opps = []
         eth_prices_seen = []
-        quotes_by_pair: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for r in valid_results:
             all_opps.extend(r.get("opportunities") or [])
-            if r.get("token_pair") and r.get("dex_prices"):
-                quotes_by_pair[r["token_pair"]] = r["dex_prices"]
             ep = float(r.get("eth_price_usdt") or 0.0)
             if ep > 10.0 and ("ETH" in str(r.get("token_pair", "")).upper()):
                 eth_prices_seen.append(ep)
@@ -1100,6 +1137,7 @@ def analyze_market(
             active_symbol=active_symbol,
             prices=market_data.get("prices") or {},
             reserves=market_data.get("reserves") or {},
+            quotes_by_pair={active_symbol: market_data.get("dex_prices") or {}},
             alt_fetch_amount=trade_amount,
             trading_mode=mode,
         )

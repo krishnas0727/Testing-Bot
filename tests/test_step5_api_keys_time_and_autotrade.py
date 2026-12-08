@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.4", html_src)
+        self.assertIn("?v=3.5", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -639,9 +639,9 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(scanned["best_route"]["token_pair"], "WETH/USDT")
             self.assertEqual(scanned["best_route"]["buy_dex"], "Uniswap_V2")
             self.assertEqual(scanned["best_route"]["sell_dex"], "PancakeSwap_V2")
-            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
-            # 3 pairs * 3*2=6 directed DEX combinations = 18 total routes ranked descending
-            self.assertEqual(len(scanned["opportunities"]), 18)
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
+            # 5 pairs * 3*2=6 directed DEX combinations = 30 total routes ranked descending
+            self.assertEqual(len(scanned["opportunities"]), 30)
             self.assertLessEqual(len(scanned["top_opportunities"]), 10)
             profits = [o["net_profit_usdt"] for o in scanned["opportunities"]]
             self.assertEqual(profits, sorted(profits, reverse=True))
@@ -715,7 +715,7 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(mkt_pinned["data"]["best_route"]["token_pair"], "USDC/USDT")
             self.assertEqual(mkt_pinned["data"]["best_route"]["buy_dex"], "Uniswap_V2")
             self.assertEqual(mkt_pinned["data"]["best_route"]["sell_dex"], "SushiSwap_V2")
-            self.assertEqual(set(mkt_pinned["supported_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+            self.assertEqual(set(mkt_pinned["supported_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
 
             # 3. /api/market/all-pairs highlights USDC/USDT as active and preserves 4-decimal stable pricing
             ap_json = client.get("/api/market/all-pairs?chain_id=42161").get_json()
@@ -799,8 +799,8 @@ class Step5Tests(unittest.TestCase):
             scanned = arbitrage.scan_arbitrage_opportunities(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
             self.assertIsNotNone(scanned)
             self.assertGreaterEqual(len(scanned["dex_prices"]), 4)
-            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
-            self.assertEqual(len(scanned["opportunities"]), 3 * 10 * 9)
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
+            self.assertEqual(len(scanned["opportunities"]), 5 * 10 * 9)
 
             client, hdrs = self._login_client(self.uid1, "alice_step5")
             client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
@@ -852,11 +852,13 @@ class Step5Tests(unittest.TestCase):
                     "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
                     "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
                 }
-            # USDC/USDT slightly above peg on Uniswap_V2 (1.005)
-            return {
-                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0050, "base_reserve": 10_000_000.0, "quote_reserve": 10_050_000.0, "source": "simulated-pool"},
-                "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 1.0000, "base_reserve": 10_000_000.0, "quote_reserve": 10_000_000.0, "source": "simulated-pool"},
-            }
+            if pair == "USDC/USDT":
+                # USDC/USDT slightly above peg on Uniswap_V2 (1.005)
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0050, "base_reserve": 10_000_000.0, "quote_reserve": 10_050_000.0, "source": "simulated-pool"},
+                    "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 1.0000, "base_reserve": 10_000_000.0, "quote_reserve": 10_000_000.0, "source": "simulated-pool"},
+                }
+            return {}
 
         with patch("arbitrage.get_all_dex_quotes", side_effect=fake_tri_quotes), \
              patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
@@ -994,6 +996,134 @@ class Step5Tests(unittest.TestCase):
         self.assertIn("ALT_PAIR", js_src)
         self.assertIn("available_pair", js_src)
         self.assertNotIn("orderedDexes.slice(0, 4)", js_src)
+
+    def test_arbitrum_missing_pair_negative_caching_no_fallback_retry_and_usdce_support(self):
+        """Verify 15m (900s) negative caching on pair=None and negligible liquidity, zero fallback retries or log spam
+        in get_all_dex_quotes(), zero redundant RPCs in analyze_market(), and Arbitrum USDC.e pairs + triangular routes."""
+        import io
+        import contextlib
+        import dex_engine
+
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        dex_engine._PAIR_ADDRESS_CACHE.clear()
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        arbitrage._MARKET_CACHE.clear()
+
+        self.assertEqual(dex_engine._MISSING_PAIR_CACHE_TTL, 900.0)
+
+        # 1. get_pair_address negative-caches address(0) (pair=None) so repeated polls make 0 extra RPC calls
+        rpc_calls = []
+
+        def fake_eth_call_zero(to_address, calldata, block="latest", chain_id=None):
+            rpc_calls.append((to_address, calldata))
+            return "0x" + ("0" * 64)
+
+        with patch("dex_engine.eth_call", side_effect=fake_eth_call_zero):
+            p1 = dex_engine.get_pair_address("Elk_V2", "WETH", "USDC", chain_id=42161)
+            p2 = dex_engine.get_pair_address("Elk_V2", "WETH", "USDC", chain_id=42161)
+        self.assertIsNone(p1)
+        self.assertIsNone(p2)
+        self.assertEqual(len(rpc_calls), 1)
+        self.assertGreater(len(dex_engine._MISSING_PAIR_CACHE), 0)
+
+        # 2. get_all_dex_quotes does NOT run sequential fallback retry on pair=None or negligible liquidity, nor print spam
+        attempts = {}
+
+        def fake_single_dex_quote(dex_name, amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            attempts[dex_name] = attempts.get(dex_name, 0) + 1
+            if dex_name in ("Elk_V2", "OreoSwap_V2"):
+                raise RuntimeError(f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} (pair=None).")
+            if dex_name == "PancakeSwap_V2":
+                raise RuntimeError(f"{dex_name} {base_sym}/{quote_sym} pool has negligible liquidity (0.01 / 5.0); skipping.")
+            return {
+                "dex": dex_name,
+                "spot_price": 3000.0,
+                "buy_price": 3000.0,
+                "sell_price": 3000.0,
+                "base_reserve": 100.0,
+                "quote_reserve": 300_000.0,
+                "buy_price_impact_pct": 0.01,
+                "sell_price_impact_pct": 0.01,
+                "source": "on-chain-rpc",
+            }
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), \
+             patch("dex_engine.get_dex_quote", side_effect=fake_single_dex_quote):
+            quotes_out = dex_engine.get_all_dex_quotes(10.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+
+        stdout_txt = buf.getvalue()
+        self.assertEqual(attempts.get("Elk_V2"), 1)
+        self.assertEqual(attempts.get("OreoSwap_V2"), 1)
+        self.assertEqual(attempts.get("PancakeSwap_V2"), 1)
+        self.assertNotIn("Elk_V2", quotes_out)
+        self.assertNotIn("Parallel quote error", stdout_txt)
+        self.assertNotIn("Fallback quote error", stdout_txt)
+
+        # 3. Negligible-liquidity pools are negative-cached for 900s in LIVE mode
+        res_calls = []
+
+        def fake_fetch_reserves(pair_addr, chain_id=None):
+            res_calls.append(pair_addr)
+            return (int(0.001 * 1e18), int(2.0 * 1e6), 1700000000)
+
+        with patch("dex_engine.get_pair_address", return_value="0x1111111111111111111111111111111111111111"), \
+             patch("dex_engine.fetch_pair_reserves", side_effect=fake_fetch_reserves), \
+             patch("dex_engine.eth_call", return_value="0x" + ("0" * 24) + "82af49447d8a07e3bd95bd0d56f35241523fbab1"), \
+             patch("dex_engine.get_token_decimals", side_effect=[18, 6]):
+            with self.assertRaises(RuntimeError):
+                dex_engine.get_dex_reserves("PancakeSwap_V2", "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+            with self.assertRaises(RuntimeError):
+                dex_engine.get_dex_reserves("PancakeSwap_V2", "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+        self.assertEqual(len(res_calls), 1)
+
+        # 4. analyze_market reuses scanned pair quotes without redundant enrich_dex_prices_for_chain queries
+        scan_pairs_seen = []
+
+        def fake_scan_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            scan_pairs_seen.append(pair)
+            if pair == "WETH/USDC.e":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
+                }
+            if pair == "WETH/USDT":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "Elk_V2": {"dex": "Elk_V2", "spot_price": 2930.0, "base_reserve": 5000.0, "quote_reserve": 14_650_000.0, "source": "simulated-pool"},
+                }
+            if pair == "USDC.e/USDT":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0040, "base_reserve": 5_000_000.0, "quote_reserve": 5_020_000.0, "source": "simulated-pool"},
+                }
+            return {}
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_scan_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_scan_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            res = arbitrage.analyze_market(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
+        self.assertIsNotNone(res)
+        # Exactly 5 calls (one per Arbitrum supported pair), zero redundant alt-pair fetches!
+        self.assertEqual(len(scan_pairs_seen), 5)
+        self.assertIn("WETH/USDC.e", scan_pairs_seen)
+        self.assertIn("USDC.e/USDT", scan_pairs_seen)
+        tri_pairs = {t["token_pair"] for t in (res.get("triangular_opportunities") or [])}
+        self.assertTrue("WETH/USDT/USDC.e" in tri_pairs or "WETH/USDC.e/USDT" in tri_pairs)
+
+        # 5. Config & frontend register Arbitrum USDC.e + WETH/USDC.e + USDC.e/USDT
+        arb = config.CHAIN_REGISTRY[42161]
+        self.assertEqual(arb["tokens"]["USDC.e"]["address"], "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8")
+        self.assertEqual(arb["tokens"]["USDC.e"]["decimals"], 6)
+        self.assertIn("WETH/USDC.e", arb["supported_pairs"])
+        self.assertIn("USDC.e/USDT", arb["supported_pairs"])
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn("WETH/USDC.e", js_src)
+        self.assertIn("USDC.e/USDT", js_src)
+        self.assertIn("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", js_src)
 
 
 if __name__ == "__main__":

@@ -330,9 +330,17 @@ def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Op
 # DEX RESERVES & CONSTANT-PRODUCT FORMULA
 # ============================================================
 
-_PAIR_ADDRESS_CACHE: Dict[Tuple[int, str, str, str], Tuple[float, str]] = {}
+_PAIR_ADDRESS_CACHE: Dict[Tuple[int, str, str, str], Tuple[float, Optional[str]]] = {}
+_MISSING_PAIR_CACHE: Dict[Tuple[Any, ...], Tuple[float, str]] = {}
 _PAIR_TOKEN0_CACHE: Dict[Tuple[int, str], Tuple[float, str]] = {}
 _IMMUTABLE_CACHE_TTL = 300.0
+_MISSING_PAIR_CACHE_TTL = 900.0
+
+
+def _is_expected_skip_error(exc_or_msg: Any) -> bool:
+    """Return True if an exception represents an expected missing or illiquid pool skip."""
+    msg_l = str(exc_or_msg or "").lower()
+    return ("pair=none" in msg_l) or ("negligible liquidity" in msg_l) or ("no pair" in msg_l)
 
 
 def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id: Optional[int] = None) -> Optional[str]:
@@ -376,9 +384,16 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id
 
     cache_k = (cid, factory.lower(), min(token_a.lower(), token_b.lower()), max(token_a.lower(), token_b.lower()))
     now = time.time()
+    if cache_k in _MISSING_PAIR_CACHE:
+        ts_m, _ = _MISSING_PAIR_CACHE[cache_k]
+        if now - ts_m < _MISSING_PAIR_CACHE_TTL:
+            return None
     if cache_k in _PAIR_ADDRESS_CACHE:
         ts_c, cached_addr = _PAIR_ADDRESS_CACHE[cache_k]
-        if now - ts_c < _IMMUTABLE_CACHE_TTL and cached_addr:
+        if cached_addr is None:
+            if now - ts_c < _MISSING_PAIR_CACHE_TTL:
+                return None
+        elif now - ts_c < _IMMUTABLE_CACHE_TTL:
             return cached_addr
 
     try:
@@ -387,7 +402,11 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id
         addr = decode_address(result)
         if addr != "0x0000000000000000000000000000000000000000":
             _PAIR_ADDRESS_CACHE[cache_k] = (now, addr)
+            _MISSING_PAIR_CACHE.pop(cache_k, None)
             return addr
+        if result and result != "0x" and len(result) >= 66:
+            _PAIR_ADDRESS_CACHE[cache_k] = (now, None)
+            _MISSING_PAIR_CACHE[cache_k] = (now, "pair=None")
     except Exception:
         pass
     return None
@@ -495,10 +514,33 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     """Retrieve on-chain pool reserves with automatic order alignment (base/quote)."""
     global _last_uniswap_spot
     cid, chain_info = _resolve_chain_context(chain_id)
+    is_mock = _is_mock_mode(trading_mode)
+    try:
+        min_quote_reserve = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "10.0"))
+    except (ValueError, TypeError):
+        min_quote_reserve = 10.0
+
     tokens = chain_info.get("tokens") if (chain_id is not None and chain_info.get("tokens")) else config.TOKEN_REGISTRY
     pair_addr = get_pair_address(dex_name, base_sym, quote_sym, chain_id=chain_id)
     base_info = tokens.get(base_sym, {"decimals": 18, "address": ""})
     quote_info = tokens.get(quote_sym, {"decimals": 6, "address": ""})
+
+    if not pair_addr and not is_mock:
+        raise RuntimeError(
+            f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
+            f"(pair=None). Refusing to use simulated pools outside MOCK mode."
+        )
+
+    lowliq_key = (
+        cid,
+        "lowliq",
+        pair_addr.lower(),
+        round(min_quote_reserve, 4),
+    ) if pair_addr else None
+    if not is_mock and lowliq_key and lowliq_key in _MISSING_PAIR_CACHE:
+        ts_low, cached_msg = _MISSING_PAIR_CACHE[lowliq_key]
+        if time.time() - ts_low < _MISSING_PAIR_CACHE_TTL:
+            raise RuntimeError(cached_msg)
 
     onchain_reserves = fetch_pair_reserves(pair_addr, chain_id=chain_id) if pair_addr else None
 
@@ -534,25 +576,25 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
         except Exception:
             onchain_success = False
 
-    if not onchain_success and not _is_mock_mode(trading_mode):
+    if not onchain_success and not is_mock:
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
             f"(pair={pair_addr}). Refusing to use simulated pools outside MOCK mode."
         )
 
-    try:
-        min_quote_reserve = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "10.0"))
-    except (ValueError, TypeError):
-        min_quote_reserve = 10.0
     if onchain_success and (base_reserve <= 0 or quote_reserve <= 0 or quote_reserve < min_quote_reserve):
-        if not _is_mock_mode(trading_mode):
-            raise RuntimeError(f"{dex_name} {base_sym}/{quote_sym} pool has negligible liquidity "
-                               f"({base_reserve} / {quote_reserve}); skipping.")
+        if not is_mock:
+            low_msg = (
+                f"{dex_name} {base_sym}/{quote_sym} pool has negligible liquidity "
+                f"({base_reserve} / {quote_reserve}); skipping."
+            )
+            _MISSING_PAIR_CACHE[lowliq_key] = (time.time(), low_msg)
+            raise RuntimeError(low_msg)
         else:
             onchain_success = False
 
     if not onchain_success:
-        is_stable_pair = base_sym.upper() in ("USDC", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDT", "DAI", "USDBC")
+        is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
         fallback_default = {"reserve_weth": 10_000_000.0, "reserve_usdt": 10_000_000.0} if is_stable_pair else {"reserve_weth": 20000.0, "reserve_usdt": 60_000_000.0}
         defaults = MOCK_POOL_STATE.get(dex_name, {}).get((base_sym, quote_sym), fallback_default)
         base_reserve = defaults.get("reserve_weth", fallback_default["reserve_weth"])
@@ -915,6 +957,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     def _fetch_quote(dex_name):
         return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
+    skipped_dexes = set()
     with ThreadPoolExecutor(max_workers=min(len(dexes), 4)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
         for future in futures:
@@ -923,14 +966,19 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
                 dex_name, q = future.result()
                 quotes[dex_name] = q
             except Exception as exc:
-                print(f"[DEX Engine] Parallel quote error for {dex}: {exc}", flush=True)
+                if _is_expected_skip_error(exc):
+                    skipped_dexes.add(dex)
+                else:
+                    print(f"[DEX Engine] Parallel quote error for {dex}: {exc}", flush=True)
 
     for dex in dexes:
-        if dex not in quotes:
-            try:
-                time.sleep(0.08)
-                quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
-            except Exception as exc:
+        if dex in quotes or dex in skipped_dexes:
+            continue
+        try:
+            time.sleep(0.08)
+            quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+        except Exception as exc:
+            if not _is_expected_skip_error(exc):
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
 
     return quotes

@@ -282,8 +282,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "WBTC": {"address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f", "decimals": 8, "symbol": "WBTC"},
             "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
         },
-        "pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/DAI", "ARB/USDC"],
-        "supported_pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
+        "pairs": ["WETH/USDC", "WETH/USDT", "WETH/USDC.e", "USDC/USDT", "USDC.e/USDT", "WETH/DAI", "ARB/USDC"],
+        "supported_pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"],
         "default_symbol": "WETH/USDT",
         "arbitrage_contract": os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "")))
     },

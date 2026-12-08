@@ -220,7 +220,7 @@ def get_wallet_balances(
     weth_info = chain_tokens.get("WETH")
     usdt_info = chain_tokens.get("USDT")
     usdc_info = chain_tokens.get("USDC")
-    usdbc_info = chain_tokens.get("USDbC")
+    usdbc_info = chain_tokens.get("USDbC") or chain_tokens.get("USDC.e")
 
     def _safe_future_result(fut, default: float = 0.0) -> float:
         if fut is None:

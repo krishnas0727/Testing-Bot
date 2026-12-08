@@ -504,7 +504,7 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"],
         dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     1: {
@@ -554,6 +554,7 @@ const CLIENT_TOKEN_ADDRESSES = {
     },
     42161: { // Arbitrum One
         USDC: { address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", decimals: 6 },
+        "USDC.e": { address: "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", decimals: 6 },
         USDT: { address: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", decimals: 6 },
         WETH: { address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", decimals: 18 }
     },
@@ -895,7 +896,7 @@ function invalidateAndResetChainUI(newChainId) {
     }
 
     // 6. Invalidate wallet balances
-    clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, updated: 0 };
+    clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, usdc_e: 0, updated: 0 };
     setText("kpiBalance", "--");
     setText("balETH", "--");
     setText("balETHusd", "--");
@@ -1576,7 +1577,7 @@ function updateDashboardUI(payload) {
 
     const orderedDexes = buildOrderedDexEntries(payload, data);
     const samplePrice = orderedDexes.length ? orderedDexes[0].spot_price : 0;
-    const tickerDec = ((samplePrice > 0 && samplePrice < 10) || sym === "USDC/USDT") ? 4 : 2;
+    const tickerDec = ((samplePrice > 0 && samplePrice < 10) || sym === "USDC/USDT" || sym === "USDC.e/USDT") ? 4 : 2;
 
     const tickerContainer = document.getElementById("dynamicDexTickers");
     if (tickerContainer && orderedDexes.length > 0) {
@@ -1587,7 +1588,7 @@ function updateDashboardUI(payload) {
             const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
             const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const pairLbl = isAlt && d.available_pair ? d.available_pair : sym;
-            const dec = ((d.spot_price > 0 && d.spot_price < 10) || pairLbl === "USDC/USDT") ? 4 : 2;
+            const dec = ((d.spot_price > 0 && d.spot_price < 10) || pairLbl === "USDC/USDT" || pairLbl === "USDC.e/USDT") ? 4 : 2;
             const tag = isBuy
                 ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>"
                 : (isSell ? " <span style='font-size:9px; color:#22c55e;'>(SELL)</span>" : (isAlt ? " <span style='font-size:9px; color:#c084fc;'>(ALT)</span>" : ""));
@@ -1931,7 +1932,7 @@ function updateDashboardUI(payload) {
             const isNoPool = d.status === "NO_POOL";
             const dispPair = (isAlt && d.available_pair) ? d.available_pair : sym;
             const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
-            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT") ? 4 : 2;
+            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT" || dispPair === "USDC.e/USDT") ? 4 : 2;
             const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
             const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const roleBadge = isBuy
@@ -1980,7 +1981,7 @@ function updateDashboardUI(payload) {
             const isNoPool = d.status === "NO_POOL";
             const dispPair = (isAlt && d.available_pair) ? d.available_pair : sym;
             const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
-            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT") ? 4 : 2;
+            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT" || dispPair === "USDC.e/USDT") ? 4 : 2;
             const diff = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? d.spot_price - minSpot : 0;
             const diffPct = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? (diff / minSpot) * 100.0 : 0;
             const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
@@ -3750,6 +3751,7 @@ let clientWalletBalances = {
     usdt: 0,
     usdc: 0,
     usdbc: 0,
+    usdc_e: 0,
     updated: 0
 };
 
@@ -3767,7 +3769,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
 
     // If MetaMask is not on any supported chain, show disconnected
     if (!SUPPORTED_CHAINS[actualMmChainId]) {
-        clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, updated: Date.now() };
+        clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, usdc_e: 0, updated: Date.now() };
         setText("balETH", "--");
         setText("balETHusd", "--");
         setText("balWETH", "--");
@@ -3785,6 +3787,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
         usdt: 0,
         usdc: 0,
         usdbc: 0,
+        usdc_e: 0,
         updated: Date.now()
     };
 
@@ -3823,6 +3826,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
                         const val = Number(whole) + (Number(rem) / Number(divisor));
                         if (sym === "USDC") clientWalletBalances.usdc = val;
                         else if (sym === "USDbC") clientWalletBalances.usdbc = val;
+                        else if (sym === "USDC.e") clientWalletBalances.usdc_e = val;
                         else if (sym === "USDT") clientWalletBalances.usdt = val;
                         else if (sym === "WETH") clientWalletBalances.weth = val;
                     }
@@ -3858,8 +3862,10 @@ function renderClientWalletBalances(chainId) {
     setText("balWETHusd", `≈ $${(Number(clientWalletBalances.weth || 0) * ethPrice).toFixed(2)} ${quoteSym}`);
     setText("balUSDT", `$${Number(clientWalletBalances.usdt || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} USDT`);
 
-    const effectiveUsdc = (clientWalletBalances.usdc || 0) + (clientWalletBalances.usdbc || 0);
-    const usdcLabel = (clientWalletBalances.usdbc > 0 && (clientWalletBalances.usdc || 0) === 0) ? "USDbC" : "USDC";
+    const effectiveUsdc = (clientWalletBalances.usdc || 0) + (clientWalletBalances.usdbc || 0) + (clientWalletBalances.usdc_e || 0);
+    const usdcLabel = (clientWalletBalances.usdbc > 0 && (clientWalletBalances.usdc || 0) === 0)
+        ? "USDbC"
+        : ((clientWalletBalances.usdc_e > 0 && (clientWalletBalances.usdc || 0) === 0) ? "USDC.e" : "USDC");
     setText("balUSDC", `$${Number(effectiveUsdc).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${usdcLabel}`);
 
     const totalStable = (clientWalletBalances.usdt || 0) + effectiveUsdc;
@@ -4525,7 +4531,7 @@ async function fetchMultiPairData(force = false) {
             const cardId = "pair_card_" + p.pair.replace("/", "_");
             const isBest = data.best_pair && data.best_pair.pair === p.pair;
             const spreadSign = p.spread_val >= 0 ? "+" : "";
-            const pDec = (Number(p.buy_price || 0) < 10 && Number(p.sell_price || 0) < 10) || p.pair === "USDC/USDT" ? 4 : 2;
+            const pDec = (Number(p.buy_price || 0) < 10 && Number(p.sell_price || 0) < 10) || p.pair === "USDC/USDT" || p.pair === "USDC.e/USDT" ? 4 : 2;
             const isSelectedActive = currentPairMode === "manual"
                 ? (currentSelectedSymbol === p.pair)
                 : Boolean(p.is_active || isBest);
@@ -4903,6 +4909,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             tokenSymbol = routeQuoteSym;
             if (routeQuoteSym === "USDC") availStable = Number(clientWalletBalances.usdc || 0);
             else if (routeQuoteSym === "USDbC") availStable = Number(clientWalletBalances.usdbc || 0);
+            else if (routeQuoteSym === "USDC.e") availStable = Number(clientWalletBalances.usdc_e || 0);
             else if (routeQuoteSym === "USDT") availStable = Number(clientWalletBalances.usdt || 0);
             else availStable = Number(clientWalletBalances[routeQuoteSym.toLowerCase()] || 0);
         } else if (targetChainId === 8453 || targetChainId === 84532) {
