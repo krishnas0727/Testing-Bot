@@ -1305,6 +1305,7 @@ def market_api():
             "dex_prices": dex_prices_map,
             "data": market,
             "top_opportunities": market.get("top_opportunities") or (market.get("opportunities") or [])[:10],
+            "triangular_opportunities": market.get("triangular_opportunities") or [],
             "wallet": wallet,
             "summary": {
                 "balance": total_balance,

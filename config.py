@@ -244,6 +244,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Swapr_V2",
             "ZyberSwap_V2",
             "Arbswap_V2",
+            "ArbiDex_V2",
+            "Elk_V2",
         ],
         "routers": {
             "Uniswap_V2": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
@@ -252,6 +254,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Swapr_V2": "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
             "ZyberSwap_V2": "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
             "Arbswap_V2": "0xD01319F4b65b79124549dE409D36F25e04B3e551",
+            "ArbiDex_V2": "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
+            "Elk_V2": "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
@@ -260,6 +264,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Swapr_V2": "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
             "ZyberSwap_V2": "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
             "Arbswap_V2": "0xd394e9cc20f43d2651293756f8d320668e850f1b",
+            "ArbiDex_V2": "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
+            "Elk_V2": "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0",
         },
         "tokens": {
             "WETH": {"address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "decimals": 18, "symbol": "WETH"},

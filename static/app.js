@@ -490,7 +490,7 @@ const SUPPORTED_CHAINS = {
         nativeCurrency: { name: "POL", symbol: "POL", decimals: 18 },
         defaultPair: "WETH/USDT",
         pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
     },
     42161: {
         id: 42161,
@@ -505,7 +505,7 @@ const SUPPORTED_CHAINS = {
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
         pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
     },
     1: {
         id: 1,
@@ -589,7 +589,9 @@ const CLIENT_ROUTER_ADDRESSES = {
         PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
         Swapr_V2: "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
         ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
-        Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551"
+        Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551",
+        ArbiDex_V2: "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
+        Elk_V2: "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0"
     },
     137: { // Polygon PoS
         Uniswap_V2: "0xa5E0829CaCEd8fFDD4De3c43696c57F7D7A678ff",
@@ -620,7 +622,9 @@ const CLIENT_FACTORY_ADDRESSES = {
         PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
         Swapr_V2: "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
         ZyberSwap_V2: "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
-        Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b"
+        Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b",
+        ArbiDex_V2: "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
+        Elk_V2: "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0"
     },
     137: {
         Uniswap_V2: "0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32",
@@ -686,6 +690,8 @@ const DEX_COLOR_PALETTE = {
     Swapr_V2: { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
     ZyberSwap_V2: { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
     Arbswap_V2: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
+    ArbiDex_V2: { border: "#fb923c", bg: "rgba(251, 146, 60, 0.08)", gradient: "linear-gradient(90deg, #fb923c, #ea580c)" },
+    Elk_V2: { border: "#34d399", bg: "rgba(52, 211, 153, 0.08)", gradient: "linear-gradient(90deg, #34d399, #059669)" },
 };
 const FALLBACK_DEX_COLORS = [
     { border: "#00f2fe", bg: "rgba(0, 242, 254, 0.08)", gradient: "linear-gradient(90deg, #00f2fe, #0ea5e9)" },
@@ -694,6 +700,8 @@ const FALLBACK_DEX_COLORS = [
     { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
     { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
     { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
+    { border: "#fb923c", bg: "rgba(251, 146, 60, 0.08)", gradient: "linear-gradient(90deg, #fb923c, #ea580c)" },
+    { border: "#34d399", bg: "rgba(52, 211, 153, 0.08)", gradient: "linear-gradient(90deg, #34d399, #059669)" },
 ];
 let lastChartPairKey = "";
 
@@ -4532,28 +4540,39 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
         listEl.innerHTML = `<div style="font-size:11px; color:var(--text-muted);">No ranked DEX routes available yet.</div>`;
         return;
     }
-    listEl.innerHTML = opps.slice(0, 8).map((opp, idx) => {
+    listEl.innerHTML = opps.slice(0, 10).map((opp, idx) => {
+        const isTri = Boolean(opp.is_triangular || opp.route_type === "TRIANGULAR");
         const pair = opp.token_pair || activeSym;
         const buyDex = opp.buy_dex || "";
+        const midDex = opp.mid_dex || "";
         const sellDex = opp.sell_dex || "";
         const netP = Number(opp.net_profit_usdt || 0);
         const spreadPct = Number(opp.spread_pct || 0);
         const isCurrent = Boolean(
+            !isTri &&
             bestRoute &&
             bestRoute.token_pair === pair &&
             bestRoute.buy_dex === buyDex &&
             bestRoute.sell_dex === sellDex
         );
         const profColor = netP > 0 ? "var(--profit-color)" : "var(--text-muted)";
-        const borderStyle = isCurrent ? "1px solid #38bdf8" : "1px solid rgba(148,163,184,0.18)";
-        const bgStyle = isCurrent ? "rgba(56,189,248,0.12)" : "rgba(30,41,59,0.5)";
+        const borderStyle = isCurrent ? "1px solid #38bdf8" : (isTri ? "1px solid rgba(192,132,252,0.35)" : "1px solid rgba(148,163,184,0.18)");
+        const bgStyle = isCurrent ? "rgba(56,189,248,0.12)" : (isTri ? "rgba(192,132,252,0.08)" : "rgba(30,41,59,0.5)");
+        const targetPair = isTri ? (opp.underlying_pair || "WETH/USDT") : pair;
+        const routeLabel = isTri
+            ? `${opp.path || pair} (${buyDex.replace("_", " ")} → ${midDex.replace("_", " ")} → ${sellDex.replace("_", " ")})`
+            : `${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")}`;
+        const typeTag = isTri
+            ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:9px; padding:1px 4px;">3-HOP</span>`
+            : "";
         return `
-            <div onclick="selectOpportunity('${pair}', '${buyDex}', '${sellDex}')"
+            <div onclick="selectOpportunity('${targetPair}', '${isTri ? '' : buyDex}', '${isTri ? '' : sellDex}')"
                  style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; border:${borderStyle}; background:${bgStyle}; cursor:pointer; font-size:11px;">
                 <div style="display:flex; align-items:center; gap:6px; min-width:0;">
                     <span style="color:var(--text-muted); font-weight:700;">#${idx + 1}</span>
-                    <strong style="color:var(--text-bright);">${pair}</strong>
-                    <span style="color:var(--accent-cyan); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")}</span>
+                    ${typeTag}
+                    <strong style="color:var(--text-bright); flex-shrink:0;">${pair}</strong>
+                    <span style="color:var(--accent-cyan); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${routeLabel}</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-family:var(--font-mono);">
                     <span style="color:${profColor}; font-weight:700;">${netP >= 0 ? "+" : ""}$${netP.toFixed(4)}</span>

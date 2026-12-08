@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.1", html_src)
+        self.assertIn("?v=3.2", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -775,7 +775,7 @@ class Step5Tests(unittest.TestCase):
         arbitrage._MARKET_CACHE.clear()
 
         arb = config.CHAIN_REGISTRY[42161]
-        expected_dexes = ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"]
+        expected_dexes = ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"]
         self.assertGreaterEqual(len(arb["dexes"]), 4)
         for d in expected_dexes:
             self.assertIn(d, arb["dexes"])
@@ -787,7 +787,7 @@ class Step5Tests(unittest.TestCase):
         self.assertGreaterEqual(len(valid_list), 4)
 
         with patch("dex_engine.rpc_call", return_value="0x608060405238ed1739d06ca61f"):
-            for d in ("Swapr_V2", "ZyberSwap_V2", "Arbswap_V2"):
+            for d in ("Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2"):
                 vc = dex_engine.verify_v2_router_compatibility(arb["routers"][d], chain_id=42161)
                 self.assertTrue(vc["compatible"])
 
@@ -797,7 +797,7 @@ class Step5Tests(unittest.TestCase):
             self.assertIsNotNone(scanned)
             self.assertGreaterEqual(len(scanned["dex_prices"]), 4)
             self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
-            self.assertEqual(len(scanned["opportunities"]), 3 * 6 * 5)
+            self.assertEqual(len(scanned["opportunities"]), 3 * 8 * 7)
 
             client, hdrs = self._login_client(self.uid1, "alice_step5")
             client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
@@ -824,8 +824,61 @@ class Step5Tests(unittest.TestCase):
         js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
         for el_id in ('id="dynamicDexTickers"', 'id="dynamicPoolsGrid"', 'id="dexComparisonTableBody"', 'id="buyDexSelect"', 'id="sellDexSelect"'):
             self.assertIn(el_id, html_src)
-        for js_sym in ("buildOrderedDexEntries", "populateDexSelectors", "onDexRouteSelectChange", "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E", "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad", "0xD01319F4b65b79124549dE409D36F25e04B3e551"):
+        for js_sym in ("buildOrderedDexEntries", "populateDexSelectors", "onDexRouteSelectChange", "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E", "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad", "0xD01319F4b65b79124549dE409D36F25e04B3e551", "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac", "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0"):
             self.assertIn(js_sym, js_src)
+
+    def test_arbitrum_niche_dexs_and_triangular_eth_usdt_usdc_scanner(self):
+        """Verify ArbiDex_V2 & Elk_V2 config + triangular WETH<->USDT<->USDC scanner detects hidden 3-token cross-DEX spreads."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        def fake_tri_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "WETH/USDT":
+                # Flat across Uni/Sushi (both 3000), while Elk_V2 discounts WETH at 2925
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "Elk_V2": {"dex": "Elk_V2", "spot_price": 2925.0, "base_reserve": 5000.0, "quote_reserve": 14_625_000.0, "source": "simulated-pool"},
+                }
+            if pair == "WETH/USDC":
+                # ArbiDex_V2 prices WETH at 3030 USDC
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
+                    "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
+                }
+            # USDC/USDT slightly above peg on Uniswap_V2 (1.005)
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0050, "base_reserve": 10_000_000.0, "quote_reserve": 10_050_000.0, "source": "simulated-pool"},
+                "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 1.0000, "base_reserve": 10_000_000.0, "quote_reserve": 10_000_000.0, "source": "simulated-pool"},
+            }
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_tri_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            scanned = arbitrage.scan_arbitrage_opportunities(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
+            self.assertIsNotNone(scanned)
+            tri_list = scanned.get("triangular_opportunities", [])
+            self.assertGreater(len(tri_list), 0)
+            top_tri = tri_list[0]
+            self.assertTrue(top_tri["is_triangular"])
+            self.assertEqual(top_tri["route_type"], "TRIANGULAR")
+            self.assertEqual(top_tri["buy_dex"], "Elk_V2")
+            self.assertEqual(top_tri["mid_dex"], "ArbiDex_V2")
+            self.assertEqual(top_tri["sell_dex"], "Uniswap_V2")
+            self.assertGreater(top_tri["spread_pct"], 3.0)
+            self.assertGreater(top_tri["net_profit_usdt"], 0.20)
+
+            client, hdrs = self._login_client(self.uid1, "alice_step5")
+            client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
+            mkt = client.get("/api/market?chain_id=42161").get_json()
+            self.assertTrue(mkt["success"])
+            self.assertIn("triangular_opportunities", mkt)
+            self.assertGreater(len(mkt["triangular_opportunities"]), 0)
+            # Top opportunities list is sorted descending by net_profit_usdt
+            top_profits = [o["net_profit_usdt"] for o in mkt["top_opportunities"]]
+            self.assertEqual(top_profits, sorted(top_profits, reverse=True))
 
 
 if __name__ == "__main__":

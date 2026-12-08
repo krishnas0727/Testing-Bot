@@ -431,6 +431,16 @@ MOCK_POOL_STATE = {
         ("WETH", "USDC"): {"reserve_weth": 14500.0, "reserve_usdc": 43_935_000.0},
         ("USDC", "USDT"): {"reserve_weth": 7_000_000.0, "reserve_usdt": 7_045_500.0},
     },
+    "ArbiDex_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 12000.0, "reserve_usdt": 36_660_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 11000.0, "reserve_usdc": 33_165_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 5_000_000.0, "reserve_usdt": 5_055_000.0},
+    },
+    "Elk_V2": {
+        ("WETH", "USDT"): {"reserve_weth": 10000.0, "reserve_usdt": 29_750_000.0},
+        ("WETH", "USDC"): {"reserve_weth": 9500.0, "reserve_usdc": 28_690_000.0},
+        ("USDC", "USDT"): {"reserve_weth": 4_500_000.0, "reserve_usdt": 4_486_500.0},
+    },
 }
 
 
@@ -565,6 +575,18 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "arbswap" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.72) + (math.sin((t + 7.0) / 15.0) * 0.10)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "arbidex" in dex_name.lower():
+            # Niche Arbitrum DEX typically shows wider divergence
+            osc_spread = (target_spread_pct * 1.15) + (math.cos((t + 9.0) / 10.0) * 0.14)
+            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            quote_reserve = base_reserve * spot_price
+            raw_quote = int(quote_reserve * (10 ** quote_dec))
+        elif "elk" in dex_name.lower():
+            # Discounted/lagging mid-cap pool creating buy-side & triangular cross-rate opportunities
+            osc_spread = -(target_spread_pct * 0.45) + (math.sin((t + 11.0) / 16.0) * 0.12)
             spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
@@ -758,7 +780,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     def _fetch_quote(dex_name):
         return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
-    with ThreadPoolExecutor(max_workers=min(len(dexes), 6)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(dexes), 8)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
         for future in futures:
             dex = futures[future]
