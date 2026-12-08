@@ -106,6 +106,7 @@ SUPPORTED_DEXES = [
 
 DEFAULT_CHAIN = os.getenv("DEFAULT_CHAIN", "arbitrum")
 CHAIN_ID = int(os.getenv("CHAIN_ID", "42161"))
+MULTICALL3_ADDRESS = os.getenv("MULTICALL3_ADDRESS", "0xcA11bde05977b3631167028862bE2a173976CA11")
 
 # Primary and fallback public JSON-RPC endpoints
 RPC_URL = os.getenv("RPC_URL", "https://arb1.arbitrum.io/rpc")
@@ -554,8 +555,9 @@ LIVE_GAS_LIMIT_BUFFER = float(os.getenv("LIVE_GAS_LIMIT_BUFFER", "1.3"))
 LIVE_MAX_PRIORITY_GWEI = float(os.getenv("LIVE_MAX_PRIORITY_GWEI", "0.05"))
 LIVE_L1_FEE_USD = float(os.getenv("LIVE_L1_FEE_USD", "0.015"))  # L1 calldata fee estimate for rollups (Arbitrum/Base)
 LIVE_DEADLINE_SEC = int(os.getenv("LIVE_DEADLINE_SEC", "20"))
-LIVE_RECEIPT_TIMEOUT_SEC = float(os.getenv("LIVE_RECEIPT_TIMEOUT_SEC", "30"))
-LIVE_RECEIPT_POLL_SEC = float(os.getenv("LIVE_RECEIPT_POLL_SEC", "0.05"))
+LIVE_RECEIPT_TIMEOUT_SEC = float(os.getenv("LIVE_RECEIPT_TIMEOUT_SEC", "3.0"))
+LIVE_RECEIPT_POLL_SEC = float(os.getenv("LIVE_RECEIPT_POLL_SEC", "0.15"))
+MIN_ETH_GAS_RESERVE = float(os.getenv("MIN_ETH_GAS_RESERVE", "0.0015"))
 
 
 # ============================================================

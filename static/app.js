@@ -1328,6 +1328,7 @@ function updateChart(prices, sym = "") {
 
 let _marketPollingTimer = null;
 let _multiPairPollingTimer = null;
+const MARKET_POLL_INTERVAL_MS = 750;
 function startPolling() {
     if (currentAuthUser) {
         fetchMarketData();
@@ -1335,17 +1336,17 @@ function startPolling() {
     }
     if (!_marketPollingTimer) {
         _marketPollingTimer = setInterval(() => {
-            if (currentAuthUser) {
+            if (currentAuthUser && !isFetchingMarket) {
                 fetchMarketData();
             }
-        }, 2000);
+        }, MARKET_POLL_INTERVAL_MS);
     }
     if (!_multiPairPollingTimer) {
         _multiPairPollingTimer = setInterval(() => {
             if (currentAuthUser && typeof fetchMultiPairData === "function") {
                 fetchMultiPairData();
             }
-        }, 10000);
+        }, 5000);
     }
 }
 
@@ -1592,10 +1593,18 @@ async function fetchMarketData(force = false) {
         }
 
         const elapsed = Math.round(performance.now() - t0);
+        const scanMsRaw = json.scan_ms != null ? Number(json.scan_ms) : (json.data?.scan_ms != null ? Number(json.data.scan_ms) : null);
+        const scanMs = (scanMsRaw !== null && Number.isFinite(scanMsRaw)) ? Math.round(scanMsRaw) : elapsed;
         const badge = document.getElementById("latencyBadge");
         if (badge) {
-            badge.innerText = `⚡ ${elapsed}ms`;
-            badge.style.color = elapsed < 150 ? "#22c55e" : (elapsed < 400 ? "#38bdf8" : "#f59e0b");
+            badge.innerText = `⚡ ${scanMs}ms`;
+            badge.style.color = scanMs < 500 ? "#22c55e" : (scanMs < 1000 ? "#38bdf8" : "#f59e0b");
+            badge.title = `Scan: ${scanMs}ms | API RTT: ${elapsed}ms${json.multicall3_used ? " | Multicall3" : ""}`;
+        }
+        const scanBadge = document.getElementById("scanLatencyBadge");
+        if (scanBadge) {
+            scanBadge.innerText = `scan: ${scanMs}ms${json.multicall3_used ? " MC3" : ""}`;
+            scanBadge.style.color = scanMs < 500 ? "#22c55e" : (scanMs < 1000 ? "#38bdf8" : "#f59e0b");
         }
 
         latestMarketData = {

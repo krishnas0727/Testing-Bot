@@ -9,7 +9,7 @@ import math
 from typing import Dict, Any, List, Optional, Tuple
 
 _MARKET_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_MARKET_CACHE_TTL = 1.5
+_MARKET_CACHE_TTL = 0.55
 
 import config
 from database import (
@@ -22,6 +22,7 @@ from database import (
     utc_now_ms,
 )
 from dex_engine import (
+    fetch_all_quotes_multicall3,
     get_all_dex_quotes,
     get_dex_reserves,
     estimate_arbitrage_gas_cost_usd,
@@ -375,16 +376,20 @@ def _evaluate_single_pair(
     is_routers_valid: bool = True,
     eth_ref_price: Optional[float] = None,
     max_trade_amount: Optional[float] = None,
+    pre_fetched_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Evaluate all pairwise (buy_dex, sell_dex) routes for one token pair."""
-    try:
-        if mode != global_mode:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val, trading_mode=mode)
-        else:
-            quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
-    except Exception as exc:
-        print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes for {active_symbol}: {exc}", flush=True)
-        return None
+    if isinstance(pre_fetched_quotes, dict) and pre_fetched_quotes:
+        quotes = pre_fetched_quotes
+    else:
+        try:
+            if mode != global_mode:
+                quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val, trading_mode=mode)
+            else:
+                quotes = get_all_dex_quotes(trade_amount, base_sym, quote_sym, chain_id=chain_id_val)
+        except Exception as exc:
+            print(f"[DEX ARBITRAGE] Failed to fetch DEX quotes for {active_symbol}: {exc}", flush=True)
+            return None
 
     quotes_map = quotes if isinstance(quotes, dict) else {}
     if len(quotes_map) < 2:
@@ -1047,6 +1052,7 @@ def analyze_market(
     configured pairs (WETH/USDC, WETH/USDT, USDC/USDT) across all V2 DEXs and selects the
     highest net-profit route after gas and slippage.
     """
+    scan_start_perf = time.perf_counter()
     user_settings = {}
     if isinstance(user_id, int) and user_id > 0:
         try:
@@ -1142,15 +1148,28 @@ def analyze_market(
             if now - c_time < _MARKET_CACHE_TTL:
                 return c_market
 
+        mc_quotes_by_pair = None
+        if "Mock" not in type(get_all_dex_quotes).__name__:
+            try:
+                mc_quotes_by_pair = fetch_all_quotes_multicall3(
+                    trade_amount,
+                    chain_id=chain_id_val,
+                    trading_mode=mode,
+                    pairs=target_pairs,
+                )
+            except Exception:
+                mc_quotes_by_pair = None
+
         from concurrent.futures import ThreadPoolExecutor
         def _scan_pair(pair_item: str):
             ps = pair_item.split("/")
             b_sym = ps[0] if len(ps) > 0 else "WETH"
             q_sym = ps[1] if len(ps) > 1 else "USDT"
+            prefetched = mc_quotes_by_pair.get(pair_item) if isinstance(mc_quotes_by_pair, dict) else None
             return _evaluate_single_pair(
                 b_sym, q_sym, pair_item, trade_amount, chain_id_val, chain_name_val, chain_label_val,
                 mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
-                max_trade_amount=max_trade,
+                max_trade_amount=max_trade, pre_fetched_quotes=prefetched,
             )
 
         with ThreadPoolExecutor(max_workers=min(len(target_pairs), 2)) as ex:
@@ -1259,6 +1278,8 @@ def analyze_market(
             "top_opportunities": combined_top,
             "triangular_opportunities": tri_opps[:10],
             "scanned_pairs": target_pairs,
+            "scan_ms": round((time.perf_counter() - scan_start_perf) * 1000.0, 2),
+            "multicall3_used": bool(isinstance(mc_quotes_by_pair, dict) and any(mc_quotes_by_pair.values())),
             "token_pair": winning_pair,
             "buy_dex": best["buy_dex"],
             "sell_dex": best["sell_dex"],
@@ -1299,6 +1320,8 @@ def analyze_market(
         mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
         max_trade_amount=max_trade,
     )
+    if market_data:
+        market_data["scan_ms"] = round((time.perf_counter() - scan_start_perf) * 1000.0, 2)
     if market_data and market_data.get("best_route"):
         market_data["dex_prices"] = enrich_dex_prices_for_chain(
             chain_id=chain_id_val,

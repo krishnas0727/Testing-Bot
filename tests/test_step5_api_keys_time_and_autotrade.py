@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.8", html_src)
+        self.assertIn("?v=3.9", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -1570,6 +1570,243 @@ class Step5Tests(unittest.TestCase):
         self.assertIn('id="btnDiagSignMetaMask"', html_src)
         for tok in ("signPendingRouteInMetaMask", "signPendingRouteFromEl", "btn-toast-action", "btn-sign-metamask", "Sign in MetaMask"):
             self.assertIn(tok, js_src)
+
+    def test_multicall3_batch_quoting_fast_hot_wallet_and_750ms_ui_scan(self):
+        """Regression test for:
+        1) Multicall3 aggregate3 encode/decode + single-RPC batch quoting (< 1s) with parallel fallback
+        2) analyze_market scan_ms + multicall3_used metrics & /api/market scan_ms payload
+        3) Hot-wallet cached nonce/gas/allowance, 0.0015 ETH gas reserve, MAX_TRADE_AMOUNT cap & wait_for_transaction_receipt(timeout=3.0, poll_latency=0.15)
+        4) Frontend 750ms polling with in-flight lock & scanLatencyBadge UI wiring
+        """
+        import math
+        import dex_engine
+        import live_executor
+        from eth_account import Account
+        from unittest.mock import MagicMock
+
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        dex_engine._PAIR_ADDRESS_CACHE.clear()
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._PAIR_TOKEN0_CACHE.clear()
+        arbitrage._MARKET_CACHE.clear()
+        live_executor.reset_hot_wallet_caches()
+
+        # 1. Verify Multicall3 ABI roundtrip
+        sample_calls = [
+            ("0x1111111111111111111111111111111111111111", True, "0x0902f1ac"),
+            ("0x2222222222222222222222222222222222222222", True, dex_engine.encode_get_amounts_out(5_000_000, [
+                "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+                "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+            ])),
+        ]
+        cd_mc = dex_engine.encode_multicall3_aggregate3(sample_calls)
+        self.assertTrue(cd_mc.startswith("0x82ad56cb"))
+
+        def _encode_mc_results(items):
+            # items: list of (bool_ok, bytes_hex)
+            n = len(items)
+            elems = []
+            for ok, bhex in items:
+                raw = bhex[2:] if bhex.startswith("0x") else bhex
+                if len(raw) % 2:
+                    raw = "0" + raw
+                blen = len(raw) // 2
+                padded = raw.ljust(((len(raw) + 63) // 64) * 64, "0") if raw else ""
+                elems.append(
+                    dex_engine.pad_uint256(1 if ok else 0)
+                    + dex_engine.pad_uint256(64)
+                    + dex_engine.pad_uint256(blen)
+                    + padded
+                )
+            offsets = []
+            off = n * 32
+            for e in elems:
+                offsets.append(dex_engine.pad_uint256(off))
+                off += len(e) // 2
+            return "0x" + dex_engine.pad_uint256(32) + dex_engine.pad_uint256(n) + "".join(offsets) + "".join(elems)
+
+        roundtrip = dex_engine.decode_multicall3_aggregate3(_encode_mc_results([(True, "0xdeadbeef"), (False, "0x")]))
+        self.assertEqual(roundtrip, [(True, "0xdeadbeef"), (False, "0x")])
+
+        # 2. Mock Multicall3 eth_call across V2 + V3 for Arbitrum 2-pair scan
+        arb = config.CHAIN_REGISTRY[42161]
+        weth_addr = arb["tokens"]["WETH"]["address"].lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        usdt_addr = arb["tokens"]["USDT"]["address"].lower()
+
+        mc_addr_l = config.MULTICALL3_ADDRESS.lower()
+        eth_call_log = []
+        uni_pair_weth_usdc = "0xaaa1000000000000000000000000000000000001"
+        sushi_pair_weth_usdc = "0xaaa2000000000000000000000000000000000002"
+        uni_pair_weth_usdt = "0xbbb1000000000000000000000000000000000001"
+        sushi_pair_weth_usdt = "0xbbb2000000000000000000000000000000000002"
+
+        # Warm getPair + token0 via first aggregate3 responses, or pre-answer all inner aggregate3 calls dynamically
+        sqrt_weth_3000 = int(math.sqrt(3000.0 * (10 ** (6 - 18))) * (1 << 96))
+
+        def _pack_reserves(r0, r1):
+            return "0x" + dex_engine.pad_uint256(r0) + dex_engine.pad_uint256(r1) + dex_engine.pad_uint256(1700000000)
+
+        def _pack_amounts_out(a0, a1):
+            return "0x" + dex_engine.pad_uint256(32) + dex_engine.pad_uint256(2) + dex_engine.pad_uint256(a0) + dex_engine.pad_uint256(a1)
+
+        def _pack_quoter(aout, sq, ticks, gas):
+            return "0x" + dex_engine.pad_uint256(aout) + dex_engine.pad_uint256(sq) + dex_engine.pad_uint256(ticks) + dex_engine.pad_uint256(gas)
+
+        def _fake_mc_eth_call(to_address, calldata, block="latest", chain_id=None):
+            eth_call_log.append(to_address.lower())
+            if to_address.lower() != mc_addr_l or not calldata.startswith("0x82ad56cb"):
+                return "0x"
+            # Unpack inner calls from aggregate3
+            body = calldata[10:]
+            arr_off = int(body[:64], 16) * 2
+            n = int(body[arr_off:arr_off + 64], 16)
+            arr_start = arr_off + 64
+            replies = []
+            for i in range(n):
+                rel = int(body[arr_start + i * 64: arr_start + (i + 1) * 64], 16) * 2
+                ep = arr_start + rel
+                tgt = "0x" + body[ep:ep + 64][-40:].lower()
+                b_rel = int(body[ep + 128: ep + 192], 16) * 2
+                bp = ep + b_rel
+                blen = int(body[bp:bp + 64], 16)
+                inner_cd = "0x" + body[bp + 64: bp + 64 + blen * 2]
+                sel = inner_cd[:10].lower()
+
+                if sel == "0xe6a43905":  # Factory.getPair
+                    if tgt == arb["factories"]["Uniswap_V2"].lower():
+                        replies.append((True, "0x" + dex_engine.pad_address(uni_pair_weth_usdt if usdt_addr in inner_cd.lower() else uni_pair_weth_usdc)))
+                    elif tgt == arb["factories"]["SushiSwap_V2"].lower():
+                        replies.append((True, "0x" + dex_engine.pad_address(sushi_pair_weth_usdt if usdt_addr in inner_cd.lower() else sushi_pair_weth_usdc)))
+                    else:
+                        replies.append((True, "0x" + dex_engine.pad_uint256(0)))
+                elif sel == "0x0dfe1681":  # token0() -> WETH (0x82af < 0xaf88 & 0x82af < 0xfd08)
+                    replies.append((True, "0x" + dex_engine.pad_address(weth_addr)))
+                elif sel == "0x0902f1ac":  # getReserves()
+                    if tgt in (uni_pair_weth_usdc, uni_pair_weth_usdt):
+                        replies.append((True, _pack_reserves(int(500 * 1e18), int(1_500_000 * 1e6))))  # 3000.0
+                    else:
+                        replies.append((True, _pack_reserves(int(500 * 1e18), int(1_521_000 * 1e6))))  # 3042.0 (+1.4%)
+                elif sel == "0xd06ca61f":  # getAmountsOut(10e6, [quote, WETH])
+                    if tgt == arb["routers"]["Uniswap_V2"].lower():
+                        replies.append((True, _pack_amounts_out(10_000_000, int((10.0 / 3009.0) * 1e18))))
+                    else:
+                        replies.append((True, _pack_amounts_out(10_000_000, int((10.0 / 3051.0) * 1e18))))
+                elif sel == "0xc6a5026a":  # QuoterV2.quoteExactInputSingle
+                    t_in = "0x" + inner_cd[10:74][-40:].lower()
+                    amt_in = int(inner_cd[138:202], 16)
+                    if t_in in (usdc_addr, usdt_addr):
+                        replies.append((True, _pack_quoter(int((10.0 / 3018.0) * 1e18), sqrt_weth_3000, 1, 95_000)))
+                    else:
+                        replies.append((True, _pack_quoter(int((amt_in / 1e18) * 3015.0 * 1e6), sqrt_weth_3000, 1, 95_000)))
+                else:
+                    replies.append((False, "0x"))
+            return _encode_mc_results(replies)
+
+        with patch("dex_engine.eth_call", side_effect=_fake_mc_eth_call), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            mkt_mc = arbitrage.analyze_market(
+                custom_amount=10.0, chain_id=42161, trading_mode="LIVE", scan_all_pairs=True, pairs=["WETH/USDC", "WETH/USDT"]
+            )
+        self.assertIsNotNone(mkt_mc)
+        self.assertTrue(mkt_mc["multicall3_used"])
+        self.assertLess(mkt_mc["scan_ms"], 1000.0)
+        self.assertTrue(all(addr == mc_addr_l for addr in eth_call_log))
+        self.assertEqual(mkt_mc["best_route"]["buy_dex"], "Uniswap_V2")
+        self.assertEqual(mkt_mc["best_route"]["sell_dex"], "SushiSwap_V2")
+
+        # Fallback to parallel worker pool when Multicall3 returns empty
+        with patch("dex_engine.eth_call", return_value="0x"):
+            fb_res = dex_engine.fetch_all_quotes_multicall3(10.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+        self.assertIsNone(fb_res)
+
+        # 3. Hot-wallet execution caches + 0.0015 ETH gas reserve + MAX_TRADE_AMOUNT + poll_latency=0.15 & timeout=3.0
+        test_acct = Account.create()
+        mock_w3 = MagicMock()
+        mock_w3.eth.chain_id = 42161
+        mock_w3.eth.get_balance.return_value = int(0.01 * 1e18)
+        mock_w3.eth.get_transaction_count.return_value = 7
+        mock_w3.eth.get_block.return_value = {"baseFeePerGas": 100_000_000}
+        mock_w3.eth.max_priority_fee = 10_000_000
+        mock_w3.eth.send_raw_transaction.return_value = b"\xab" * 32
+        receipt_dict = {"status": 1, "blockNumber": 123456, "gasUsed": 210_000, "effectiveGasPrice": 110_000_000}
+        mock_w3.eth.wait_for_transaction_receipt.return_value = receipt_dict
+
+        mock_contract = MagicMock()
+        mock_contract.functions.balanceOf.side_effect = lambda holder_addr: MagicMock(
+            call=MagicMock(return_value=int(100 * 1e6) if str(holder_addr).lower() == test_acct.address.lower() else 0)
+        )
+        mock_contract.functions.allowance.return_value.call.return_value = int(500 * 1e6)
+        mock_contract.functions.simulateArbitrage.return_value.call.return_value = (True, int(0.15 * 1e6), int(0.002 * 1e18), int(5.15 * 1e6))
+        mock_contract.functions.executeArbitrage.return_value.estimate_gas.return_value = 210_000
+        mock_contract.functions.executeArbitrage.return_value.build_transaction.side_effect = lambda tx_p: {
+            "to": "0x" + "1" * 40, "value": 0, "data": b"", "nonce": tx_p["nonce"],
+            "gas": tx_p["gas"], "maxFeePerGas": tx_p["maxFeePerGas"], "maxPriorityFeePerGas": tx_p["maxPriorityFeePerGas"], "chainId": 42161,
+        }
+        mock_ev_inst = MagicMock()
+        mock_ev_inst.process_receipt.return_value = [{"args": {"netProfit": int(0.12 * 1e6)}}]
+        mock_contract.events.ArbitrageExecuted.return_value = mock_ev_inst
+        mock_w3.eth.contract.return_value = mock_contract
+
+        hot_plan = {
+            "user_id": 0,
+            "chain_id": 42161,
+            "buy_dex": "Uniswap_V2",
+            "sell_dex": "SushiSwap_V2",
+            "token_pair": "WETH/USDC",
+            "amount_in": 5.0,
+            "buy_price": 3000.0,
+            "eth_price_usdt": 3000.0,
+            "gas_cost_usdt": 0.005,
+            "trading_mode": "LIVE",
+            "live_trading_armed": True,
+            "contract_address": "0x" + "9" * 40,
+        }
+        with patch("live_executor.get_w3", return_value=mock_w3), \
+             patch.object(config, "EMERGENCY_STOP", False), \
+             patch.object(config, "LIVE_TRADING_ARMED", True), \
+             patch.object(config, "TRADING_MODE", "LIVE"), \
+             patch.object(config, "PRIVATE_KEY", test_acct.key.hex()), \
+             patch.object(config, "WALLET_ADDRESS", ""), \
+             patch("arbitrage.daily_loss_limit_reached", return_value=False):
+            r_exec1 = live_executor.execute_live(hot_plan)
+            self.assertTrue(r_exec1["success"])
+            mock_w3.eth.wait_for_transaction_receipt.assert_called_once()
+            _, wk = mock_w3.eth.wait_for_transaction_receipt.call_args
+            self.assertEqual(wk["timeout"], 3.0)
+            self.assertEqual(wk["poll_latency"], 0.15)
+            self.assertEqual(mock_w3.eth.get_transaction_count.call_count, 1)
+            self.assertEqual(mock_contract.functions.allowance.call_count, 1)
+
+            # Second consecutive run uses cached nonce (+1), cached gas fees, and cached allowance!
+            r_exec2 = live_executor.execute_live(hot_plan)
+            self.assertTrue(r_exec2["success"])
+            self.assertEqual(mock_w3.eth.get_transaction_count.call_count, 1)
+            self.assertEqual(mock_w3.eth.get_block.call_count, 1)
+            self.assertEqual(mock_contract.functions.allowance.call_count, 1)
+
+            # Verify 0.0015 ETH minimum gas reserve enforcement
+            mock_w3.eth.get_balance.return_value = int(0.0005 * 1e18)
+            r_low_gas = live_executor.execute_live({**hot_plan, "amount_in": 5.0})
+            self.assertFalse(r_low_gas["success"])
+            self.assertEqual(r_low_gas["status"], "INSUFFICIENT_GAS_BALANCE")
+
+            # Verify strict MAX_TRADE_AMOUNT cap enforcement
+            mock_w3.eth.get_balance.return_value = int(0.1 * 1e18)
+            r_cap = live_executor.execute_live({**hot_plan, "amount_in": 50.0})
+            self.assertFalse(r_cap["success"])
+            self.assertEqual(r_cap["status"], "TRADE_SIZE_EXCEEDED")
+
+        # 4. Frontend 750ms polling & scanLatencyBadge wiring
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn('id="scanLatencyBadge"', html_src)
+        self.assertIn("MARKET_POLL_INTERVAL_MS = 750", js_src)
+        self.assertIn("!isFetchingMarket", js_src)
+        self.assertIn("json.scan_ms", js_src)
 
 
 if __name__ == "__main__":

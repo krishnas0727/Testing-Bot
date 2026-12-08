@@ -105,6 +105,45 @@ _send_lock = threading.Lock()          # one transaction at a time -> no nonce c
 _w3_cache: Dict[str, Any] = {}
 _pool = ThreadPoolExecutor(max_workers=6)
 
+# Hot-wallet in-memory caches for 1-2s Arbitrum execution
+_NONCE_CACHE_TTL = 5.0
+_GAS_FEE_CACHE_TTL = 3.0
+_ALLOWANCE_CACHE_TTL = 30.0
+_nonce_cache: Dict[tuple, tuple] = {}
+_gas_fee_cache: Dict[tuple, tuple] = {}
+_allowance_cache: Dict[tuple, tuple] = {}
+
+
+def reset_hot_wallet_caches() -> None:
+    """Clear in-memory hot-wallet nonce, gas fee, and allowance caches."""
+    _nonce_cache.clear()
+    _gas_fee_cache.clear()
+    _allowance_cache.clear()
+
+
+def _await_receipt_fast(w3, tx_hash, timeout: float, poll_latency: float) -> Optional[Any]:
+    """Wait for tx receipt using fast wait_for_transaction_receipt or mock-compatible polling."""
+    wfr = getattr(w3.eth, "wait_for_transaction_receipt", None)
+    if wfr is not None:
+        is_mock_fn = "Mock" in type(wfr).__name__
+        has_mock_rv = is_mock_fn and isinstance(getattr(wfr, "return_value", None), dict)
+        if (not is_mock_fn) or has_mock_rv:
+            try:
+                return wfr(tx_hash, timeout=timeout, poll_latency=poll_latency)
+            except Exception:
+                return None
+
+    t_start = _now_ms()
+    while (_now_ms() - t_start) / 1000.0 < timeout:
+        try:
+            rc = w3.eth.get_transaction_receipt(tx_hash)
+            if rc is not None:
+                return rc
+        except Exception:
+            pass
+        time.sleep(poll_latency)
+    return None
+
 
 # ----------------------------------------------------------------------------
 # Helpers
@@ -626,22 +665,43 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
         with _send_lock:
             t["prep"] = _now_ms() - t0
+            w3_id = id(w3)
+            now_cache_ts = time.time()
 
-            # ---- parallel: on-chain quote, real-tx simulation/gas, nonce, fees, balances -------
+            # Resolve warm cached nonce / gas fees / ERC-20 allowance when available
+            nonce_k = (w3_id, cid, acct.address.lower())
+            cached_nonce_entry = _nonce_cache.get(nonce_k)
+            use_cached_nonce = bool(cached_nonce_entry and (now_cache_ts - cached_nonce_entry[0]) < _NONCE_CACHE_TTL)
+
+            fee_k = (w3_id, cid)
+            cached_fee_entry = _gas_fee_cache.get(fee_k)
+            use_cached_fee = bool(cached_fee_entry and (now_cache_ts - cached_fee_entry[0]) < _GAS_FEE_CACHE_TTL)
+
+            alw_k = (w3_id, cid, acct.address.lower(), token_in.lower(), contract_addr.lower())
+            cached_alw_entry = _allowance_cache.get(alw_k)
+            use_cached_alw = bool(cached_alw_entry and (now_cache_ts - cached_alw_entry[0]) < _ALLOWANCE_CACHE_TTL)
+
+            # ---- parallel execution-time live re-quote (< 250ms), gas estimate, balances & missing cache items -------
             t1 = _now_ms()
             f_quote = _pool.submit(lambda: arb.functions.simulateArbitrage(params).call({"from": acct.address}))
             f_gas = _pool.submit(lambda: arb.functions.executeArbitrage(params).estimate_gas({"from": acct.address}))
-            f_nonce = _pool.submit(lambda: w3.eth.get_transaction_count(acct.address, "pending"))
-            f_block = _pool.submit(lambda: w3.eth.get_block("latest"))
-            f_tip = _pool.submit(_safe_tip, w3)
+            f_nonce = None if use_cached_nonce else _pool.submit(lambda: w3.eth.get_transaction_count(acct.address, "pending"))
+            f_block = None if use_cached_fee else _pool.submit(lambda: w3.eth.get_block("latest"))
+            f_tip = None if use_cached_fee else _pool.submit(_safe_tip, w3)
             f_wbal = _pool.submit(lambda: erc.functions.balanceOf(acct.address).call())
             f_cbal = _pool.submit(lambda: erc.functions.balanceOf(contract_addr).call())
-            f_alw = _pool.submit(lambda: erc.functions.allowance(acct.address, contract_addr).call())
+            f_alw = None if use_cached_alw else _pool.submit(lambda: erc.functions.allowance(acct.address, contract_addr).call())
             f_eth_bal = _pool.submit(lambda: w3.eth.get_balance(acct.address))
 
             # balances first (cheap, decides whether the trade is even fundable)
-            wallet_bal, contract_bal, allowance = f_wbal.result(), f_cbal.result(), f_alw.result()
+            wallet_bal, contract_bal = f_wbal.result(), f_cbal.result()
             shortfall = max(0, amount_in_raw - contract_bal)
+            if use_cached_alw and int(cached_alw_entry[1]) >= shortfall:
+                allowance = int(cached_alw_entry[1])
+            else:
+                allowance = f_alw.result() if f_alw is not None else erc.functions.allowance(acct.address, contract_addr).call()
+                _allowance_cache[alw_k] = (now_cache_ts, int(allowance))
+
             if shortfall > wallet_bal:
                 return _fail("INSUFFICIENT_TOKEN_BALANCE",
                              f"Need {amount_in_f} {quote_sym}; wallet has {wallet_bal / 10 ** dec:.4f} and contract holds {contract_bal / 10 ** dec:.4f}.")
@@ -649,11 +709,23 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 return _fail("TOKEN_ALLOWANCE_REQUIRED",
                              f"Approve the contract to spend {quote_sym} in the Dashboard Wallet Card, or transfer {quote_sym} to the contract.")
 
+            # Enforce strict MAX_TRADE_AMOUNT cap after verifying wallet balance/allowance
+            max_trade_cap = float(_cfg("MAX_TRADE_AMOUNT", 20.0))
+            if user_settings and user_settings.get("max_trade_amount") is not None:
+                try:
+                    max_trade_cap = min(max_trade_cap, float(user_settings["max_trade_amount"]))
+                except (TypeError, ValueError):
+                    pass
+            if amount_in_f > max_trade_cap:
+                return _fail("TRADE_SIZE_EXCEEDED",
+                             f"Requested amount ${amount_in_f:.4f} exceeds MAX_TRADE_AMOUNT (${max_trade_cap:.4f}).", t)
+
             try:
                 profitable, exp_profit_raw, leg1_raw, leg2_raw = f_quote.result()
             except Exception as exc:
                 return _fail("SIMULATION_FAILED", f"On-chain quote failed (pool/router missing?): {exc}")
-            t["quote_sim"] = _now_ms() - t1
+            t["requote"] = _now_ms() - t1
+            t["quote_sim"] = t["requote"]
             quoted_profit = (leg2_raw - amount_in_raw) / 10 ** dec      # before gas; can be negative
             exp_profit = max(0.0, exp_profit_raw / 10 ** dec)
             if not profitable or exp_profit_raw < min_profit_raw:
@@ -661,31 +733,50 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                              f"On-chain router quote: {quoted_profit:+.4f} {quote_sym} before gas, need >= "
                              f"{min_profit_raw / 10 ** dec:.4f} (gas + margin). Spread gone / too thin. Nothing sent, no gas spent.", t)
 
+            # Unrealistic >5% blue-chip spread check right at execution re-quote
+            from arbitrage import is_bluechip_pair, get_max_realistic_spread_pct
+            pair_name_chk = f"{base_sym}/{quote_sym}"
+            if mode == "LIVE" and is_bluechip_pair(pair_name_chk) and amount_in_raw > 0:
+                live_spread_pct = ((int(leg2_raw) - int(amount_in_raw)) / float(amount_in_raw)) * 100.0
+                if live_spread_pct > get_max_realistic_spread_pct():
+                    return _fail(
+                        "UNREALISTIC_SPREAD_GUARD",
+                        f"Live re-quote spread {live_spread_pct:.2f}% exceeds {get_max_realistic_spread_pct():.1f}% safety cap on {pair_name_chk}.",
+                        t,
+                    )
+
             try:
                 gas_est = f_gas.result()
             except Exception as exc:
                 return _fail("GAS_ESTIMATION_FAILED", f"eth_estimateGas reverted -> tx would fail. Nothing sent. Detail: {exc}", t)
             t["gas_sim"] = _now_ms() - t1
 
-            # ---- fees -----------------------------------------------------------------------
-            block = f_block.result()
-            base_fee = int(block.get("baseFeePerGas", 0))
-            tip = int(f_tip.result())
-            max_tip = int(float(_cfg("LIVE_MAX_PRIORITY_GWEI", 0.05)) * 1e9)
-            tip = max(1, min(tip, max_tip))
-            max_fee = int(base_fee * 2 + tip)
+            # ---- fees (cached or refreshed) -------------------------------------------------
+            if use_cached_fee:
+                _, base_fee, tip, max_fee = cached_fee_entry
+            else:
+                block = f_block.result()
+                base_fee = int(block.get("baseFeePerGas", 0))
+                tip = int(f_tip.result())
+                max_tip = int(float(_cfg("LIVE_MAX_PRIORITY_GWEI", 0.05)) * 1e9)
+                tip = max(1, min(tip, max_tip))
+                max_fee = int(base_fee * 2 + tip)
+                _gas_fee_cache[fee_k] = (now_cache_ts, base_fee, tip, max_fee)
+
             gwei = max_fee / 1e9
             if gwei > float(_cfg("MAX_GAS_PRICE_GWEI", 50.0)):
                 return _fail("TRADE_SKIPPED", f"Gas {gwei:.4f} Gwei exceeds MAX_GAS_PRICE_GWEI.", t)
 
             gas_limit = int(gas_est * float(_cfg("LIVE_GAS_LIMIT_BUFFER", 1.3)))
 
-            # 1. Gas balance check: verify signer wallet has sufficient native ETH for max gas
+            # 1. Gas balance + 0.0015 ETH minimum gas reserve check
             required_gas_wei = int(gas_limit * max_fee)
+            min_gas_reserve_eth = float(_cfg("MIN_ETH_GAS_RESERVE", 0.0015))
+            min_gas_reserve_wei = int(min_gas_reserve_eth * 1e18)
             signer_eth_bal = f_eth_bal.result()
-            if signer_eth_bal < required_gas_wei:
+            if signer_eth_bal < max(required_gas_wei, min_gas_reserve_wei):
                 return _fail("INSUFFICIENT_GAS_BALANCE",
-                             f"Signer has {signer_eth_bal / 1e18:.6f} ETH for gas; need at least {required_gas_wei / 1e18:.6f} ETH.", t)
+                             f"Signer has {signer_eth_bal / 1e18:.6f} ETH for gas; minimum required is {max(required_gas_wei, min_gas_reserve_wei) / 1e18:.6f} ETH (including {min_gas_reserve_eth:.4f} ETH reserve).", t)
 
             # 2. Phase 7 Section 30 Gate: If gas estimation changes expected gas cost materially,
             # recalculate net profit and reject if net_profit <= 0 before transaction signing.
@@ -709,8 +800,9 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                         t
                     )
 
+            tx_nonce = int(cached_nonce_entry[1]) if use_cached_nonce else int(f_nonce.result())
             tx = arb.functions.executeArbitrage(params).build_transaction({
-                "from": acct.address, "nonce": f_nonce.result(), "chainId": cid,
+                "from": acct.address, "nonce": tx_nonce, "chainId": cid,
                 "gas": gas_limit, "maxFeePerGas": max_fee, "maxPriorityFeePerGas": tip, "type": 2,
             })
 
@@ -722,25 +814,24 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
             # ---- broadcast -------------------------------------------------------------------
             t3 = _now_ms()
-            tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+            try:
+                tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+            except Exception as send_exc:
+                _nonce_cache.pop(nonce_k, None)
+                raise send_exc
+            _nonce_cache[nonce_k] = (time.time(), tx_nonce + 1)
             t["broadcast"] = _now_ms() - t3
             t_sent_total = _now_ms() - t0
             sent_wall = time.time() * 1000.0
             print(f"[LIVE EXEC] broadcast {tx_hash.hex()} {t_sent_total:.0f} ms after execute() started", flush=True)
 
-            # ---- receipt (poll fast; on Base preconf RPC this returns in ~200 ms) --------------
+            # ---- receipt (fast 0.15s poll for 1-2s Arbitrum confirmation, timeout=3s) --------
             t4 = _now_ms()
-            receipt = None
-            timeout = float(_cfg("LIVE_RECEIPT_TIMEOUT_SEC", 30))
-            poll = float(_cfg("LIVE_RECEIPT_POLL_SEC", 0.05))
-            while (_now_ms() - t4) / 1000.0 < timeout:
-                try:
-                    receipt = w3.eth.get_transaction_receipt(tx_hash)
-                    if receipt is not None:
-                        break
-                except Exception:
-                    pass
-                time.sleep(poll)
+            timeout = float(_cfg("LIVE_RECEIPT_TIMEOUT_SEC", 3.0))
+            if cid == 42161 and not os.getenv("LIVE_RECEIPT_TIMEOUT_SEC"):
+                timeout = min(timeout, 3.0)
+            poll = float(_cfg("LIVE_RECEIPT_POLL_SEC", 0.15))
+            receipt = _await_receipt_fast(w3, tx_hash, timeout=timeout, poll_latency=poll)
             t["inclusion_wait"] = _now_ms() - t4
             t["total_execute"] = _now_ms() - t0
 

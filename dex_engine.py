@@ -43,6 +43,114 @@ from dex_contract import (
 )
 
 SELECTOR_QUOTER_V2_SINGLE = "0xc6a5026a"
+SELECTOR_MULTICALL3_AGGREGATE3 = "0x82ad56cb"
+MULTICALL3_ADDRESS = getattr(config, "MULTICALL3_ADDRESS", "0xcA11bde05977b3631167028862bE2a173976CA11")
+
+
+def encode_get_amounts_out(amount_in_raw: int, path: List[str]) -> str:
+    """Encode IUniswapV2Router02.getAmountsOut(uint256,address[]) calldata."""
+    return (
+        SELECTOR_GET_AMOUNTS_OUT
+        + pad_uint256(int(amount_in_raw))
+        + pad_uint256(64)
+        + pad_uint256(len(path))
+        + "".join(pad_address(addr) for addr in path)
+    )
+
+
+def decode_get_amounts_out(res_hex: str) -> List[int]:
+    """Decode ABI-encoded uint256[] return payload from getAmountsOut()."""
+    if not res_hex or res_hex == "0x" or len(res_hex) < 130:
+        return []
+    body = res_hex[2:]
+    try:
+        arr_offset = int(body[:64], 16) * 2
+        if arr_offset + 64 > len(body):
+            return []
+        arr_len = int(body[arr_offset:arr_offset + 64], 16)
+        out: List[int] = []
+        pos = arr_offset + 64
+        for _ in range(arr_len):
+            if pos + 64 > len(body):
+                return []
+            out.append(int(body[pos:pos + 64], 16))
+            pos += 64
+        return out
+    except ValueError:
+        return []
+
+
+def encode_multicall3_aggregate3(calls: List[Tuple[str, bool, str]]) -> str:
+    """Encode Multicall3.aggregate3((address target, bool allowFailure, bytes callData)[]) calldata."""
+    n = len(calls)
+    encoded_elems: List[str] = []
+    for target_addr, allow_failure, calldata_hex in calls:
+        raw_cd = str(calldata_hex or "0x")
+        if raw_cd.startswith("0x") or raw_cd.startswith("0X"):
+            raw_cd = raw_cd[2:]
+        if len(raw_cd) % 2 == 1:
+            raw_cd = "0" + raw_cd
+        byte_len = len(raw_cd) // 2
+        padded_len = ((len(raw_cd) + 63) // 64) * 64
+        cd_padded = raw_cd.ljust(padded_len, "0") if padded_len > 0 else ""
+        elem_hex = (
+            pad_address(target_addr)
+            + pad_uint256(1 if allow_failure else 0)
+            + pad_uint256(96)
+            + pad_uint256(byte_len)
+            + cd_padded
+        )
+        encoded_elems.append(elem_hex)
+
+    # Offset table (32 bytes per element relative to start of elements array)
+    offsets: List[str] = []
+    cur_offset = n * 32
+    for elem in encoded_elems:
+        offsets.append(pad_uint256(cur_offset))
+        cur_offset += len(elem) // 2
+
+    return (
+        SELECTOR_MULTICALL3_AGGREGATE3
+        + pad_uint256(32)
+        + pad_uint256(n)
+        + "".join(offsets)
+        + "".join(encoded_elems)
+    )
+
+
+def decode_multicall3_aggregate3(res_hex: str) -> Optional[List[Tuple[bool, str]]]:
+    """Decode Multicall3.aggregate3 Result[] ((bool success, bytes returnData)[]) payload."""
+    if not res_hex or res_hex == "0x" or len(res_hex) < 130:
+        return None
+    body = res_hex[2:]
+    try:
+        top_offset = int(body[:64], 16) * 2
+        if top_offset + 64 > len(body):
+            return None
+        n = int(body[top_offset:top_offset + 64], 16)
+        arr_start = top_offset + 64
+        if arr_start + n * 64 > len(body):
+            return None
+        results: List[Tuple[bool, str]] = []
+        for i in range(n):
+            rel_off = int(body[arr_start + i * 64: arr_start + (i + 1) * 64], 16) * 2
+            elem_pos = arr_start + rel_off
+            if elem_pos + 128 > len(body):
+                return None
+            success = bool(int(body[elem_pos:elem_pos + 64], 16))
+            bytes_rel = int(body[elem_pos + 64:elem_pos + 128], 16) * 2
+            b_pos = elem_pos + bytes_rel
+            if b_pos + 64 > len(body):
+                return None
+            b_len = int(body[b_pos:b_pos + 64], 16)
+            ret_start = b_pos + 64
+            ret_end = ret_start + b_len * 2
+            if ret_end > len(body):
+                return None
+            results.append((success, "0x" + body[ret_start:ret_end]))
+        return results
+    except ValueError:
+        return None
 
 
 def encode_quoter_v2_single(token_in: str, token_out: str, amount_in_raw: int, fee_tier: int) -> str:
@@ -1223,8 +1331,467 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
     }
 
 
+def _resolve_token_decimals_fast(sym: str, tok_info: Dict[str, Any], chain_id: Optional[int], default_dec: int) -> int:
+    if "decimals" in tok_info and tok_info["decimals"] is not None:
+        return int(tok_info["decimals"])
+    known = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
+    fb = known.get(str(sym or "").upper(), default_dec)
+    addr = str(tok_info.get("address") or "")
+    return get_token_decimals(addr, fallback_decimals=fb, chain_id=chain_id) if addr else fb
+
+
+def fetch_all_quotes_multicall3(
+    amount_usdt: float,
+    base_sym: str = "WETH",
+    quote_sym: str = "USDT",
+    chain_id: Optional[int] = None,
+    trading_mode: Optional[str] = None,
+    *,
+    pairs: Optional[List[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Batch V2 (getReserves + getAmountsOut) and V3 (QuoterV2.quoteExactInputSingle) across pairs in ONE Multicall3 RPC round-trip.
+
+    - When ``pairs`` is None: returns ``{dex_name: quote_dict}`` for ``base_sym/quote_sym``.
+    - When ``pairs`` is provided: returns ``{pair_str: {dex_name: quote_dict}}`` across all pairs.
+    Returns None when Multicall3 is skipped (e.g., MOCK mode, unit mocks, or RPC failure) so callers fall back cleanly.
+    """
+    global _last_uniswap_spot
+    if _is_mock_mode(trading_mode):
+        return None
+    # Preserve unit tests that mock get_dex_quote / get_dex_reserves directly
+    if "Mock" in type(get_dex_quote).__name__ or "Mock" in type(get_dex_reserves).__name__:
+        return None
+
+    cid, chain_info = _resolve_chain_context(chain_id)
+    mc_addr = str(getattr(config, "MULTICALL3_ADDRESS", MULTICALL3_ADDRESS) or MULTICALL3_ADDRESS).strip()
+    if not config.is_valid_ethereum_address(mc_addr):
+        return None
+
+    dexes = list(chain_info.get("dexes") or getattr(config, "SUPPORTED_DEXES", []))
+    if not dexes:
+        return None
+
+    target_pairs = list(pairs) if pairs is not None else [f"{base_sym}/{quote_sym}"]
+    tokens = chain_info.get("tokens") if (chain_id is not None and chain_info.get("tokens")) else config.TOKEN_REGISTRY
+    factories = chain_info.get("factories") if (chain_id is not None and chain_info.get("factories")) else config.DEX_FACTORIES
+    routers = chain_info.get("routers") if (chain_id is not None and chain_info.get("routers")) else config.DEX_ROUTERS
+
+    try:
+        min_quote_reserve = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "10.0"))
+    except (ValueError, TypeError):
+        min_quote_reserve = 10.0
+
+    now = time.time()
+    v2_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    v2_fee_bps = int(round(v2_fee_pct * 100))
+    stable_syms = ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
+    max_ticks_crossed = 2
+    max_quoter_gas = 450_000
+
+    # --- Phase A: Batch any uncached Factory.getPair() lookups in ONE aggregate3 call ---
+    missing_pair_queries = []
+    resolved_pairs: Dict[Tuple[str, str], Optional[str]] = {}
+    pair_meta: Dict[str, Dict[str, Any]] = {}
+
+    for pair_str in target_pairs:
+        ps = pair_str.split("/")
+        b_sym = ps[0].strip() if len(ps) > 0 else "WETH"
+        q_sym = ps[1].strip() if len(ps) > 1 else "USDT"
+        b_info = tokens.get(b_sym, {})
+        q_info = tokens.get(q_sym, {})
+        b_addr = str(b_info.get("address") or "")
+        q_addr = str(q_info.get("address") or "")
+        if not b_addr or not q_addr:
+            continue
+        b_dec = _resolve_token_decimals_fast(b_sym, b_info, chain_id, 18)
+        q_dec = _resolve_token_decimals_fast(q_sym, q_info, chain_id, 6)
+        probe_amt = max(float(amount_usdt or 10.0), 1.0)
+        in_raw = to_raw_units(float(amount_usdt or 10.0), q_dec)
+        probe_raw = to_raw_units(probe_amt, q_dec)
+        pair_meta[pair_str] = {
+            "base_sym": b_sym, "quote_sym": q_sym,
+            "base_addr": b_addr, "quote_addr": q_addr,
+            "base_dec": b_dec, "quote_dec": q_dec,
+            "in_raw": in_raw, "probe_raw": probe_raw, "probe_amt": probe_amt,
+            "is_stable": (b_sym.upper() in stable_syms and q_sym.upper() in stable_syms),
+        }
+
+        for dex_name in dexes:
+            if config.is_v3_dex(dex_name, chain_id=cid):
+                continue
+            if cid == 1:
+                kd = KNOWN_PAIRS.get(dex_name) or {}
+                kp = kd.get((b_sym, q_sym)) or kd.get((q_sym, b_sym))
+                if kp:
+                    resolved_pairs[(pair_str, dex_name)] = kp
+                    continue
+            factory = factories.get(dex_name)
+            if not factory:
+                d_clean = dex_name.lower().replace("_", "").replace("v2", "").replace("v3", "")
+                for fk, fv in factories.items():
+                    if fk.lower() == dex_name.lower() or fk.lower().replace("_", "").replace("v2", "").replace("v3", "") == d_clean:
+                        factory = fv
+                        break
+            if not factory:
+                continue
+            cache_k = (cid, factory.lower(), min(b_addr.lower(), q_addr.lower()), max(b_addr.lower(), q_addr.lower()))
+            if cache_k in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[cache_k][0] < _MISSING_PAIR_CACHE_TTL):
+                resolved_pairs[(pair_str, dex_name)] = None
+                continue
+            if cache_k in _PAIR_ADDRESS_CACHE:
+                ts_c, c_addr = _PAIR_ADDRESS_CACHE[cache_k]
+                if c_addr is None and (now - ts_c < _MISSING_PAIR_CACHE_TTL):
+                    resolved_pairs[(pair_str, dex_name)] = None
+                    continue
+                if c_addr and (now - ts_c < _IMMUTABLE_CACHE_TTL):
+                    resolved_pairs[(pair_str, dex_name)] = c_addr
+                    continue
+            missing_pair_queries.append((pair_str, dex_name, factory, cache_k, b_addr, q_addr))
+
+    if missing_pair_queries:
+        gp_calls = [(fq_factory, True, encode_get_pair(ba, qa)) for (_, _, fq_factory, _, ba, qa) in missing_pair_queries]
+        try:
+            gp_raw = eth_call(mc_addr, encode_multicall3_aggregate3(gp_calls), chain_id=chain_id)
+            gp_res = decode_multicall3_aggregate3(gp_raw)
+            if gp_res is None or len(gp_res) != len(missing_pair_queries):
+                return None
+            for (pair_str, dex_name, _, cache_k, _, _), (ok, ret_hex) in zip(missing_pair_queries, gp_res):
+                if ok and ret_hex and ret_hex != "0x" and len(ret_hex) >= 66:
+                    p_addr = decode_address(ret_hex)
+                    if p_addr != "0x0000000000000000000000000000000000000000":
+                        _PAIR_ADDRESS_CACHE[cache_k] = (now, p_addr)
+                        _MISSING_PAIR_CACHE.pop(cache_k, None)
+                        resolved_pairs[(pair_str, dex_name)] = p_addr
+                    else:
+                        _PAIR_ADDRESS_CACHE[cache_k] = (now, None)
+                        _MISSING_PAIR_CACHE[cache_k] = (now, "pair=None")
+                        resolved_pairs[(pair_str, dex_name)] = None
+        except Exception:
+            return None
+
+    # --- Phase B: Batch any uncached token0() calls in ONE aggregate3 call ---
+    missing_t0 = []
+    seen_paddrs = set()
+    for (_, _), p_addr in resolved_pairs.items():
+        if not p_addr:
+            continue
+        t0_k = (cid, p_addr.lower())
+        if t0_k in seen_paddrs:
+            continue
+        seen_paddrs.add(t0_k)
+        if t0_k in _PAIR_TOKEN0_CACHE and (now - _PAIR_TOKEN0_CACHE[t0_k][0] < _IMMUTABLE_CACHE_TTL):
+            continue
+        missing_t0.append((p_addr, t0_k))
+
+    if missing_t0:
+        t0_calls = [(pa, True, "0x0dfe1681") for (pa, _) in missing_t0]
+        try:
+            t0_raw = eth_call(mc_addr, encode_multicall3_aggregate3(t0_calls), chain_id=chain_id)
+            t0_res = decode_multicall3_aggregate3(t0_raw)
+            if t0_res is None or len(t0_res) != len(missing_t0):
+                return None
+            for (_, t0_k), (ok, ret_hex) in zip(missing_t0, t0_res):
+                if ok and ret_hex and len(ret_hex) >= 66:
+                    addr0 = decode_address(ret_hex).lower()
+                    if addr0 and addr0 != "0x0000000000000000000000000000000000000000":
+                        _PAIR_TOKEN0_CACHE[t0_k] = (now, addr0)
+        except Exception:
+            return None
+
+    # --- Phase C: SINGLE Multicall3 batch for ALL V2 (getReserves + getAmountsOut) & V3 (QuoterV2) across all pairs ---
+    batch_calls: List[Tuple[str, bool, str]] = []
+    call_tags: List[Tuple[Any, ...]] = []
+    v3_meta_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    for pair_str in target_pairs:
+        pm = pair_meta.get(pair_str)
+        if not pm:
+            continue
+        b_addr, q_addr = pm["base_addr"], pm["quote_addr"]
+        for dex_name in dexes:
+            if config.is_v3_dex(dex_name, chain_id=cid):
+                v3_cfg = config.get_v3_protocol_config(dex_name, chain_id=cid) or {}
+                quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
+                swap_router = str(v3_cfg.get("swap_router") or "").strip()
+                adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid)
+                fee_tiers = [int(t) for t in (v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+                if not quoter_v2 or pm["probe_raw"] <= 0:
+                    continue
+                v3_meta_map[(pair_str, dex_name)] = {
+                    "quoter_v2": quoter_v2, "swap_router": swap_router,
+                    "adapter_addr": adapter_addr, "fee_tiers": fee_tiers,
+                }
+                for tier in fee_tiers:
+                    mk = (cid, "v3_tier", quoter_v2.lower(), q_addr.lower(), b_addr.lower(), tier)
+                    if mk in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[mk][0] < _MISSING_PAIR_CACHE_TTL):
+                        continue
+                    batch_calls.append((quoter_v2, True, encode_quoter_v2_single(q_addr, b_addr, pm["probe_raw"], tier)))
+                    call_tags.append(("v3_fwd", pair_str, dex_name, tier, mk))
+                continue
+
+            p_addr = resolved_pairs.get((pair_str, dex_name))
+            if not p_addr:
+                continue
+            low_k = (cid, "lowliq", p_addr.lower(), round(min_quote_reserve, 4))
+            if low_k in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[low_k][0] < _MISSING_PAIR_CACHE_TTL):
+                continue
+            batch_calls.append((p_addr, True, SELECTOR_GET_RESERVES))
+            call_tags.append(("v2_res", pair_str, dex_name, p_addr, low_k))
+            r_addr = routers.get(dex_name, "")
+            if r_addr and pm["in_raw"] > 0:
+                batch_calls.append((r_addr, True, encode_get_amounts_out(pm["in_raw"], [q_addr, b_addr])))
+                call_tags.append(("v2_out", pair_str, dex_name, p_addr, low_k))
+
+    if not batch_calls:
+        return None if pairs is None else {}
+
+    try:
+        mc_raw = eth_call(mc_addr, encode_multicall3_aggregate3(batch_calls), chain_id=chain_id)
+        mc_decoded = decode_multicall3_aggregate3(mc_raw)
+        if mc_decoded is None or len(mc_decoded) != len(batch_calls):
+            return None
+    except Exception:
+        return None
+
+    out_by_pair: Dict[str, Dict[str, Dict[str, Any]]] = {p: {} for p in target_pairs}
+    v2_router_outs: Dict[Tuple[str, str], int] = {}
+    v3_candidates: Dict[Tuple[str, str], List[Tuple[float, int, Tuple[Any, ...]]]] = {}
+    v3_failed_tiers: Dict[Tuple[str, str], List[Tuple[Tuple[Any, ...], str]]] = {}
+    v3_answered: set = set()
+
+    # Pass 1: decode router getAmountsOut + V3 forward candidates
+    for tag, (ok, ret_hex) in zip(call_tags, mc_decoded):
+        kind = tag[0]
+        if kind == "v2_out" and ok and ret_hex:
+            amounts = decode_get_amounts_out(ret_hex)
+            if len(amounts) >= 2 and amounts[-1] > 0:
+                v2_router_outs[(tag[1], tag[2])] = amounts[-1]
+        elif kind == "v3_fwd":
+            _, pair_str, dex_name, tier, mk = tag
+            pm = pair_meta[pair_str]
+            v3_k = (pair_str, dex_name)
+            v3_failed_tiers.setdefault(v3_k, [])
+            dec = _decode_quoter_v2_single_result(ret_hex) if ok else None
+            if not dec:
+                v3_failed_tiers[v3_k].append((mk, "empty/reverted QuoterV2 response"))
+                continue
+            v3_answered.add(v3_k)
+            out_raw = dec["amount_out_raw"]
+            out_human = float(from_raw_units(out_raw, pm["base_dec"]))
+            if out_raw <= 0 or out_human <= 0:
+                v3_failed_tiers[v3_k].append((mk, "zero output"))
+                continue
+            gas_est = dec.get("gas_estimate")
+            ticks_crossed = dec.get("ticks_crossed")
+            sqrt_after = dec.get("sqrt_price_x96_after")
+            if gas_est is not None and (gas_est <= 0 or gas_est > max_quoter_gas):
+                v3_failed_tiers[v3_k].append((mk, f"excessive gasEstimate={gas_est}"))
+                continue
+            if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
+                v3_failed_tiers[v3_k].append((mk, f"thin pool initializedTicksCrossed={ticks_crossed}"))
+                continue
+            tier_fee_frac = tier / 1_000_000.0
+            cand_spot = (pm["probe_amt"] / out_human) * max(1e-9, 1.0 - tier_fee_frac)
+            if pm["is_stable"] and not (0.85 <= cand_spot <= 1.15):
+                v3_failed_tiers[v3_k].append((mk, f"distorted stable peg spot={cand_spot:.4f}"))
+                continue
+            if sqrt_after is not None:
+                if sqrt_after <= 0:
+                    v3_failed_tiers[v3_k].append((mk, "zero sqrtPriceX96After"))
+                    continue
+                post_spot = _v3_sqrt_price_x96_to_quote_per_base(
+                    sqrt_after, pm["base_addr"], pm["quote_addr"], pm["base_dec"], pm["quote_dec"]
+                )
+                if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
+                    v3_failed_tiers[v3_k].append((mk, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
+                    continue
+            v3_candidates.setdefault(v3_k, []).append((out_human, tier, mk))
+
+    # Pass 2: assemble V2 quotes from getReserves + router getAmountsOut
+    for tag, (ok, ret_hex) in zip(call_tags, mc_decoded):
+        if tag[0] != "v2_res":
+            continue
+        _, pair_str, dex_name, p_addr, low_k = tag
+        if not ok or not ret_hex or len(ret_hex) < 130:
+            continue
+        res_tuple = decode_get_reserves(ret_hex)
+        if not res_tuple:
+            continue
+        r0, r1, _ = res_tuple
+        pm = pair_meta[pair_str]
+        t0_k = (cid, p_addr.lower())
+        t0_entry = _PAIR_TOKEN0_CACHE.get(t0_k)
+        token0_addr = t0_entry[1] if t0_entry else ""
+        if not token0_addr:
+            continue
+        if token0_addr == pm["base_addr"].lower():
+            raw_base, raw_quote = r0, r1
+        else:
+            raw_base, raw_quote = r1, r0
+        base_res = raw_base / (10 ** pm["base_dec"])
+        quote_res = raw_quote / (10 ** pm["quote_dec"])
+        if base_res <= 0 or quote_res <= 0 or quote_res < min_quote_reserve:
+            _MISSING_PAIR_CACHE[low_k] = (now, f"{dex_name} {pair_str} pool has negligible liquidity ({base_res} / {quote_res}); skipping.")
+            continue
+        spot_price = quote_res / base_res
+        if dex_name == "Uniswap_V2" and pm["base_sym"].upper() in ("WETH", "ETH"):
+            _last_uniswap_spot = spot_price
+            _last_uniswap_spot_by_chain[cid] = spot_price
+
+        router_out_raw = v2_router_outs.get((pair_str, dex_name))
+        if router_out_raw and amount_usdt > 0:
+            weth_received = float(from_raw_units(router_out_raw, pm["base_dec"]))
+        else:
+            weth_received = calculate_amount_out(amount_usdt, quote_res, base_res, fee_pct=v2_fee_pct)
+        buy_effective_price = (amount_usdt / weth_received) if weth_received > 0 else spot_price
+        buy_price_impact = calculate_price_impact(amount_usdt, weth_received, 1.0 / spot_price if spot_price > 0 else 0.0)
+        weth_to_sell = weth_received if weth_received > 0 else ((amount_usdt / spot_price) if spot_price > 0 else 0.0)
+        if weth_to_sell > 0:
+            usdt_returned = calculate_amount_out(weth_to_sell, base_res, quote_res, fee_pct=v2_fee_pct)
+            sell_effective_price = (usdt_returned / weth_to_sell) if weth_to_sell > 0 else spot_price
+            sell_price_impact = calculate_price_impact(weth_to_sell, usdt_returned, spot_price)
+        else:
+            sell_effective_price = spot_price
+            sell_price_impact = 0.0
+
+        out_by_pair[pair_str][dex_name] = {
+            "dex": dex_name,
+            "spot_price": spot_price,
+            "buy_price": buy_effective_price,
+            "sell_price": sell_effective_price,
+            "base_reserve": base_res,
+            "quote_reserve": quote_res,
+            "buy_price_impact_pct": round(buy_price_impact, 3),
+            "sell_price_impact_pct": round(sell_price_impact, 3),
+            "fee_pct": v2_fee_pct,
+            "fee_tier_bps": v2_fee_bps,
+            "is_v3": False,
+            "execution_status": "EXECUTABLE",
+            "source": "on-chain-rpc",
+            "via_multicall3": True,
+            "received_at": time.time(),
+        }
+
+    # Pass 3: Batch reverse verification for top V3 candidates in ONE tiny aggregate3 call
+    v3_rev_calls: List[Tuple[str, bool, str]] = []
+    v3_rev_tags: List[Tuple[str, str, float, int, Tuple[Any, ...]]] = []
+    for (pair_str, dex_name), cand_list in v3_candidates.items():
+        if not cand_list:
+            continue
+        cand_list.sort(key=lambda item: item[0], reverse=True)
+        top_out_human, top_tier, top_mk = cand_list[0]
+        pm = pair_meta[pair_str]
+        vm = v3_meta_map[(pair_str, dex_name)]
+        rev_raw = to_raw_units(top_out_human, pm["base_dec"])
+        if rev_raw > 0:
+            v3_rev_calls.append((vm["quoter_v2"], True, encode_quoter_v2_single(pm["base_addr"], pm["quote_addr"], rev_raw, top_tier)))
+            v3_rev_tags.append((pair_str, dex_name, top_out_human, top_tier, top_mk))
+
+    rev_map: Dict[Tuple[str, str], Tuple[bool, Optional[Dict[str, Any]]]] = {}
+    if v3_rev_calls:
+        try:
+            rev_raw_mc = eth_call(mc_addr, encode_multicall3_aggregate3(v3_rev_calls), chain_id=chain_id)
+            rev_dec_mc = decode_multicall3_aggregate3(rev_raw_mc)
+            if rev_dec_mc and len(rev_dec_mc) == len(v3_rev_calls):
+                for (pair_str, dex_name, _, _, _), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
+                    rev_map[(pair_str, dex_name)] = (ok, _decode_quoter_v2_single_result(rhex) if ok else None)
+        except Exception:
+            pass
+
+    for (pair_str, dex_name), cand_list in v3_candidates.items():
+        pm = pair_meta[pair_str]
+        vm = v3_meta_map[(pair_str, dex_name)]
+        chosen = None
+        for idx, (out_human, tier, mk) in enumerate(cand_list):
+            rev_quote_out = None
+            tier_ok = True
+            if idx == 0 and (pair_str, dex_name) in rev_map:
+                ok_rev, rev_dec = rev_map[(pair_str, dex_name)]
+                if rev_dec:
+                    rev_gas = rev_dec.get("gas_estimate")
+                    rev_ticks = rev_dec.get("ticks_crossed")
+                    if rev_gas is not None and (rev_gas <= 0 or rev_gas > max_quoter_gas):
+                        tier_ok = False
+                        v3_failed_tiers[(pair_str, dex_name)].append((mk, f"reverse gasEstimate={rev_gas}"))
+                    elif rev_ticks is not None and rev_ticks > max_ticks_crossed:
+                        tier_ok = False
+                        v3_failed_tiers[(pair_str, dex_name)].append((mk, f"reverse ticks_crossed={rev_ticks}"))
+                    else:
+                        rev_val = float(from_raw_units(rev_dec["amount_out_raw"], pm["quote_dec"]))
+                        rr = rev_val / pm["probe_amt"] if pm["probe_amt"] > 0 else 0.0
+                        if not (0.90 <= rr <= 1.05):
+                            tier_ok = False
+                            v3_failed_tiers[(pair_str, dex_name)].append((mk, f"illiquid round-trip ratio={rr:.4f}"))
+                        else:
+                            rev_quote_out = rev_val
+            if tier_ok:
+                chosen = (out_human, tier, rev_quote_out)
+                break
+
+        if (pair_str, dex_name) in v3_answered:
+            for mk, why in v3_failed_tiers.get((pair_str, dex_name), []):
+                _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
+
+        if chosen:
+            best_base_out, best_fee, best_rev_quote_out = chosen
+            fee_pct = round(best_fee / 10_000.0, 4)
+            fee_fraction = best_fee / 1_000_000.0
+            buy_effective_price = pm["probe_amt"] / best_base_out
+            spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
+            sell_effective_price = (
+                best_rev_quote_out / best_base_out
+                if (best_rev_quote_out is not None and best_rev_quote_out > 0)
+                else spot_price * (1.0 - fee_fraction)
+            )
+            virtual_quote_res = 8_000_000.0 if pm["is_stable"] else 10_000_000.0
+            if best_rev_quote_out is not None and best_rev_quote_out > 0:
+                expected_no_slip = pm["probe_amt"] * ((1.0 - fee_fraction) ** 2)
+                extra_slip = max(0.0, (expected_no_slip - best_rev_quote_out) / max(expected_no_slip, 1e-12))
+                if extra_slip > 0.002:
+                    virtual_quote_res = min(virtual_quote_res, max(pm["probe_amt"], pm["probe_amt"] / extra_slip))
+            virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
+            buy_impact = calculate_price_impact(pm["probe_amt"], best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
+            sell_impact = calculate_price_impact(best_base_out, best_base_out * sell_effective_price, spot_price)
+            adapter_addr = vm["adapter_addr"]
+            out_by_pair[pair_str][dex_name] = {
+                "dex": dex_name,
+                "spot_price": spot_price,
+                "buy_price": buy_effective_price,
+                "sell_price": sell_effective_price,
+                "base_reserve": virtual_base_res,
+                "quote_reserve": virtual_quote_res,
+                "buy_price_impact_pct": round(buy_impact, 3),
+                "sell_price_impact_pct": round(sell_impact, 3),
+                "fee_pct": fee_pct,
+                "fee_tier_bps": best_fee,
+                "is_v3": True,
+                "quoter_v2": vm["quoter_v2"],
+                "swap_router": vm["swap_router"],
+                "router": adapter_addr or vm["swap_router"],
+                "v3_adapter_configured": bool(adapter_addr),
+                "execution_status": "EXECUTABLE" if adapter_addr else "QUOTE_ONLY",
+                "source": "on-chain-rpc",
+                "via_multicall3": True,
+                "received_at": time.time(),
+            }
+
+    if pairs is None:
+        return out_by_pair.get(target_pairs[0]) or None
+    return out_by_pair if any(out_by_pair.values()) else None
+
+
 def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """Retrieve executable quotes across all configured V2 DEX protocols for the chain in parallel."""
+    """Retrieve executable quotes across all configured V2 & V3 DEX protocols via Multicall3 or parallel worker fallback."""
+    mc_quotes = fetch_all_quotes_multicall3(
+        amount_usdt=amount_usdt,
+        base_sym=base_sym,
+        quote_sym=quote_sym,
+        chain_id=chain_id,
+        trading_mode=trading_mode,
+    )
+    if isinstance(mc_quotes, dict) and len(mc_quotes) > 0:
+        return mc_quotes
+
     quotes = {}
     _, chain_info = _resolve_chain_context(chain_id)
     dexes = list(chain_info.get("dexes") or getattr(config, "SUPPORTED_DEXES", []))

@@ -529,8 +529,16 @@ def _apply_preferred_route(
                 return
 
 
+_auto_cycle_lock = threading.Lock()
+
+
 def run_auto_trader_cycle() -> Dict[str, Any]:
     """Execute one strictly isolated per-user background auto-trade cycle (MOCK + armed LIVE)."""
+    with _auto_cycle_lock:
+        return _run_auto_trader_cycle_locked()
+
+
+def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
     if getattr(config, "GLOBAL_AUTO_TRADE_KILLSWITCH", False):
         return {"ran": False, "reason": "GLOBAL_KILLSWITCH", "executed": [], "skipped": []}
 
@@ -794,7 +802,8 @@ def stop_background_auto_trader(timeout: float = 3.0) -> bool:
     return True
 
 
-start_background_auto_trader()
+if "pytest" not in sys.modules:
+    start_background_auto_trader()
 
 
 # =====================================================
@@ -1338,6 +1347,8 @@ def market_api():
         return jsonify({
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
+            "scan_ms": float(market.get("scan_ms", 0.0)),
+            "multicall3_used": bool(market.get("multicall3_used", False)),
             "timestamp": now_ms,
             "server_time_utc": now_iso,
             "server_timestamp_ms": now_ms,
