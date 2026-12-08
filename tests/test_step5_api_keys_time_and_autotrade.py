@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.6", html_src)
+        self.assertIn("?v=3.7", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -1289,6 +1289,110 @@ class Step5Tests(unittest.TestCase):
         with patch("app.analyze_market", return_value=small_profit_mkt):
             cyc = app_module.run_auto_trader_cycle()
         self.assertIn((self.uid1, "BELOW_MIN_PROFIT"), cyc["skipped"])
+
+    def test_analyze_market_prioritizes_executable_v2_over_quote_only_v3_and_v3_adapter_deploy(self):
+        """Verify analyze_market() selects top EXECUTABLE V2 route over higher-spread QUOTE_ONLY V3 route when
+        adapters are unconfigured, keeps QUOTE_ONLY visible in top_opportunities, exposes /api/contract/v3-adapter-artifact,
+        and switches to V3 immediately once adapter addresses are persisted via POST /api/settings."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        def fake_mixed_v3_v2_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            v3_exec_st = "EXECUTABLE" if (config.is_v3_adapter_configured("Uniswap_V3", 42161) and config.is_v3_adapter_configured("PancakeSwap_V3", 42161)) else "QUOTE_ONLY"
+            if pair == "WETH/USDC":
+                return {
+                    # Higher V3 spread (+2.5%, 0.05% fee)
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 2950.0, "base_reserve": 5000.0, "quote_reserve": 14_750_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": v3_exec_st, "source": "on-chain-rpc"},
+                    "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3025.0, "base_reserve": 5000.0, "quote_reserve": 15_125_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": v3_exec_st, "source": "on-chain-rpc"},
+                    # Solid V2 spread (+1.0%)
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2985.0, "base_reserve": 5000.0, "quote_reserve": 14_925_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3015.0, "base_reserve": 5000.0, "quote_reserve": 15_075_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            return {}
+
+        uni_v3_cfg = config.CHAIN_REGISTRY[42161]["v3_protocols"]["Uniswap_V3"]
+        cake_v3_cfg = config.CHAIN_REGISTRY[42161]["v3_protocols"]["PancakeSwap_V3"]
+        orig_uni_adapter = uni_v3_cfg.get("adapter_address", "")
+        orig_cake_adapter = cake_v3_cfg.get("adapter_address", "")
+        orig_uni_router = config.CHAIN_REGISTRY[42161]["routers"]["Uniswap_V3"]
+        orig_cake_router = config.CHAIN_REGISTRY[42161]["routers"]["PancakeSwap_V3"]
+
+        try:
+            with patch.dict(os.environ, {"UNISWAP_V3_ADAPTER_ADDRESS": "", "PANCAKESWAP_V3_ADAPTER_ADDRESS": ""}):
+                uni_v3_cfg["adapter_address"] = ""
+                cake_v3_cfg["adapter_address"] = ""
+
+                with patch("arbitrage.get_all_dex_quotes", side_effect=fake_mixed_v3_v2_quotes), \
+                     patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+                    mkt = arbitrage.analyze_market(custom_amount=10.0, chain_id=42161, trading_mode="LIVE")
+
+                self.assertIsNotNone(mkt)
+                # Best route MUST be EXECUTABLE V2, NEVER QUOTE_ONLY V3
+                self.assertEqual(mkt["best_route"]["execution_status"], "EXECUTABLE")
+                self.assertEqual(mkt["best_route"]["buy_dex"], "Uniswap_V2")
+                self.assertEqual(mkt["best_route"]["sell_dex"], "SushiSwap_V2")
+                # top_opportunities still displays the QUOTE_ONLY V3 route for price discovery
+                top_statuses = {f"{o['buy_dex']}->{o['sell_dex']}": o.get("execution_status") for o in mkt["top_opportunities"]}
+                self.assertEqual(top_statuses.get("Uniswap_V3->PancakeSwap_V3"), "QUOTE_ONLY")
+
+                # Verify /api/contract/v3-adapter-artifact returns compiled ABI, bytecode, and Arbitrum constructor presets
+                client, hdrs = self._login_client(self.uid1, "alice_step5")
+                art_res = client.get("/api/contract/v3-adapter-artifact?chain_id=42161")
+                self.assertEqual(art_res.status_code, 200)
+                art_json = art_res.get_json()
+                self.assertTrue(art_json["success"])
+                self.assertEqual(art_json["contractName"], "V3ToV2RouterAdapter")
+                self.assertTrue(art_json["bytecode"].startswith("0x"))
+                self.assertIsInstance(art_json["abi"], list)
+                self.assertEqual(art_json["constructor_presets"]["Uniswap_V3"]["v3Router"], "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45")
+                self.assertEqual(art_json["constructor_presets"]["Uniswap_V3"]["quoterV2"], "0x61fFE014bA17989E743c5F6cB21bF9697530B21e")
+                self.assertTrue(art_json["constructor_presets"]["Uniswap_V3"]["isSwapRouter02"])
+                self.assertEqual(art_json["constructor_presets"]["PancakeSwap_V3"]["v3Router"], "0x1b81D678ffb9C0263b24A97847620C99d213eB14")
+                self.assertEqual(art_json["constructor_presets"]["PancakeSwap_V3"]["quoterV2"], "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997")
+                self.assertFalse(art_json["constructor_presets"]["PancakeSwap_V3"]["isSwapRouter02"])
+
+                # Persist adapter addresses via POST /api/settings -> is_v3_adapter_configured flips True immediately
+                uni_adp = "0x1111111111111111111111111111111111111111"
+                cake_adp = "0x2222222222222222222222222222222222222222"
+                set_res = client.post("/api/settings", json={
+                    "chain_id": 42161,
+                    "UNISWAP_V3_ADAPTER_ADDRESS": uni_adp,
+                    "PANCAKESWAP_V3_ADAPTER_ADDRESS": cake_adp,
+                }, headers=hdrs)
+                self.assertEqual(set_res.status_code, 200)
+                set_json = set_res.get_json()
+                self.assertTrue(set_json["success"])
+                self.assertEqual(set_json["settings"]["uniswap_v3_adapter_address"], uni_adp)
+                self.assertEqual(set_json["settings"]["pancakeswap_v3_adapter_address"], cake_adp)
+                self.assertTrue(config.is_v3_adapter_configured(42161, "Uniswap_V3"))
+                self.assertTrue(config.is_v3_adapter_configured(42161, "PancakeSwap_V3"))
+
+                # Re-running analyze_market() now selects the higher-profit EXECUTABLE V3 route
+                arbitrage._MARKET_CACHE.clear()
+                with patch("arbitrage.get_all_dex_quotes", side_effect=fake_mixed_v3_v2_quotes), \
+                     patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+                    mkt_after = arbitrage.analyze_market(custom_amount=10.0, chain_id=42161, trading_mode="LIVE")
+                self.assertEqual(mkt_after["best_route"]["buy_dex"], "Uniswap_V3")
+                self.assertEqual(mkt_after["best_route"]["sell_dex"], "PancakeSwap_V3")
+                self.assertEqual(mkt_after["best_route"]["execution_status"], "EXECUTABLE")
+        finally:
+            uni_v3_cfg["adapter_address"] = orig_uni_adapter
+            cake_v3_cfg["adapter_address"] = orig_cake_adapter
+            config.CHAIN_REGISTRY[42161]["routers"]["Uniswap_V3"] = orig_uni_router
+            config.CHAIN_REGISTRY[42161]["routers"]["PancakeSwap_V3"] = orig_cake_router
+            os.environ.pop("UNISWAP_V3_ADAPTER_ADDRESS", None)
+            os.environ.pop("PANCAKESWAP_V3_ADAPTER_ADDRESS", None)
+
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        for el_id in ('id="cfgUniswapV3AdapterAddress"', 'id="cfgPancakeV3AdapterAddress"', 'id="btnDeployUniswapV3Adapter"', 'id="btnDeployPancakeV3Adapter"', 'id="btnExecuteManual"'):
+            self.assertIn(el_id, html_src)
+        for js_tok in ("deployV3AdapterWithMetaMask", "/api/contract/v3-adapter-artifact", "Deploy V3 Adapter in Settings to execute V3 routes"):
+            self.assertIn(js_tok, js_src)
 
 
 if __name__ == "__main__":

@@ -64,7 +64,7 @@ contract V3ToV2RouterAdapter {
     address public immutable v3Router;
     address public immutable quoterV2;
     uint24 public immutable defaultFee;
-    bool public immutable usesDeadlineParam;
+    bool public immutable isSwapRouter02;
 
     uint24[3] public feeTiers = [uint24(100), uint24(500), uint24(3000)];
     mapping(bytes32 => uint24) public pairFeeOverrides;
@@ -86,15 +86,14 @@ contract V3ToV2RouterAdapter {
     constructor(
         address _v3Router,
         address _quoterV2,
-        uint24 _defaultFee,
-        bool _usesDeadlineParam
+        bool _isSwapRouter02
     ) {
         if (_v3Router == address(0) || _quoterV2 == address(0)) revert ZeroAddress();
         owner = msg.sender;
         v3Router = _v3Router;
         quoterV2 = _quoterV2;
-        defaultFee = _defaultFee > 0 ? _defaultFee : uint24(500);
-        usesDeadlineParam = _usesDeadlineParam;
+        defaultFee = uint24(500);
+        isSwapRouter02 = _isSwapRouter02;
     }
 
     function setPairFee(address tokenA, address tokenB, uint24 fee) external onlyOwner {
@@ -146,7 +145,19 @@ contract V3ToV2RouterAdapter {
             _safeApprove(IERC20V3Adapter(tokenIn), v3Router, hopIn);
 
             uint256 hopOut;
-            if (usesDeadlineParam) {
+            if (isSwapRouter02) {
+                hopOut = IV3SwapRouter02(v3Router).exactInputSingle(
+                    IV3SwapRouter02.ExactInputSingleParams({
+                        tokenIn: tokenIn,
+                        tokenOut: tokenOut,
+                        fee: fee,
+                        recipient: recipient,
+                        amountIn: hopIn,
+                        amountOutMinimum: minHopOut,
+                        sqrtPriceLimitX96: 0
+                    })
+                );
+            } else {
                 hopOut = IPancakeV3SwapRouter(v3Router).exactInputSingle(
                     IPancakeV3SwapRouter.ExactInputSingleParams({
                         tokenIn: tokenIn,
@@ -154,18 +165,6 @@ contract V3ToV2RouterAdapter {
                         fee: fee,
                         recipient: recipient,
                         deadline: deadline,
-                        amountIn: hopIn,
-                        amountOutMinimum: minHopOut,
-                        sqrtPriceLimitX96: 0
-                    })
-                );
-            } else {
-                hopOut = IV3SwapRouter02(v3Router).exactInputSingle(
-                    IV3SwapRouter02.ExactInputSingleParams({
-                        tokenIn: tokenIn,
-                        tokenOut: tokenOut,
-                        fee: fee,
-                        recipient: recipient,
                         amountIn: hopIn,
                         amountOutMinimum: minHopOut,
                         sqrtPriceLimitX96: 0

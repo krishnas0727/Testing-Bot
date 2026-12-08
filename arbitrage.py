@@ -678,7 +678,10 @@ def _evaluate_single_pair(
         })
 
     opportunities.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
-    best = opportunities[0]
+    best = next(
+        (opp for opp in opportunities if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+        opportunities[0],
+    )
     return {
         "best_route": best,
         "opportunities": opportunities,
@@ -810,9 +813,19 @@ def compute_triangular_opportunities(
         net_pct = (net_p / trade_amount) * 100.0
         opt_tri_amt, opt_tri_net = _best_tri_size(q1, q2, q3, reverse_leg3, cap_for_opt, tri_gas, fee_pct)
         is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
+        tri_exec_status = (
+            "QUOTE_ONLY"
+            if any(
+                q.get("execution_status") == "QUOTE_ONLY"
+                or (config.is_v3_dex(dx, chain_id=chain_id) and not config.is_v3_adapter_configured(dx, chain_id=chain_id))
+                for dx, q in ((d1, q1), (d2, q2), (d3, q3))
+            )
+            else "EXECUTABLE"
+        )
         results.append({
             "route_type": "TRIANGULAR",
             "is_triangular": True,
+            "execution_status": tri_exec_status,
             "token_pair": token_pair,
             "underlying_pair": underlying_pair,
             "eth_path": eth_path,
@@ -1100,7 +1113,10 @@ def analyze_market(
                 eth_prices_seen.append(ep)
 
         all_opps.sort(key=lambda x: (x["net_profit_usdt"], x.get("min_output_usdt", 0.0)), reverse=True)
-        best = all_opps[0]
+        best = next(
+            (opp for opp in all_opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+            all_opps[0],
+        )
         winning_pair = best.get("token_pair", active_symbol)
         winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
         resolved_eth = round(sum(eth_prices_seen) / len(eth_prices_seen), 2) if eth_prices_seen else winning_res.get("eth_price_usdt", 3000.0)
@@ -1122,6 +1138,22 @@ def analyze_market(
             key=lambda x: (x["net_profit_usdt"], x.get("spread_pct", 0.0)),
             reverse=True,
         )[:10]
+        # Attach execution_status dynamically if quotes missed it (e.g., unit mocks injecting V3 names)
+        for opp_item in all_opps:
+            if "execution_status" not in opp_item:
+                bd = str(opp_item.get("buy_dex") or "")
+                sd = str(opp_item.get("sell_dex") or "")
+                is_qo = (
+                    (config.is_v3_dex(bd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(bd, chain_id=chain_id_val))
+                    or (config.is_v3_dex(sd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sd, chain_id=chain_id_val))
+                )
+                opp_item["execution_status"] = "QUOTE_ONLY" if is_qo else "EXECUTABLE"
+        best = next(
+            (opp for opp in all_opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+            all_opps[0],
+        )
+        winning_pair = best.get("token_pair", active_symbol)
+        winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
 
         enriched_dex_prices = enrich_dex_prices_for_chain(
             chain_id=chain_id_val,

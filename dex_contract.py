@@ -504,13 +504,8 @@ TREASURY_ABI = [
 ]
 
 
-def load_dex_arbitrage_artifact(artifact_path: Optional[str] = None) -> Dict[str, Any]:
-    """Load compiled DexArbitrage.sol ABI and bytecode from build/DexArbitrage.json."""
-    target = artifact_path or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "build",
-        "DexArbitrage.json",
-    )
+def _load_compiled_artifact(target: str, default_name: str) -> Dict[str, Any]:
+    """Load and validate compiled Solidity JSON artifact."""
     if not os.path.isfile(target):
         raise FileNotFoundError(
             f"Compiled artifact not found at {target}. Run: python scripts/compile_contract.py"
@@ -528,9 +523,32 @@ def load_dex_arbitrage_artifact(artifact_path: Optional[str] = None) -> Dict[str
         bytecode = f"0x{bytecode}"
 
     return {
-        "contractName": str(data.get("contractName") or "DexArbitrage"),
+        "contractName": str(data.get("contractName") or default_name),
         "compilerVersion": str(data.get("compilerVersion") or ""),
         "sourceHash": str(data.get("sourceHash") or ""),
         "abi": abi,
         "bytecode": bytecode,
     }
+
+
+def load_dex_arbitrage_artifact(artifact_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load compiled DexArbitrage.sol ABI and bytecode from build/DexArbitrage.json."""
+    target = artifact_path or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "build",
+        "DexArbitrage.json",
+    )
+    return _load_compiled_artifact(target, "DexArbitrage")
+
+
+def load_v3_adapter_artifact(artifact_path: Optional[str] = None) -> Dict[str, Any]:
+    """Load compiled V3ToV2RouterAdapter.sol ABI and bytecode from build/V3ToV2RouterAdapter.json."""
+    target = artifact_path or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "build",
+        "V3ToV2RouterAdapter.json",
+    )
+    if not os.path.isfile(target) and artifact_path is None:
+        from scripts.compile_contract import compile_v3_adapter
+        return compile_v3_adapter()
+    return _load_compiled_artifact(target, "V3ToV2RouterAdapter")

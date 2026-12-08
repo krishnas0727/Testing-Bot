@@ -2733,6 +2733,48 @@ def contract_artifact_api():
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
+@app.route("/api/contract/v3-adapter-artifact", methods=["GET"])
+@require_user_auth
+def v3_adapter_artifact_api():
+    """Return compiled V3ToV2RouterAdapter.sol ABI, bytecode, and Arbitrum constructor presets."""
+    try:
+        from dex_contract import load_v3_adapter_artifact
+        artifact = load_v3_adapter_artifact()
+        cid_raw = request.args.get("chain_id")
+        try:
+            cid = int(cid_raw) if cid_raw is not None else 42161
+        except (TypeError, ValueError):
+            cid = 42161
+        v3_map = config.CHAIN_REGISTRY.get(cid, {}).get("v3_protocols") or config.CHAIN_REGISTRY.get(42161, {}).get("v3_protocols") or {}
+        uni_v3 = v3_map.get("Uniswap_V3", {})
+        cake_v3 = v3_map.get("PancakeSwap_V3", {})
+        return jsonify({
+            "success": True,
+            "contractName": artifact["contractName"],
+            "compilerVersion": artifact.get("compilerVersion", ""),
+            "sourceHash": artifact.get("sourceHash", ""),
+            "abi": artifact["abi"],
+            "bytecode": artifact["bytecode"],
+            "chain_id": cid,
+            "constructor_presets": {
+                "Uniswap_V3": {
+                    "v3Router": str(uni_v3.get("swap_router") or "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45"),
+                    "quoterV2": str(uni_v3.get("quoter_v2") or "0x61fFE014bA17989E743c5F6cB21bF9697530B21e"),
+                    "isSwapRouter02": True,
+                },
+                "PancakeSwap_V3": {
+                    "v3Router": str(cake_v3.get("swap_router") or "0x1b81D678ffb9C0263b24A97847620C99d213eB14"),
+                    "quoterV2": str(cake_v3.get("quoter_v2") or "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997"),
+                    "isSwapRouter02": False,
+                },
+            },
+        })
+    except FileNotFoundError as exc:
+        return jsonify({"success": False, "message": str(exc)}), 503
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+
 def _sanitize_rpc_url(url: str) -> str:
     """Strip credentials, API-key paths, and query strings from RPC URLs before exposure."""
     raw = str(url or "").strip()
@@ -2838,6 +2880,8 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "wallet_address": str(user_settings.get("wallet_address", "")),
         "contract_address": resolved_contract,
         "contract_addresses": user_settings.get("contract_addresses", {}),
+        "uniswap_v3_adapter_address": str(user_settings.get("uniswap_v3_adapter_address") or config.resolve_v3_adapter_address("Uniswap_V3", chain_id=cid) or ""),
+        "pancakeswap_v3_adapter_address": str(user_settings.get("pancakeswap_v3_adapter_address") or config.resolve_v3_adapter_address("PancakeSwap_V3", chain_id=cid) or ""),
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
         "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
@@ -2988,6 +3032,53 @@ def settings_api():
                 clean_contract = str(data["contract_address"] or "").strip()
                 save_bot_setting("contract_address", clean_contract, user_id=uid)
                 save_user_contract_address(target_cid, clean_contract, user_id=uid)
+
+            v3_adapter_specs = (
+                ("uniswap_v3_adapter_address", "UNISWAP_V3_ADAPTER_ADDRESS", "Uniswap_V3"),
+                ("pancakeswap_v3_adapter_address", "PANCAKESWAP_V3_ADAPTER_ADDRESS", "PancakeSwap_V3"),
+            )
+            v3_changed = False
+            for low_k, env_k, dex_k in v3_adapter_specs:
+                if low_k in data or env_k in data:
+                    raw_adapter = str(data[low_k] if low_k in data else data[env_k] or "").strip()
+                    if raw_adapter and not config.is_valid_ethereum_address(raw_adapter):
+                        return jsonify({"success": False, "message": f"Invalid {env_k}: must be a valid 42-char 0x address."}), 400
+                    save_bot_setting(low_k, raw_adapter, user_id=uid)
+                    os.environ[env_k] = raw_adapter
+                    u_after_v3 = load_all_bot_settings(user_id=uid)
+                    target_v3_cid = int(u_after_v3.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+                    for apply_cid in {target_v3_cid, 42161}:
+                        v3_map = config.CHAIN_REGISTRY.get(apply_cid, {}).get("v3_protocols") or {}
+                        if dex_k in v3_map:
+                            v3_map[dex_k]["adapter_address"] = raw_adapter
+                            config.CHAIN_REGISTRY[apply_cid]["routers"][dex_k] = raw_adapter or v3_map[dex_k].get("swap_router", "")
+                    if "pytest" not in sys.modules:
+                        env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+                        if os.path.isfile(env_path):
+                            try:
+                                with open(env_path, "r", encoding="utf-8") as ef:
+                                    env_lines = ef.read().splitlines()
+                                updated_env = False
+                                new_lines = []
+                                for line in env_lines:
+                                    if line.strip().startswith(f"{env_k}="):
+                                        new_lines.append(f"{env_k}={raw_adapter}")
+                                        updated_env = True
+                                    else:
+                                        new_lines.append(line)
+                                if not updated_env:
+                                    new_lines.append(f"{env_k}={raw_adapter}")
+                                with open(env_path, "w", encoding="utf-8") as ef:
+                                    ef.write("\n".join(new_lines) + "\n")
+                            except Exception:
+                                pass
+                    v3_changed = True
+            if v3_changed:
+                try:
+                    import arbitrage as _arb_mod
+                    _arb_mod._MARKET_CACHE.clear()
+                except Exception:
+                    pass
 
             if "pair_mode" in data and str(data["pair_mode"]).strip().lower() in ("auto", "manual"):
                 pm_val = str(data["pair_mode"]).strip().lower()

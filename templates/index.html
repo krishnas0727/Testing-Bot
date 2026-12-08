@@ -813,7 +813,7 @@
                 <!-- 1-ROW RESPONSIVE ACTION BUTTONS -->
                 <div class="action-btn-group" style="margin-top:16px; display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:8px;">
                     <button class="btn btn-secondary" style="width:100%; padding:9px 4px; font-size:12px; justify-content:center;" onclick="simulateCurrentTrade()">🔬 Simulate</button>
-                    <button class="btn btn-primary" style="width:100%; padding:9px 4px; font-size:12px; justify-content:center;" onclick="executeCurrentTrade()">⚡ Atomic</button>
+                    <button id="btnExecuteManual" class="btn btn-primary" style="width:100%; padding:9px 4px; font-size:12px; justify-content:center;" onclick="executeCurrentTrade()">⚡ Atomic</button>
                     <button id="btnMetaMaskDirect" class="btn" style="width:100%; padding:9px 4px; font-size:12px; background:#f97316; color:#fff; font-weight:700; border:none; display:inline-flex; align-items:center; justify-content:center; gap:4px; cursor:pointer;" onclick="executeMetaMaskOnChainTrade()">🦊 MetaMask</button>
                 </div>
 
@@ -1013,7 +1013,7 @@
 
                     <div style="margin-top:24px; display:flex; gap:12px;">
                         <button class="btn btn-secondary" style="flex:1;" onclick="simulateCurrentTrade()">🔬 Test Simulation</button>
-                        <button class="btn btn-primary" style="flex:1;" onclick="executeCurrentTrade()">⚡ Execute Arbitrage</button>
+                        <button id="btnExecuteSimTab" class="btn btn-primary" style="flex:1;" onclick="executeCurrentTrade()">⚡ Execute Arbitrage</button>
                     </div>
                 </div>
             </div>
@@ -1333,6 +1333,24 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                                 <button type="button" id="btnDeployContractMetaMask" class="btn btn-secondary" onclick="deployContractWithMetaMask()" style="white-space:nowrap;">Deploy Contract (MetaMask)</button>
                             </div>
                             <small id="cfgDeployContractStatus" style="color:var(--text-muted); font-size:11px;">Stored per chain ID so switching Mainnets keeps each deployed contract address.</small>
+                        </div>
+
+                        <div class="form-group">
+                            <label>UNISWAP_V3_ADAPTER_ADDRESS (V3ToV2RouterAdapter)</label>
+                            <div style="display:flex; gap:8px;">
+                                <input type="text" id="cfgUniswapV3AdapterAddress" class="form-control" placeholder="0x... (Uniswap V3 Adapter address on Arbitrum 42161)">
+                                <button type="button" id="btnDeployUniswapV3Adapter" class="btn btn-secondary" onclick="deployV3AdapterWithMetaMask('Uniswap_V3')" style="white-space:nowrap;">Deploy via MetaMask</button>
+                            </div>
+                            <small id="cfgUniswapV3AdapterStatus" style="color:var(--text-muted); font-size:11px;">Uses SwapRouter02 (0x68b3...Fc45) &amp; QuoterV2 (0x61fF...B21e), isSwapRouter02=true.</small>
+                        </div>
+
+                        <div class="form-group">
+                            <label>PANCAKESWAP_V3_ADAPTER_ADDRESS (V3ToV2RouterAdapter)</label>
+                            <div style="display:flex; gap:8px;">
+                                <input type="text" id="cfgPancakeV3AdapterAddress" class="form-control" placeholder="0x... (PancakeSwap V3 Adapter address on Arbitrum 42161)">
+                                <button type="button" id="btnDeployPancakeV3Adapter" class="btn btn-secondary" onclick="deployV3AdapterWithMetaMask('PancakeSwap_V3')" style="white-space:nowrap;">Deploy via MetaMask</button>
+                            </div>
+                            <small id="cfgPancakeV3AdapterStatus" style="color:var(--text-muted); font-size:11px;">Uses Pancake V3 SwapRouter (0x1b81...3eB14) &amp; QuoterV2 (0xB048...5997), isSwapRouter02=false.</small>
                         </div>
                     </div>
 
@@ -1662,6 +1680,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=3.6"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=3.7"></script>
 </body>
 </html>

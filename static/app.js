@@ -1939,6 +1939,16 @@ function updateDashboardUI(payload) {
         best
     );
 
+    const bestIsQuoteOnly = Boolean(best && best.execution_status === "QUOTE_ONLY");
+    ["btnExecuteManual", "btnExecuteSimTab", "btnMetaMaskDirect"].forEach(btnId => {
+        const el = document.getElementById(btnId);
+        if (!el) return;
+        el.disabled = bestIsQuoteOnly;
+        el.style.opacity = bestIsQuoteOnly ? "0.45" : "1";
+        el.style.cursor = bestIsQuoteOnly ? "not-allowed" : "pointer";
+        el.title = bestIsQuoteOnly ? "Deploy V3 Adapter in Settings to execute V3 routes" : "";
+    });
+
     // 6. Dynamic Multi-DEX Pool Cards, Comparison Matrix & Multi-Segment Liquidity Depth Ratio Gauge
     const activeChainInfo = SUPPORTED_CHAINS[activeChainId] || { short: "Base L2" };
     const activeOnlyDexes = orderedDexes.filter(d => d.status === "ACTIVE" && d.spot_price > 0);
@@ -2912,6 +2922,8 @@ async function loadSettings() {
         setValue("cfgRpcUrl", s.rpc_url);
         setValue("cfgWalletAddress", s.wallet_address);
         setValue("cfgContractAddress", s.contract_address);
+        setValue("cfgUniswapV3AdapterAddress", s.uniswap_v3_adapter_address || "");
+        setValue("cfgPancakeV3AdapterAddress", s.pancakeswap_v3_adapter_address || "");
         setValue("cfgTradeAmount", s.trade_amount);
         setValue("cfgMinProfit", s.min_profit);
         setValue("cfgSlippage", s.slippage_pct);
@@ -3194,6 +3206,8 @@ async function saveSettings(event) {
         rpc_url: document.getElementById("cfgRpcUrl").value,
         wallet_address: document.getElementById("cfgWalletAddress").value,
         contract_address: document.getElementById("cfgContractAddress").value,
+        uniswap_v3_adapter_address: (document.getElementById("cfgUniswapV3AdapterAddress")?.value || "").trim(),
+        pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
         trade_amount: parseFloat(document.getElementById("cfgTradeAmount").value),
         min_profit: parseFloat(document.getElementById("cfgMinProfit").value),
         slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
@@ -4875,8 +4889,9 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
             bestRoute.buy_dex === buyDex &&
             bestRoute.sell_dex === sellDex
         );
+        const isQuoteOnly = opp.execution_status === "QUOTE_ONLY";
         const profColor = netP > 0 ? "var(--profit-color)" : "var(--text-muted)";
-        const borderStyle = isCurrent ? "1px solid #38bdf8" : (isTri ? "1px solid rgba(192,132,252,0.35)" : "1px solid rgba(148,163,184,0.18)");
+        const borderStyle = isCurrent ? "1px solid #38bdf8" : (isQuoteOnly ? "1px solid rgba(245,158,11,0.35)" : (isTri ? "1px solid rgba(192,132,252,0.35)" : "1px solid rgba(148,163,184,0.18)"));
         const bgStyle = isCurrent ? "rgba(56,189,248,0.12)" : (isTri ? "rgba(192,132,252,0.08)" : "rgba(30,41,59,0.5)");
         const targetPair = isTri ? (opp.underlying_pair || "WETH/USDT") : pair;
         const routeLabel = isTri
@@ -4885,16 +4900,24 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
         const typeTag = isTri
             ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:9px; padding:1px 4px;">3-HOP</span>`
             : "";
+        const qoTag = isQuoteOnly
+            ? `<span class="badge badge-yellow" style="font-size:9px; padding:1px 4px;" title="Deploy V3 Adapter in Settings to execute V3 routes">QUOTE_ONLY</span>`
+            : "";
         const recAmt = Number(opp.recommended_amount_usdt || opp.optimal_trade_amount || 0);
         const recChip = recAmt > 0
             ? `<span style="color:#38bdf8; font-size:10px; background:rgba(56,189,248,0.12); padding:1px 5px; border-radius:4px;">Rec $${recAmt.toFixed(2)}</span>`
             : "";
+        const execBtnHtml = isQuoteOnly
+            ? `<button type="button" disabled title="Deploy V3 Adapter in Settings to execute V3 routes" onclick="event.stopPropagation();" style="padding:2px 6px; font-size:10px; border-radius:4px; background:#334155; color:#94a3b8; border:1px solid #475569; opacity:0.55; cursor:not-allowed;">Execute</button>`
+            : `<button type="button" onclick="event.stopPropagation(); executeOpportunityRow('${targetPair}', '${isTri ? '' : buyDex}', '${isTri ? '' : sellDex}')" style="padding:2px 6px; font-size:10px; border-radius:4px; background:rgba(34,197,94,0.2); color:#22c55e; border:1px solid rgba(34,197,94,0.45); cursor:pointer;">Execute</button>`;
+        const rowTitleAttr = isQuoteOnly ? ` title="Deploy V3 Adapter in Settings to execute V3 routes"` : "";
         return `
-            <div onclick="selectOpportunity('${targetPair}', '${isTri ? '' : buyDex}', '${isTri ? '' : sellDex}')"
-                 style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; border:${borderStyle}; background:${bgStyle}; cursor:pointer; font-size:11px;">
+            <div onclick="selectOpportunity('${targetPair}', '${isTri ? '' : buyDex}', '${isTri ? '' : sellDex}')"${rowTitleAttr}
+                 style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 8px; border-radius:5px; border:${borderStyle}; background:${bgStyle}; cursor:pointer; font-size:11px; ${isQuoteOnly ? 'opacity:0.72;' : ''}">
                 <div style="display:flex; align-items:center; gap:6px; min-width:0;">
                     <span style="color:var(--text-muted); font-weight:700;">#${idx + 1}</span>
                     ${typeTag}
+                    ${qoTag}
                     <strong style="color:var(--text-bright); flex-shrink:0;">${pair}</strong>
                     <span style="color:var(--accent-cyan); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${routeLabel}</span>
                 </div>
@@ -4902,6 +4925,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
                     ${recChip}
                     <span style="color:${profColor}; font-weight:700;">${netP >= 0 ? "+" : ""}$${netP.toFixed(4)}</span>
                     <span style="color:var(--text-muted); font-size:10px;">(${spreadPct >= 0 ? "+" : ""}${spreadPct.toFixed(2)}%)</span>
+                    ${execBtnHtml}
                 </div>
             </div>
         `;
@@ -4910,6 +4934,11 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
 
 async function selectOpportunity(pair, buyDex, sellDex) {
     return quickSwitchPair(pair, buyDex, sellDex);
+}
+
+async function executeOpportunityRow(pair, buyDex, sellDex) {
+    await selectOpportunity(pair, buyDex, sellDex);
+    await executeCurrentTrade();
 }
 
 async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
@@ -6067,6 +6096,91 @@ async function deployContractWithMetaMask() {
         if (btn) {
             btn.disabled = false;
             btn.innerText = "Deploy Contract (MetaMask)";
+        }
+    }
+}
+
+async function deployV3AdapterWithMetaMask(protocolName) {
+    if (!metamaskAccount) {
+        showToast("Please connect your MetaMask wallet first.", "warning");
+        showMetaMaskModal();
+        return;
+    }
+    const isUni = protocolName === "Uniswap_V3";
+    const inputId = isUni ? "cfgUniswapV3AdapterAddress" : "cfgPancakeV3AdapterAddress";
+    const statusId = isUni ? "cfgUniswapV3AdapterStatus" : "cfgPancakeV3AdapterStatus";
+    const btnId = isUni ? "btnDeployUniswapV3Adapter" : "btnDeployPancakeV3Adapter";
+    const settingKey = isUni ? "uniswap_v3_adapter_address" : "pancakeswap_v3_adapter_address";
+    const targetChainId = Number(document.getElementById("cfgChainId")?.value || currentSelectedChainId || 42161);
+    const chainInfo = SUPPORTED_CHAINS[targetChainId] || { name: `Chain ${targetChainId}`, short: `ID ${targetChainId}` };
+    const statusEl = document.getElementById(statusId);
+    const btn = document.getElementById(btnId);
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Deploying...";
+    }
+    if (statusEl) {
+        statusEl.textContent = `Fetching compiled V3ToV2RouterAdapter artifact for ${protocolName}...`;
+        statusEl.style.color = "var(--text-secondary)";
+    }
+
+    try {
+        const currentMmCid = metamaskChainId ? parseInt(metamaskChainId, 16) : null;
+        if (currentMmCid !== targetChainId) {
+            const switched = await requestSwitchNetwork(targetChainId);
+            if (!switched) throw new Error(`Please switch MetaMask to ${chainInfo.name}.`);
+        }
+
+        const artRes = await fetch(`/api/contract/v3-adapter-artifact?chain_id=${encodeURIComponent(targetChainId)}`);
+        const art = await artRes.json();
+        if (!artRes.ok || !art.success || !art.abi || !art.bytecode) {
+            throw new Error(art.message || "Failed to load V3ToV2RouterAdapter artifact.");
+        }
+
+        const preset = (art.constructor_presets && art.constructor_presets[protocolName]) || (
+            isUni
+                ? { v3Router: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45", quoterV2: "0x61fFE014bA17989E743c5F6cB21bF9697530B21e", isSwapRouter02: true }
+                : { v3Router: "0x1b81D678ffb9C0263b24A97847620C99d213eB14", quoterV2: "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997", isSwapRouter02: false }
+        );
+
+        const signer = await getOrRefreshSigner(targetChainId);
+        showToast(`Confirm ${protocolName} V3ToV2RouterAdapter deploy on ${chainInfo.short} in MetaMask...`, "info");
+        if (statusEl) statusEl.textContent = "Awaiting MetaMask deployment signature...";
+
+        const factory = new ethers.ContractFactory(art.abi, art.bytecode, signer);
+        const deployed = await factory.deploy(preset.v3Router, preset.quoterV2, Boolean(preset.isSwapRouter02));
+        if (statusEl) statusEl.textContent = "Deployment submitted. Waiting for block confirmation...";
+        await deployed.waitForDeployment();
+        const deployedAddr = await deployed.getAddress();
+
+        setValue(inputId, deployedAddr);
+        await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                chain_id: targetChainId,
+                [settingKey]: deployedAddr,
+            })
+        });
+        if (statusEl) {
+            statusEl.textContent = `Deployed on ${chainInfo.name}: ${deployedAddr}`;
+            statusEl.style.color = "var(--profit-color)";
+        }
+        showToast(`${protocolName} adapter deployed: ${deployedAddr.slice(0, 8)}...`, "success");
+        if (typeof loadSettings === "function") loadSettings();
+        fetchMarketData();
+    } catch (err) {
+        const msg = err?.shortMessage || err?.reason || err?.message || String(err);
+        if (statusEl) {
+            statusEl.textContent = `Deploy failed: ${msg}`;
+            statusEl.style.color = "var(--loss-color)";
+        }
+        showToast(`V3 Adapter deploy failed: ${msg}`, "error");
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerText = "Deploy via MetaMask";
         }
     }
 }

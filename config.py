@@ -737,9 +737,18 @@ def resolve_v3_adapter_address(dex_name: str, chain_id: Optional[int] = None) ->
     return ""
 
 
-def is_v3_adapter_configured(dex_name: str, chain_id: Optional[int] = None) -> bool:
-    """Return True if a V3 protocol has a valid V2-compatible router adapter configured for atomic execution."""
-    return bool(resolve_v3_adapter_address(dex_name, chain_id=chain_id))
+def is_v3_adapter_configured(dex_name: Any, chain_id: Optional[Any] = None) -> bool:
+    """Return True if a V3 protocol has a valid V2-compatible router adapter configured for atomic execution.
+
+    Supports both is_v3_adapter_configured(dex_name, chain_id=42161) and
+    is_v3_adapter_configured(42161, dex_name).
+    """
+    if isinstance(dex_name, int) and isinstance(chain_id, str):
+        dex_name, chain_id = chain_id, dex_name
+    elif isinstance(dex_name, int) and chain_id is None:
+        v3_map = CHAIN_REGISTRY.get(dex_name, {}).get("v3_protocols") or {}
+        return bool(v3_map) and all(bool(resolve_v3_adapter_address(d, chain_id=dex_name)) for d in v3_map)
+    return bool(resolve_v3_adapter_address(str(dex_name), chain_id=chain_id))
 
 
 def validate_all_chain_configurations() -> Dict[int, Dict[str, Any]]:
