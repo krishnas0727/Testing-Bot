@@ -1269,28 +1269,19 @@ def market_api():
         effective_sym = (market.get("best_route") or {}).get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"]
         chain_info_resp = config.CHAIN_REGISTRY.get(target_cid, {})
         chain_dexes = list(chain_info_resp.get("dexes") or config.SUPPORTED_DEXES)
-        chain_routers_resp = chain_info_resp.get("routers") or {}
-        chain_factories_resp = chain_info_resp.get("factories") or {}
         reserves_map = market.get("reserves") or {}
-        dex_prices_map = market.get("dex_prices")
-        if not dex_prices_map:
-            dex_prices_map = {}
-            ordered_d = chain_dexes + [d for d in prices.keys() if d not in chain_dexes]
-            for dex in ordered_d:
-                if dex in prices or dex in reserves_map:
-                    r_item = reserves_map.get(dex) or {}
-                    spot_v = float(prices.get(dex, 0.0))
-                    dex_prices_map[dex] = {
-                        "dex": dex,
-                        "label": dex.replace("_", " "),
-                        "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
-                        "base_reserve": float(r_item.get("base_reserve", 0.0)),
-                        "quote_reserve": float(r_item.get("quote_reserve", 0.0)),
-                        "source": r_item.get("source", "rpc"),
-                        "router": chain_routers_resp.get(dex, ""),
-                        "factory": chain_factories_resp.get(dex, ""),
-                    }
-        wallet_dex_list = list(dict.fromkeys(chain_dexes + list(prices.keys())))
+        dex_prices_map = market.get("dex_prices") or {}
+        if not dex_prices_map or len(dex_prices_map) < len(chain_dexes):
+            from arbitrage import enrich_dex_prices_for_chain
+            dex_prices_map = enrich_dex_prices_for_chain(
+                chain_id=target_cid,
+                active_symbol=effective_sym,
+                prices=prices,
+                reserves=reserves_map,
+                alt_fetch_amount=float(parsed_amount or user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
+                trading_mode=user_settings.get("trading_mode"),
+            )
+        wallet_dex_list = list(dict.fromkeys(chain_dexes + list(dex_prices_map.keys()) + list(prices.keys())))
         return jsonify({
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
@@ -1323,7 +1314,11 @@ def market_api():
                 "trading_mode": mode,
                 "eth_price_usdt": round(avg_eth_price, 2),
                 "wallet_status": {
-                    dex: {"connected": (dex in prices or dex in reserves_map), "source": reserves_map.get(dex, {}).get("source", "rpc")}
+                    dex: {
+                        "connected": bool(dex in prices or (dex_prices_map.get(dex) or {}).get("status") in ("ACTIVE", "ALT_PAIR")),
+                        "status": (dex_prices_map.get(dex) or {}).get("status", "ACTIVE" if dex in prices else "NO_POOL"),
+                        "source": (dex_prices_map.get(dex) or reserves_map.get(dex) or {}).get("source", "rpc"),
+                    }
                     for dex in wallet_dex_list
                 }
             },
@@ -1984,21 +1979,24 @@ def prices_api():
         p_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
         quotes = get_all_dex_quotes(trade_amt, base_sym, quote_sym, chain_id=active_chain_id, trading_mode=p_mode)
         chain_info = config.CHAIN_REGISTRY.get(active_chain_id, {})
-        chain_routers = chain_info.get("routers") or {}
-        chain_factories = chain_info.get("factories") or {}
-        dex_prices = {
+        from arbitrage import enrich_dex_prices_for_chain
+        raw_prices = {dex: q["spot_price"] for dex, q in quotes.items()}
+        raw_reserves = {
             dex: {
-                "dex": dex,
-                "label": dex.replace("_", " "),
-                "spot_price": round(float(q.get("spot_price", 0.0)), 6 if float(q.get("spot_price", 0.0)) < 10.0 else 4),
                 "base_reserve": float(q.get("base_reserve", 0.0)),
                 "quote_reserve": float(q.get("quote_reserve", 0.0)),
                 "source": q.get("source", "rpc"),
-                "router": chain_routers.get(dex, ""),
-                "factory": chain_factories.get(dex, ""),
             }
             for dex, q in quotes.items()
         }
+        dex_prices = enrich_dex_prices_for_chain(
+            chain_id=active_chain_id,
+            active_symbol=symbol_str,
+            prices=raw_prices,
+            reserves=raw_reserves,
+            alt_fetch_amount=trade_amt,
+            trading_mode=p_mode,
+        )
         now_iso = utc_now_iso()
         now_ms = utc_now_ms()
         return jsonify({

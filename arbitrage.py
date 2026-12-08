@@ -232,6 +232,110 @@ def calculate_dynamic_trade_amount(
 # MARKET SCANNER & PROFITABILITY GATES
 # ============================================================
 
+def enrich_dex_prices_for_chain(
+    chain_id: int,
+    active_symbol: str,
+    prices: Optional[Dict[str, float]] = None,
+    reserves: Optional[Dict[str, Dict[str, Any]]] = None,
+    quotes_by_pair: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
+    alt_fetch_amount: float = 10.0,
+    trading_mode: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Build complete dex_prices covering every configured DEX on chain_id.
+
+    Each DEX entry carries:
+      - status: 'ACTIVE' (has pool on active_symbol), 'ALT_PAIR' (pool on another supported pair), or 'NO_POOL'
+      - available_pair: pair string for the returned quote
+      - spot_price, base_reserve, quote_reserve, source, router, factory
+    """
+    prices = prices or {}
+    reserves = reserves or {}
+    quotes_by_pair = dict(quotes_by_pair or {})
+    chain_info = config.CHAIN_REGISTRY.get(chain_id, {})
+    chain_dexes = list(chain_info.get("dexes") or [])
+    routers = chain_info.get("routers") or {}
+    factories = chain_info.get("factories") or {}
+    supported_pairs = list(chain_info.get("supported_pairs") or chain_info.get("pairs") or [])
+
+    ordered_dexes = chain_dexes + [d for d in prices.keys() if d not in chain_dexes]
+    out: Dict[str, Dict[str, Any]] = {}
+    missing_dexes: List[str] = []
+
+    for dex in ordered_dexes:
+        r_item = reserves.get(dex) or {}
+        spot_v = float(prices.get(dex, 0.0) or 0.0)
+        if spot_v > 0:
+            out[dex] = {
+                "dex": dex,
+                "label": dex.replace("_", " "),
+                "status": "ACTIVE",
+                "available_pair": active_symbol,
+                "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
+                "base_reserve": float(r_item.get("base_reserve", 0.0)),
+                "quote_reserve": float(r_item.get("quote_reserve", 0.0)),
+                "source": r_item.get("source", "rpc"),
+                "router": routers.get(dex, ""),
+                "factory": factories.get(dex, ""),
+            }
+        else:
+            missing_dexes.append(dex)
+
+    # Check alt pairs for any configured DEX absent from active_symbol
+    alt_pairs = [p for p in supported_pairs if p != active_symbol and "/" in p]
+    if missing_dexes and alt_pairs:
+        for alt_p in alt_pairs:
+            still_missing = [d for d in missing_dexes if d not in out]
+            if not still_missing:
+                break
+            if alt_p not in quotes_by_pair:
+                ps = alt_p.split("/")
+                try:
+                    if trading_mode is not None:
+                        fetched = get_all_dex_quotes(alt_fetch_amount, ps[0], ps[1], chain_id=chain_id, trading_mode=trading_mode)
+                    else:
+                        fetched = get_all_dex_quotes(alt_fetch_amount, ps[0], ps[1], chain_id=chain_id)
+                except Exception:
+                    fetched = {}
+                quotes_by_pair[alt_p] = fetched or {}
+
+            pair_q_map = quotes_by_pair.get(alt_p) or {}
+            for dex in still_missing:
+                q = pair_q_map.get(dex)
+                if not isinstance(q, dict):
+                    continue
+                alt_spot = float(q.get("spot_price", 0.0) or 0.0)
+                if alt_spot > 0:
+                    out[dex] = {
+                        "dex": dex,
+                        "label": dex.replace("_", " "),
+                        "status": "ALT_PAIR",
+                        "available_pair": alt_p,
+                        "spot_price": round(alt_spot, 6 if alt_spot < 10.0 else 4),
+                        "base_reserve": float(q.get("base_reserve", 0.0)),
+                        "quote_reserve": float(q.get("quote_reserve", 0.0)),
+                        "source": q.get("source", "rpc"),
+                        "router": routers.get(dex, ""),
+                        "factory": factories.get(dex, ""),
+                    }
+
+    for dex in missing_dexes:
+        if dex not in out:
+            out[dex] = {
+                "dex": dex,
+                "label": dex.replace("_", " "),
+                "status": "NO_POOL",
+                "available_pair": "",
+                "spot_price": 0.0,
+                "base_reserve": 0.0,
+                "quote_reserve": 0.0,
+                "source": "unavailable",
+                "router": routers.get(dex, ""),
+                "factory": factories.get(dex, ""),
+            }
+
+    return {d: out[d] for d in ordered_dexes if d in out}
+
+
 def _resolve_eth_ref_price(chain_id_val: int, prices: Optional[Dict[str, float]] = None, base_sym: str = "WETH") -> float:
     """Resolve ETH USD reference price for accurate L2 gas USD conversion (including non-ETH pairs like USDC/USDT)."""
     if base_sym.upper() in ("WETH", "ETH") and prices:
@@ -313,22 +417,22 @@ def _evaluate_single_pair(
     chain_factories_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("factories", {})
     chain_dex_order = list(config.CHAIN_REGISTRY.get(chain_id_val, {}).get("dexes") or [])
     ordered_dex_names = chain_dex_order + [d for d in prices.keys() if d not in chain_dex_order]
-    dex_prices = {}
-    for dex_name in ordered_dex_names:
-        if dex_name not in prices and dex_name not in reserves:
-            continue
-        r = reserves.get(dex_name) or {}
-        spot_v = float(prices.get(dex_name, 0.0))
-        dex_prices[dex_name] = {
+    dex_prices = {
+        dex_name: {
             "dex": dex_name,
             "label": dex_name.replace("_", " "),
-            "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
-            "base_reserve": float(r.get("base_reserve", 0.0)),
-            "quote_reserve": float(r.get("quote_reserve", 0.0)),
-            "source": r.get("source", "rpc"),
+            "status": "ACTIVE",
+            "available_pair": active_symbol,
+            "spot_price": round(float(prices.get(dex_name, 0.0)), 6 if float(prices.get(dex_name, 0.0)) < 10.0 else 4),
+            "base_reserve": float((reserves.get(dex_name) or {}).get("base_reserve", 0.0)),
+            "quote_reserve": float((reserves.get(dex_name) or {}).get("quote_reserve", 0.0)),
+            "source": (reserves.get(dex_name) or {}).get("source", "rpc"),
             "router": (chain_routers_map or {}).get(dex_name, ""),
             "factory": (chain_factories_map or {}).get(dex_name, ""),
         }
+        for dex_name in ordered_dex_names
+        if dex_name in prices or dex_name in reserves
+    }
 
     avg_eth_price = float(eth_ref_price) if (eth_ref_price and eth_ref_price > 10.0) else _resolve_eth_ref_price(chain_id_val, prices=prices, base_sym=base_sym)
     gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=chain_id_val)
@@ -889,7 +993,7 @@ def analyze_market(
                 max_trade_amount=max_trade,
             )
 
-        with ThreadPoolExecutor(max_workers=min(len(target_pairs), 4)) as ex:
+        with ThreadPoolExecutor(max_workers=min(len(target_pairs), 2)) as ex:
             pair_results = list(ex.map(_scan_pair, target_pairs))
 
         valid_results = [r for r in pair_results if r and r.get("best_route")]
@@ -932,8 +1036,19 @@ def analyze_market(
             reverse=True,
         )[:10]
 
+        enriched_dex_prices = enrich_dex_prices_for_chain(
+            chain_id=chain_id_val,
+            active_symbol=winning_pair,
+            prices=winning_res.get("prices") or {},
+            reserves=winning_res.get("reserves") or {},
+            quotes_by_pair=quotes_by_pair,
+            alt_fetch_amount=trade_amount,
+            trading_mode=mode,
+        )
+
         market_data = {
             **winning_res,
+            "dex_prices": enriched_dex_prices,
             "best_route": best,
             "opportunities": all_opps,
             "top_opportunities": combined_top,
@@ -980,6 +1095,14 @@ def analyze_market(
         max_trade_amount=max_trade,
     )
     if market_data and market_data.get("best_route"):
+        market_data["dex_prices"] = enrich_dex_prices_for_chain(
+            chain_id=chain_id_val,
+            active_symbol=active_symbol,
+            prices=market_data.get("prices") or {},
+            reserves=market_data.get("reserves") or {},
+            alt_fetch_amount=trade_amount,
+            trading_mode=mode,
+        )
         _MARKET_CACHE[cache_key] = (now, market_data)
     return market_data
 

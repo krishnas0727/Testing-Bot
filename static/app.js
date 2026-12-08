@@ -742,9 +742,12 @@ function buildOrderedDexEntries(payload, data) {
             const dp = dexPricesMap[dex] || {};
             const r = reserves[dex] || {};
             const spot = Number(dp.spot_price !== undefined ? dp.spot_price : (prices[dex] || 0));
+            const status = dp.status || (spot > 0 ? "ACTIVE" : "NO_POOL");
             return {
                 dex,
                 label: dp.label || dex.replace(/_/g, " "),
+                status,
+                available_pair: dp.available_pair || "",
                 spot_price: spot,
                 base_reserve: Number(dp.base_reserve !== undefined ? dp.base_reserve : (r.base_reserve || 0)),
                 quote_reserve: Number(dp.quote_reserve !== undefined ? dp.quote_reserve : (r.quote_reserve || 0)),
@@ -757,15 +760,17 @@ function populateDexSelectors(chainId, dexEntries = [], buyDex = "", sellDex = "
     const buySel = document.getElementById("buyDexSelect");
     const sellSel = document.getElementById("sellDexSelect");
     if (!buySel || !sellSel) return;
-    const names = dexEntries.length
-        ? dexEntries.map(d => d.dex)
-        : getChainDexOrder(chainId);
-    const buyHtml = ['<option value="">AUTO (Best Buy)</option>']
-        .concat(names.map(d => `<option value="${d}">${d.replace(/_/g, " ")}</option>`))
-        .join("");
-    const sellHtml = ['<option value="">AUTO (Best Sell)</option>']
-        .concat(names.map(d => `<option value="${d}">${d.replace(/_/g, " ")}</option>`))
-        .join("");
+    const entries = dexEntries.length
+        ? dexEntries
+        : getChainDexOrder(chainId).map(d => ({ dex: d, label: d.replace(/_/g, " "), status: "ACTIVE", available_pair: "" }));
+    const fmtOpt = (e) => {
+        const suffix = e.status === "ALT_PAIR" && e.available_pair
+            ? ` (Alt: ${e.available_pair})`
+            : (e.status === "NO_POOL" ? " (No pool)" : "");
+        return `<option value="${e.dex}">${e.label}${suffix}</option>`;
+    };
+    const buyHtml = ['<option value="">AUTO (Best Buy)</option>'].concat(entries.map(fmtOpt)).join("");
+    const sellHtml = ['<option value="">AUTO (Best Sell)</option>'].concat(entries.map(fmtOpt)).join("");
     if (buySel.innerHTML !== buyHtml) buySel.innerHTML = buyHtml;
     if (sellSel.innerHTML !== sellHtml) sellSel.innerHTML = sellHtml;
     if (buySel.value !== (buyDex || "")) buySel.value = buyDex || "";
@@ -1577,15 +1582,25 @@ function updateDashboardUI(payload) {
     if (tickerContainer && orderedDexes.length > 0) {
         tickerContainer.innerHTML = orderedDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
-            const isBuy = best.buy_dex === d.dex;
-            const isSell = best.sell_dex === d.dex;
-            const tag = isBuy ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>" : (isSell ? " <span style='font-size:9px; color:#22c55e;'>(SELL)</span>" : "");
+            const isAlt = d.status === "ALT_PAIR";
+            const isNoPool = d.status === "NO_POOL";
+            const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
+            const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
+            const pairLbl = isAlt && d.available_pair ? d.available_pair : sym;
+            const dec = ((d.spot_price > 0 && d.spot_price < 10) || pairLbl === "USDC/USDT") ? 4 : 2;
+            const tag = isBuy
+                ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>"
+                : (isSell ? " <span style='font-size:9px; color:#22c55e;'>(SELL)</span>" : (isAlt ? " <span style='font-size:9px; color:#c084fc;'>(ALT)</span>" : ""));
+            const clickAttr = isAlt && d.available_pair
+                ? ` onclick="quickSwitchPair('${d.available_pair}')" title="Click to switch to ${d.available_pair}" style="cursor:pointer;"`
+                : "";
+            const valText = d.spot_price > 0 ? `$${d.spot_price.toFixed(dec)}` : (isNoPool ? "N/A" : "--");
             const idAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniswap"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiSwap"' : "");
             const lblAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
             return `
-                <div class="ticker-item">
-                    <span class="ticker-name"${lblAttr} style="color:${st.border};">${d.label} ${sym}${tag}</span>
-                    <span class="ticker-val"${idAttr}>${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</span>
+                <div class="ticker-item"${clickAttr}>
+                    <span class="ticker-name"${lblAttr} style="color:${st.border};">${d.label} ${pairLbl}${tag}</span>
+                    <span class="ticker-val"${idAttr}>${valText}</span>
                 </div>
             `;
         }).join("");
@@ -1904,40 +1919,50 @@ function updateDashboardUI(payload) {
 
     // 6. Dynamic Multi-DEX Pool Cards, Comparison Matrix & Multi-Segment Liquidity Depth Ratio Gauge
     const activeChainInfo = SUPPORTED_CHAINS[activeChainId] || { short: "Base L2" };
-    const positiveSpots = orderedDexes.map(d => d.spot_price).filter(p => p > 0);
+    const activeOnlyDexes = orderedDexes.filter(d => d.status === "ACTIVE" && d.spot_price > 0);
+    const positiveSpots = activeOnlyDexes.map(d => d.spot_price);
     const minSpot = positiveSpots.length ? Math.min(...positiveSpots) : 0;
 
     const poolsGrid = document.getElementById("dynamicPoolsGrid");
     if (poolsGrid && orderedDexes.length > 0) {
         poolsGrid.innerHTML = orderedDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
-            const isBuy = best.buy_dex === d.dex;
-            const isSell = best.sell_dex === d.dex;
+            const isAlt = d.status === "ALT_PAIR";
+            const isNoPool = d.status === "NO_POOL";
+            const dispPair = (isAlt && d.available_pair) ? d.available_pair : sym;
+            const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
+            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT") ? 4 : 2;
+            const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
+            const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const roleBadge = isBuy
                 ? '<span class="badge badge-blue" style="font-size:10px; margin-left:4px;">BEST BUY</span>'
                 : (isSell ? '<span class="badge badge-green" style="font-size:10px; margin-left:4px;">BEST SELL</span>' : "");
-            const srcBadge = d.source === "on-chain-rpc"
-                ? '<span class="badge badge-green">ON-CHAIN RPC</span>'
-                : '<span class="badge badge-yellow">MOCK SIMULATED</span>';
+            const srcBadge = isAlt
+                ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:10px; cursor:pointer;" onclick="quickSwitchPair('${d.available_pair}')">ALT: ${d.available_pair} ➔</span>`
+                : (isNoPool
+                    ? '<span class="badge badge-red" style="font-size:10px;">NO POOL</span>'
+                    : (d.source === "on-chain-rpc"
+                        ? '<span class="badge badge-green">ON-CHAIN RPC</span>'
+                        : '<span class="badge badge-yellow">MOCK SIMULATED</span>'));
             return `
-                <div class="pool-card" style="border-top:2px solid ${st.border};">
+                <div class="pool-card" style="border-top:2px solid ${st.border}; ${isNoPool ? 'opacity:0.6;' : ''}">
                     <div class="pool-card-header">
                         <h3 style="color:${st.border};">${d.label} <span style="font-size:12px; font-weight:normal; color:var(--text-muted);">(${activeChainInfo.short})</span>${roleBadge}</h3>
                         ${srcBadge}
                     </div>
-                    <div class="pool-spot-price">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</div>
+                    <div class="pool-spot-price">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(dDec) : "--"}</div>
                     <div class="pool-stats-list">
                         <div class="pool-stat-row">
-                            <span class="pool-stat-label">Active Pair:</span>
-                            <strong class="pool-stat-val">${sym}</strong>
+                            <span class="pool-stat-label">${isAlt ? 'Available Pair:' : 'Active Pair:'}</span>
+                            <strong class="pool-stat-val">${isNoPool ? '--' : dispPair}</strong>
                         </div>
                         <div class="pool-stat-row">
-                            <span class="pool-stat-label">Base Reserve (${baseSym}):</span>
-                            <strong class="pool-stat-val">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}</strong>
+                            <span class="pool-stat-label">Base Reserve (${dBase}):</span>
+                            <strong class="pool-stat-val">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</strong>
                         </div>
                         <div class="pool-stat-row">
-                            <span class="pool-stat-label">Quote Reserve (${quoteSym}):</span>
-                            <strong class="pool-stat-val">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}</strong>
+                            <span class="pool-stat-label">Quote Reserve (${dQuote}):</span>
+                            <strong class="pool-stat-val">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</strong>
                         </div>
                     </div>
                 </div>
@@ -1946,54 +1971,68 @@ function updateDashboardUI(payload) {
     }
 
     setText("dexMatrixPairBadge", sym);
-    setText("dexMatrixCount", `${orderedDexes.length} Active V2 DEX${orderedDexes.length === 1 ? "" : "s"}`);
+    setText("dexMatrixCount", `${activeOnlyDexes.length}/${orderedDexes.length} Active on ${sym} (${orderedDexes.length} Configured)`);
     const matrixBody = document.getElementById("dexComparisonTableBody");
     if (matrixBody && orderedDexes.length > 0) {
         matrixBody.innerHTML = orderedDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
-            const diff = minSpot > 0 && d.spot_price > 0 ? d.spot_price - minSpot : 0;
-            const diffPct = minSpot > 0 && d.spot_price > 0 ? (diff / minSpot) * 100.0 : 0;
-            const isBuy = best.buy_dex === d.dex;
-            const isSell = best.sell_dex === d.dex;
+            const isAlt = d.status === "ALT_PAIR";
+            const isNoPool = d.status === "NO_POOL";
+            const dispPair = (isAlt && d.available_pair) ? d.available_pair : sym;
+            const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
+            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT") ? 4 : 2;
+            const diff = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? d.spot_price - minSpot : 0;
+            const diffPct = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? (diff / minSpot) * 100.0 : 0;
+            const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
+            const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
+            const pairCell = isAlt && d.available_pair
+                ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 6px; font-size:10px;">Switch ${d.available_pair}</button>`
+                : dispPair;
+            const spreadCell = isAlt
+                ? `<span style="color:#c084fc; font-size:10px;">Alt Pair (${d.available_pair})</span>`
+                : (isNoPool ? "--" : `${diff >= 0 ? "+" : ""}$${diff.toFixed(dDec)} (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(2)}%)`);
+            const srcBadgeCls = isNoPool ? "badge-red" : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
+            const srcTxt = isNoPool ? "NO POOL" : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
             return `
-                <tr>
+                <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>
                     <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
-                    <td>${sym}</td>
-                    <td style="font-family:var(--font-mono); font-weight:700;">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(tickerDec) : "--"}</td>
-                    <td style="font-family:var(--font-mono); color:${diff > 0 ? "var(--profit-color)" : "var(--text-muted)"};">${diff >= 0 ? "+" : ""}$${diff.toFixed(tickerDec)} (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(2)}%)</td>
-                    <td style="font-family:var(--font-mono);">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${baseSym}</td>
-                    <td style="font-family:var(--font-mono);">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${quoteSym}</td>
-                    <td><span class="badge ${d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow"}" style="font-size:9px;">${d.source === "on-chain-rpc" ? "RPC" : "MOCK"}</span></td>
+                    <td>${pairCell}</td>
+                    <td style="font-family:var(--font-mono); font-weight:700;">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(dDec) : "--"}</td>
+                    <td style="font-family:var(--font-mono); color:${!isAlt && diff > 0 ? "var(--profit-color)" : "var(--text-muted)"};">${spreadCell}</td>
+                    <td style="font-family:var(--font-mono);">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</td>
+                    <td style="font-family:var(--font-mono);">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</td>
+                    <td><span class="badge ${srcBadgeCls}" style="font-size:9px;">${srcTxt}</span></td>
                 </tr>
             `;
         }).join("");
     }
 
-    // Live Multi-DEX Pool Depth Ratio Gauge
-    const totalPoolDepth = orderedDexes.reduce((acc, d) => acc + Math.max(0, d.quote_reserve), 0);
+    // Live Multi-DEX Pool Depth Ratio Gauge (scoped to pools active on current sym)
+    const depthDexes = activeOnlyDexes.length > 0 ? activeOnlyDexes : orderedDexes;
+    const totalPoolDepth = depthDexes.reduce((acc, d) => acc + Math.max(0, d.quote_reserve), 0);
     const depthBarContainer = document.getElementById("depthBarContainer");
     const depthLabelsGrid = document.getElementById("depthLabelsGrid");
     const depthRatioSummary = document.getElementById("depthRatioSummary");
 
-    if (orderedDexes.length > 0 && depthBarContainer && depthLabelsGrid) {
-        const shares = orderedDexes.map(d =>
-            totalPoolDepth > 0 ? (Math.max(0, d.quote_reserve) / totalPoolDepth) * 100.0 : (100.0 / orderedDexes.length)
+    if (depthDexes.length > 0 && depthBarContainer && depthLabelsGrid) {
+        const shares = depthDexes.map(d =>
+            totalPoolDepth > 0 ? (Math.max(0, d.quote_reserve) / totalPoolDepth) * 100.0 : (100.0 / depthDexes.length)
         );
-        depthBarContainer.innerHTML = orderedDexes.map((d, idx) => {
+        depthBarContainer.innerHTML = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const pct = shares[idx];
             return `<div style="width:${pct.toFixed(1)}%; background:${st.gradient}; transition:width 0.5s ease;" title="${d.label} Pool Depth (${pct.toFixed(1)}%)"></div>`;
         }).join("");
 
-        depthLabelsGrid.innerHTML = orderedDexes.map((d, idx) => {
+        depthLabelsGrid.innerHTML = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const pct = Math.round(shares[idx]);
             return `<span style="color:${st.border};">${d.label}: $${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span>`;
         }).join("");
 
         if (depthRatioSummary) {
-            depthRatioSummary.innerText = orderedDexes.map((d, idx) => `${d.label.replace(" V2", "")} ${Math.round(shares[idx])}%`).join(" / ");
+            depthRatioSummary.innerText = depthDexes.map((d, idx) => `${d.label.replace(" V2", "")} ${Math.round(shares[idx])}%`).join(" / ");
         }
     }
 

@@ -200,43 +200,63 @@ def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Opti
 
     last_error = None
     for url in endpoints:
-        # Fast Path: Persistent HTTP session with connection pooling
-        if _HAS_REQUESTS and _rpc_session is not None:
-            try:
-                resp = _rpc_session.post(url, json=payload_dict, headers=headers, timeout=timeout_sec)
-                data = resp.json()
-                if isinstance(data, dict) and "error" in data:
-                    last_error = data["error"]
-                    continue
-                if isinstance(data, dict):
-                    return data.get("result")
-            except (requests.RequestException, json.JSONDecodeError, ValueError, KeyError) as exc:
-                last_error = f"{type(exc).__name__}: {str(exc)}"
-                continue
-            except Exception as exc:
-                last_error = f"UnexpectedRequestError: {type(exc).__name__}"
-                continue
+        for attempt in range(2):
+            # Fast Path: Persistent HTTP session with connection pooling
+            if _HAS_REQUESTS and _rpc_session is not None:
+                try:
+                    resp = _rpc_session.post(url, json=payload_dict, headers=headers, timeout=timeout_sec)
+                    if resp.status_code == 429 and attempt == 0:
+                        time.sleep(0.2)
+                        continue
+                    data = resp.json()
+                    if isinstance(data, dict) and "error" in data:
+                        err_obj = data["error"]
+                        last_error = err_obj
+                        err_txt = str(err_obj).lower()
+                        if attempt == 0 and any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
+                            time.sleep(0.2)
+                            continue
+                        break
+                    if isinstance(data, dict):
+                        return data.get("result")
+                except (requests.RequestException, json.JSONDecodeError, ValueError, KeyError) as exc:
+                    last_error = f"{type(exc).__name__}: {str(exc)}"
+                    if attempt == 0 and "429" in str(exc):
+                        time.sleep(0.2)
+                        continue
+                    break
+                except Exception as exc:
+                    last_error = f"UnexpectedRequestError: {type(exc).__name__}"
+                    break
 
-        # Fallback: urllib standard library
-        try:
-            req = urllib.request.Request(
-                url,
-                data=payload,
-                headers=headers
-            )
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                if isinstance(data, dict) and "error" in data:
-                    last_error = data["error"]
+            # Fallback: urllib standard library
+            try:
+                req = urllib.request.Request(
+                    url,
+                    data=payload,
+                    headers=headers
+                )
+                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(data, dict) and "error" in data:
+                        err_obj = data["error"]
+                        last_error = err_obj
+                        err_txt = str(err_obj).lower()
+                        if attempt == 0 and any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
+                            time.sleep(0.2)
+                            continue
+                        break
+                    if isinstance(data, dict):
+                        return data.get("result")
+            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError, KeyError) as exc:
+                last_error = f"{type(exc).__name__}: {str(exc)}"
+                if attempt == 0 and "429" in str(exc):
+                    time.sleep(0.2)
                     continue
-                if isinstance(data, dict):
-                    return data.get("result")
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError, KeyError) as exc:
-            last_error = f"{type(exc).__name__}: {str(exc)}"
-            continue
-        except Exception as exc:
-            last_error = f"UnexpectedUrllibError: {type(exc).__name__}"
-            continue
+                break
+            except Exception as exc:
+                last_error = f"UnexpectedUrllibError: {type(exc).__name__}"
+                break
 
     raise RuntimeError(f"RPC call failed across all endpoints for {method}: {_mask_url_credentials(str(last_error))}")
 
@@ -310,6 +330,11 @@ def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Op
 # DEX RESERVES & CONSTANT-PRODUCT FORMULA
 # ============================================================
 
+_PAIR_ADDRESS_CACHE: Dict[Tuple[int, str, str, str], Tuple[float, str]] = {}
+_PAIR_TOKEN0_CACHE: Dict[Tuple[int, str], Tuple[float, str]] = {}
+_IMMUTABLE_CACHE_TTL = 300.0
+
+
 def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id: Optional[int] = None) -> Optional[str]:
     """Resolve pair contract address from known registry or Factory contract."""
     cid, chain_info = _resolve_chain_context(chain_id)
@@ -349,11 +374,19 @@ def get_pair_address(dex_name: str, token_a_sym: str, token_b_sym: str, chain_id
     if not factory or not token_a or not token_b:
         return None
 
+    cache_k = (cid, factory.lower(), min(token_a.lower(), token_b.lower()), max(token_a.lower(), token_b.lower()))
+    now = time.time()
+    if cache_k in _PAIR_ADDRESS_CACHE:
+        ts_c, cached_addr = _PAIR_ADDRESS_CACHE[cache_k]
+        if now - ts_c < _IMMUTABLE_CACHE_TTL and cached_addr:
+            return cached_addr
+
     try:
         calldata = encode_get_pair(token_a, token_b)
         result = eth_call(factory, calldata, chain_id=chain_id)
         addr = decode_address(result)
         if addr != "0x0000000000000000000000000000000000000000":
+            _PAIR_ADDRESS_CACHE[cache_k] = (now, addr)
             return addr
     except Exception:
         pass
@@ -473,9 +506,17 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     if onchain_reserves:
         try:
             r0, r1, ts = onchain_reserves
-            # Determine token ordering by token0 address
-            token0_call = eth_call(pair_addr, "0x0dfe1681", chain_id=chain_id)
-            token0_addr = decode_address(token0_call).lower()
+            # Determine token ordering by token0 address (cached immutable property)
+            t0_key = (cid, pair_addr.lower())
+            now_t0 = time.time()
+            token0_addr = ""
+            if t0_key in _PAIR_TOKEN0_CACHE and (now_t0 - _PAIR_TOKEN0_CACHE[t0_key][0] < _IMMUTABLE_CACHE_TTL):
+                token0_addr = _PAIR_TOKEN0_CACHE[t0_key][1]
+            else:
+                token0_call = eth_call(pair_addr, "0x0dfe1681", chain_id=chain_id)
+                token0_addr = decode_address(token0_call).lower()
+                if token0_addr and token0_addr != "0x0000000000000000000000000000000000000000":
+                    _PAIR_TOKEN0_CACHE[t0_key] = (now_t0, token0_addr)
             base_addr = base_info.get("address", "").lower()
 
             if token0_addr == base_addr:
@@ -500,9 +541,9 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
         )
 
     try:
-        min_quote_reserve = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "500.0"))
+        min_quote_reserve = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "10.0"))
     except (ValueError, TypeError):
-        min_quote_reserve = 500.0
+        min_quote_reserve = 10.0
     if onchain_success and (base_reserve <= 0 or quote_reserve <= 0 or quote_reserve < min_quote_reserve):
         if not _is_mock_mode(trading_mode):
             raise RuntimeError(f"{dex_name} {base_sym}/{quote_sym} pool has negligible liquidity "
@@ -874,7 +915,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     def _fetch_quote(dex_name):
         return dex_name, get_dex_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
-    with ThreadPoolExecutor(max_workers=min(len(dexes), 10)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(dexes), 4)) as executor:
         futures = {executor.submit(_fetch_quote, d): d for d in dexes}
         for future in futures:
             dex = futures[future]
@@ -887,6 +928,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
     for dex in dexes:
         if dex not in quotes:
             try:
+                time.sleep(0.08)
                 quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
             except Exception as exc:
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)

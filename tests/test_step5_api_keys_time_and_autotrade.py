@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.3", html_src)
+        self.assertIn("?v=3.4", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -930,6 +930,70 @@ class Step5Tests(unittest.TestCase):
             self.assertIn("recommended_amount_usdt", top0)
             self.assertIn("spread_pct", top0)
             self.assertIn("net_profit_usdt", top0)
+
+    def test_arbitrum_all_10_dexs_always_exposed_with_alt_pair_fallback(self):
+        """Even when WETH/USDC only has 4 liquid pools while niche DEXs only have WETH/USDT pools,
+        /api/market and /api/prices must return all 10 Arbitrum DEXs in dex_prices with ACTIVE/ALT_PAIR metadata."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        usdc_only_4 = {
+            "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "on-chain-rpc"},
+            "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3010.0, "base_reserve": 5000.0, "quote_reserve": 15_050_000.0, "source": "on-chain-rpc"},
+            "Swapr_V2": {"dex": "Swapr_V2", "spot_price": 3005.0, "base_reserve": 5000.0, "quote_reserve": 15_025_000.0, "source": "on-chain-rpc"},
+            "ZyberSwap_V2": {"dex": "ZyberSwap_V2", "spot_price": 3015.0, "base_reserve": 5000.0, "quote_reserve": 15_075_000.0, "source": "on-chain-rpc"},
+        }
+        usdt_niche_6 = {
+            "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3012.0, "base_reserve": 100.0, "quote_reserve": 301_200.0, "source": "on-chain-rpc"},
+            "Arbswap_V2": {"dex": "Arbswap_V2", "spot_price": 3022.0, "base_reserve": 100.0, "quote_reserve": 302_200.0, "source": "on-chain-rpc"},
+            "ArbiDex_V2": {"dex": "ArbiDex_V2", "spot_price": 3040.0, "base_reserve": 100.0, "quote_reserve": 304_000.0, "source": "on-chain-rpc"},
+            "Elk_V2": {"dex": "Elk_V2", "spot_price": 2970.0, "base_reserve": 100.0, "quote_reserve": 297_000.0, "source": "on-chain-rpc"},
+            "OreoSwap_V2": {"dex": "OreoSwap_V2", "spot_price": 3018.0, "base_reserve": 100.0, "quote_reserve": 301_800.0, "source": "on-chain-rpc"},
+            "DeltaSwap_V2": {"dex": "DeltaSwap_V2", "spot_price": 3055.0, "base_reserve": 100.0, "quote_reserve": 305_500.0, "source": "on-chain-rpc"},
+        }
+
+        def fake_partial_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "WETH/USDC":
+                return dict(usdc_only_4)
+            if pair == "WETH/USDT":
+                return {**usdc_only_4, **usdt_niche_6}
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0000, "base_reserve": 1_000_000.0, "quote_reserve": 1_000_000.0, "source": "on-chain-rpc"},
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1.0010, "base_reserve": 1_000_000.0, "quote_reserve": 1_001_000.0, "source": "on-chain-rpc"},
+            }
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_partial_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_partial_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
+            mkt = client.get("/api/market?chain_id=42161&symbol=WETH/USDC").get_json()
+            self.assertTrue(mkt["success"])
+            self.assertEqual(len(mkt["dex_prices"]), 10)
+            self.assertEqual(len(mkt["summary"]["wallet_status"]), 10)
+            for d in ("Uniswap_V2", "SushiSwap_V2", "Swapr_V2", "ZyberSwap_V2"):
+                self.assertEqual(mkt["dex_prices"][d]["status"], "ACTIVE")
+                self.assertEqual(mkt["dex_prices"][d]["available_pair"], "WETH/USDC")
+            for d in ("PancakeSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"):
+                self.assertEqual(mkt["dex_prices"][d]["status"], "ALT_PAIR")
+                self.assertEqual(mkt["dex_prices"][d]["available_pair"], "WETH/USDT")
+                self.assertGreater(mkt["dex_prices"][d]["spot_price"], 0.0)
+
+            p_json = client.get("/api/prices?chain_id=42161&symbol=WETH/USDC").get_json()
+            self.assertTrue(p_json["success"])
+            self.assertEqual(len(p_json["dex_prices"]), 10)
+            self.assertEqual(p_json["dex_prices"]["Elk_V2"]["status"], "ALT_PAIR")
+            self.assertEqual(p_json["dex_prices"]["OreoSwap_V2"]["available_pair"], "WETH/USDT")
+
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn("ALT_PAIR", js_src)
+        self.assertIn("available_pair", js_src)
+        self.assertNotIn("orderedDexes.slice(0, 4)", js_src)
 
 
 if __name__ == "__main__":
