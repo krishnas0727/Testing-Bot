@@ -241,6 +241,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Uniswap_V2",
             "SushiSwap_V2",
             "PancakeSwap_V2",
+            "PancakeSwap_V3",
+            "Uniswap_V3",
             "Swapr_V2",
             "ZyberSwap_V2",
             "Arbswap_V2",
@@ -253,6 +255,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Uniswap_V2": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
             "SushiSwap_V2": "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506",
             "PancakeSwap_V2": "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
+            "PancakeSwap_V3": os.getenv("PANCAKESWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_PANCAKESWAP_V3_ADAPTER", "")) or "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
+            "Uniswap_V3": os.getenv("UNISWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_UNISWAP_V3_ADAPTER", "")) or "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
             "Swapr_V2": "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
             "ZyberSwap_V2": "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
             "Arbswap_V2": "0xD01319F4b65b79124549dE409D36F25e04B3e551",
@@ -260,6 +264,24 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Elk_V2": "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
             "OreoSwap_V2": "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6",
             "DeltaSwap_V2": "0x5FbE219e88f6c6F214Ce6f5B1fcAa0294F31aE1b",
+        },
+        "v3_protocols": {
+            "PancakeSwap_V3": {
+                "quoter_v2": "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997",
+                "swap_router": "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
+                "fee_tiers": [100, 500, 3000],
+                "uses_deadline": True,
+                "adapter_env": "PANCAKESWAP_V3_ADAPTER_ADDRESS",
+                "adapter_address": os.getenv("PANCAKESWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_PANCAKESWAP_V3_ADAPTER", "")),
+            },
+            "Uniswap_V3": {
+                "quoter_v2": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+                "swap_router": "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+                "fee_tiers": [100, 500, 3000],
+                "uses_deadline": False,
+                "adapter_env": "UNISWAP_V3_ADAPTER_ADDRESS",
+                "adapter_address": os.getenv("UNISWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_UNISWAP_V3_ADAPTER", "")),
+            },
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
@@ -680,6 +702,44 @@ def validate_chain_dex_routers(
         return False, "Arbitrage unavailable: fewer than two valid DEX routers configured.", valid_dexes
 
     return True, "Valid DEX routers configured.", valid_dexes
+
+
+def get_v3_protocol_config(dex_name: str, chain_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Return V3 QuoterV2/SwapRouter configuration if dex_name is configured as a V3 protocol on chain_id."""
+    cid = int(chain_id if chain_id is not None else CHAIN_ID)
+    v3_map = CHAIN_REGISTRY.get(cid, {}).get("v3_protocols") or {}
+    if dex_name in v3_map:
+        return dict(v3_map[dex_name])
+    d_low = str(dex_name or "").strip().lower()
+    for k, v in v3_map.items():
+        if k.lower() == d_low:
+            return dict(v)
+    return None
+
+
+def is_v3_dex(dex_name: str, chain_id: Optional[int] = None) -> bool:
+    """Return True if dex_name is a Uniswap-V3 / PancakeSwap-V3 style protocol on chain_id."""
+    return get_v3_protocol_config(dex_name, chain_id=chain_id) is not None
+
+
+def resolve_v3_adapter_address(dex_name: str, chain_id: Optional[int] = None) -> str:
+    """Resolve configured V3ToV2RouterAdapter address for a V3 DEX on chain_id, or empty string if QUOTE_ONLY."""
+    cfg = get_v3_protocol_config(dex_name, chain_id=chain_id)
+    if not cfg:
+        return ""
+    env_key = str(cfg.get("adapter_env") or "").strip()
+    env_val = os.getenv(env_key, "").strip() if env_key else ""
+    if env_val and is_valid_ethereum_address(env_val):
+        return env_val
+    addr = str(cfg.get("adapter_address") or "").strip()
+    if addr and is_valid_ethereum_address(addr):
+        return addr
+    return ""
+
+
+def is_v3_adapter_configured(dex_name: str, chain_id: Optional[int] = None) -> bool:
+    """Return True if a V3 protocol has a valid V2-compatible router adapter configured for atomic execution."""
+    return bool(resolve_v3_adapter_address(dex_name, chain_id=chain_id))
 
 
 def validate_all_chain_configurations() -> Dict[int, Dict[str, Any]]:

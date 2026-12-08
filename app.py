@@ -1986,6 +1986,11 @@ def prices_api():
                 "base_reserve": float(q.get("base_reserve", 0.0)),
                 "quote_reserve": float(q.get("quote_reserve", 0.0)),
                 "source": q.get("source", "rpc"),
+                "is_v3": bool(q.get("is_v3", False)),
+                "fee_pct": q.get("fee_pct"),
+                "fee_tier_bps": q.get("fee_tier_bps"),
+                "v3_adapter_configured": q.get("v3_adapter_configured"),
+                "execution_status": q.get("execution_status"),
             }
             for dex, q in quotes.items()
         }

@@ -261,22 +261,42 @@ def enrich_dex_prices_for_chain(
     out: Dict[str, Dict[str, Any]] = {}
     missing_dexes: List[str] = []
 
+    def _build_dex_price_entry(
+        dex: str,
+        status: str,
+        avail_pair: str,
+        spot_v: float,
+        src_dict: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        is_v3 = bool(src_dict.get("is_v3") or config.is_v3_dex(dex, chain_id=chain_id))
+        default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+        fee_pct_v = float(src_dict.get("fee_pct")) if src_dict.get("fee_pct") is not None else default_fee
+        fee_bps_v = int(src_dict.get("fee_tier_bps") or round(fee_pct_v * 100))
+        adapter_ok = bool(src_dict.get("v3_adapter_configured") or config.is_v3_adapter_configured(dex, chain_id=chain_id)) if is_v3 else True
+        exec_st = src_dict.get("execution_status") or ("EXECUTABLE" if adapter_ok else "QUOTE_ONLY")
+        return {
+            "dex": dex,
+            "label": dex.replace("_", " "),
+            "status": status,
+            "available_pair": avail_pair,
+            "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4) if spot_v > 0 else 0.0,
+            "base_reserve": float(src_dict.get("base_reserve", 0.0)),
+            "quote_reserve": float(src_dict.get("quote_reserve", 0.0)),
+            "source": src_dict.get("source", "rpc" if status != "NO_POOL" else "unavailable"),
+            "router": src_dict.get("router") or routers.get(dex, ""),
+            "factory": factories.get(dex, ""),
+            "is_v3": is_v3,
+            "fee_pct": fee_pct_v,
+            "fee_tier_bps": fee_bps_v,
+            "v3_adapter_configured": adapter_ok,
+            "execution_status": exec_st,
+        }
+
     for dex in ordered_dexes:
         r_item = reserves.get(dex) or {}
         spot_v = float(prices.get(dex, 0.0) or 0.0)
         if spot_v > 0:
-            out[dex] = {
-                "dex": dex,
-                "label": dex.replace("_", " "),
-                "status": "ACTIVE",
-                "available_pair": active_symbol,
-                "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4),
-                "base_reserve": float(r_item.get("base_reserve", 0.0)),
-                "quote_reserve": float(r_item.get("quote_reserve", 0.0)),
-                "source": r_item.get("source", "rpc"),
-                "router": routers.get(dex, ""),
-                "factory": factories.get(dex, ""),
-            }
+            out[dex] = _build_dex_price_entry(dex, "ACTIVE", active_symbol, spot_v, r_item)
         else:
             missing_dexes.append(dex)
 
@@ -305,33 +325,11 @@ def enrich_dex_prices_for_chain(
                     continue
                 alt_spot = float(q.get("spot_price", 0.0) or 0.0)
                 if alt_spot > 0:
-                    out[dex] = {
-                        "dex": dex,
-                        "label": dex.replace("_", " "),
-                        "status": "ALT_PAIR",
-                        "available_pair": alt_p,
-                        "spot_price": round(alt_spot, 6 if alt_spot < 10.0 else 4),
-                        "base_reserve": float(q.get("base_reserve", 0.0)),
-                        "quote_reserve": float(q.get("quote_reserve", 0.0)),
-                        "source": q.get("source", "rpc"),
-                        "router": routers.get(dex, ""),
-                        "factory": factories.get(dex, ""),
-                    }
+                    out[dex] = _build_dex_price_entry(dex, "ALT_PAIR", alt_p, alt_spot, q)
 
     for dex in missing_dexes:
         if dex not in out:
-            out[dex] = {
-                "dex": dex,
-                "label": dex.replace("_", " "),
-                "status": "NO_POOL",
-                "available_pair": "",
-                "spot_price": 0.0,
-                "base_reserve": 0.0,
-                "quote_reserve": 0.0,
-                "source": "unavailable",
-                "router": routers.get(dex, ""),
-                "factory": factories.get(dex, ""),
-            }
+            out[dex] = _build_dex_price_entry(dex, "NO_POOL", "", 0.0, {"source": "unavailable"})
 
     return {d: out[d] for d in ordered_dexes if d in out}
 
@@ -434,12 +432,23 @@ def _evaluate_single_pair(
 
     prices = {}
     reserves = {}
+    default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
     for dex_name, q in quotes.items():
+        is_v3_dex = bool(q.get("is_v3") or config.is_v3_dex(dex_name, chain_id=chain_id_val))
+        q_fee_pct = float(q.get("fee_pct")) if q.get("fee_pct") is not None else default_fee_pct
+        q_fee_bps = int(q.get("fee_tier_bps") or round(q_fee_pct * 100))
+        q_adapter_ok = bool(q.get("v3_adapter_configured") or config.is_v3_adapter_configured(dex_name, chain_id=chain_id_val)) if is_v3_dex else True
+        q_exec_st = q.get("execution_status") or ("EXECUTABLE" if q_adapter_ok else "QUOTE_ONLY")
         prices[dex_name] = q["spot_price"]
         reserves[dex_name] = {
             "base_reserve": q["base_reserve"],
             "quote_reserve": q["quote_reserve"],
             "source": q.get("source", "rpc"),
+            "is_v3": is_v3_dex,
+            "fee_pct": q_fee_pct,
+            "fee_tier_bps": q_fee_bps,
+            "v3_adapter_configured": q_adapter_ok,
+            "execution_status": q_exec_st,
         }
     chain_routers_map = chain_entry.get("routers") if "chain_entry" in locals() else config.CHAIN_REGISTRY.get(chain_id_val, {}).get("routers", {})
     chain_factories_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("factories", {})
@@ -457,6 +466,11 @@ def _evaluate_single_pair(
             "source": (reserves.get(dex_name) or {}).get("source", "rpc"),
             "router": (chain_routers_map or {}).get(dex_name, ""),
             "factory": (chain_factories_map or {}).get(dex_name, ""),
+            "is_v3": bool((reserves.get(dex_name) or {}).get("is_v3")),
+            "fee_pct": float((reserves.get(dex_name) or {}).get("fee_pct", default_fee_pct)),
+            "fee_tier_bps": int((reserves.get(dex_name) or {}).get("fee_tier_bps", 3000)),
+            "v3_adapter_configured": bool((reserves.get(dex_name) or {}).get("v3_adapter_configured", True)),
+            "execution_status": (reserves.get(dex_name) or {}).get("execution_status", "EXECUTABLE"),
         }
         for dex_name in ordered_dex_names
         if dex_name in prices or dex_name in reserves
@@ -477,11 +491,32 @@ def _evaluate_single_pair(
             sell_spot = sell_q["spot_price"]
             price_dec = 4 if (buy_spot < 10.0 and sell_spot < 10.0) else 2
 
+            buy_fee_pct = float(buy_q.get("fee_pct") if buy_q.get("fee_pct") is not None else default_fee_pct)
+            sell_fee_pct = float(sell_q.get("fee_pct") if sell_q.get("fee_pct") is not None else default_fee_pct)
+            buy_fee_bps = int(buy_q.get("fee_tier_bps") or round(buy_fee_pct * 100))
+            sell_fee_bps = int(sell_q.get("fee_tier_bps") or round(sell_fee_pct * 100))
+            is_v3_route = bool(
+                buy_q.get("is_v3")
+                or sell_q.get("is_v3")
+                or config.is_v3_dex(buy_dex, chain_id=chain_id_val)
+                or config.is_v3_dex(sell_dex, chain_id=chain_id_val)
+            )
+            route_exec_status = (
+                "QUOTE_ONLY"
+                if (
+                    buy_q.get("execution_status") == "QUOTE_ONLY"
+                    or sell_q.get("execution_status") == "QUOTE_ONLY"
+                    or (config.is_v3_dex(buy_dex, chain_id=chain_id_val) and not config.is_v3_adapter_configured(buy_dex, chain_id=chain_id_val))
+                    or (config.is_v3_dex(sell_dex, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sell_dex, chain_id=chain_id_val))
+                )
+                else "EXECUTABLE"
+            )
+
             weth_bought = calculate_amount_out(
                 amount_in=trade_amount,
                 reserve_in=buy_q["quote_reserve"],
                 reserve_out=buy_q["base_reserve"],
-                fee_pct=config.DEX_PROTOCOL_FEE_PCT
+                fee_pct=buy_fee_pct
             )
             if weth_bought <= 0:
                 continue
@@ -497,7 +532,7 @@ def _evaluate_single_pair(
                 amount_in=weth_bought,
                 reserve_in=sell_q["base_reserve"],
                 reserve_out=sell_q["quote_reserve"],
-                fee_pct=config.DEX_PROTOCOL_FEE_PCT
+                fee_pct=sell_fee_pct
             )
             if usdt_returned <= 0:
                 continue
@@ -538,9 +573,9 @@ def _evaluate_single_pair(
                 sell_q=sell_q,
                 max_trade_amount=cap_for_opt,
                 gas_cost_usdt=gas_cost_usdt,
-                fee_pct=config.DEX_PROTOCOL_FEE_PCT,
                 max_impact_pct=limit_impact,
             )
+            two_leg_fees_usdt = (trade_amount * get_dex_fee_fraction(buy_fee_pct)) + (trade_amount * get_dex_fee_fraction(sell_fee_pct))
 
             opp = {
                 "buy_dex": buy_dex,
@@ -563,7 +598,13 @@ def _evaluate_single_pair(
                 "gross_profit_usdt": round(gross_profit_usdt, 4),
                 "gas_cost_usdt": round(gas_cost_usdt, 4),
                 "gas_price_gwei": gas_price_gwei,
-                "dex_fees_usdt": round(calculate_two_leg_dex_fees_usd(trade_amount, trade_amount, config.DEX_PROTOCOL_FEE_PCT)["total_dex_fees_usd"], 4),
+                "dex_fees_usdt": round(two_leg_fees_usdt, 4),
+                "buy_fee_pct": round(buy_fee_pct, 4),
+                "sell_fee_pct": round(sell_fee_pct, 4),
+                "buy_fee_tier_bps": buy_fee_bps,
+                "sell_fee_tier_bps": sell_fee_bps,
+                "is_v3_route": is_v3_route,
+                "execution_status": route_exec_status,
                 "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.005)), 4),
                 "net_profit_usdt": round(net_profit_usdt, 4),
                 "net_profit_percent": round(net_profit_percent, 2),
@@ -689,19 +730,22 @@ def _best_tri_size(
     cap_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), float(max_trade_amount or 20.0))
     best_amt = round(cap_amt, 4)
     best_net = None
+    f1 = float(q1.get("fee_pct")) if q1.get("fee_pct") is not None else fee_pct
+    f2 = float(q2.get("fee_pct")) if q2.get("fee_pct") is not None else fee_pct
+    f3 = float(q3.get("fee_pct")) if q3.get("fee_pct") is not None else fee_pct
     for ratio in (0.10, 0.25, 0.50, 1.00):
         cand = round(min(cap_amt, max(0.0001, cap_amt * ratio)), 4)
-        w = calculate_amount_out(cand, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+        w = calculate_amount_out(cand, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
         if w <= 0:
             continue
-        mid = calculate_amount_out(w, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
+        mid = calculate_amount_out(w, q2["base_reserve"], q2["quote_reserve"], fee_pct=f2)
         if mid <= 0:
             continue
         fin = calculate_amount_out(
             mid,
             q3["quote_reserve"] if reverse_leg3 else q3["base_reserve"],
             q3["base_reserve"] if reverse_leg3 else q3["quote_reserve"],
-            fee_pct=fee_pct,
+            fee_pct=f3,
         )
         if fin <= 0:
             continue
@@ -810,19 +854,22 @@ def compute_triangular_opportunities(
         for d1, q1 in q_weth_usdt.items():
             if not _valid(q1):
                 continue
-            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+            f1 = float(q1.get("fee_pct")) if q1.get("fee_pct") is not None else fee_pct
+            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
             if weth_out <= 0:
                 continue
             for d2, q2 in q_weth_stable.items():
                 if not _valid(q2):
                     continue
-                stable_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
+                f2 = float(q2.get("fee_pct")) if q2.get("fee_pct") is not None else fee_pct
+                stable_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=f2)
                 if stable_out <= 0:
                     continue
                 for d3, q3 in q_stable_usdt.items():
                     if not _valid(q3):
                         continue
-                    usdt_out = calculate_amount_out(stable_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=fee_pct)
+                    f3 = float(q3.get("fee_pct")) if q3.get("fee_pct") is not None else fee_pct
+                    usdt_out = calculate_amount_out(stable_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=f3)
                     if usdt_out <= 0:
                         continue
                     spot_spread_pct = ((q2["spot_price"] * q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
@@ -842,19 +889,22 @@ def compute_triangular_opportunities(
         for d1, q1 in q_weth_stable.items():
             if not _valid(q1):
                 continue
-            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=fee_pct)
+            f1 = float(q1.get("fee_pct")) if q1.get("fee_pct") is not None else fee_pct
+            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
             if weth_out <= 0:
                 continue
             for d2, q2 in q_weth_usdt.items():
                 if not _valid(q2):
                     continue
-                usdt_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=fee_pct)
+                f2 = float(q2.get("fee_pct")) if q2.get("fee_pct") is not None else fee_pct
+                usdt_out = calculate_amount_out(weth_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=f2)
                 if usdt_out <= 0:
                     continue
                 for d3, q3 in q_stable_usdt.items():
                     if not _valid(q3):
                         continue
-                    stable_out = calculate_amount_out(usdt_out, q3["quote_reserve"], q3["base_reserve"], fee_pct=fee_pct)
+                    f3 = float(q3.get("fee_pct")) if q3.get("fee_pct") is not None else fee_pct
+                    stable_out = calculate_amount_out(usdt_out, q3["quote_reserve"], q3["base_reserve"], fee_pct=f3)
                     if stable_out <= 0:
                         continue
                     spot_spread_pct = ((q2["spot_price"] / q3["spot_price"] / q1["spot_price"]) - 1.0) * 100.0
@@ -1160,32 +1210,37 @@ def _calculate_net_profit(trade_amt: float, buy_q: dict, sell_q: dict, gas_price
 
     Returns a dict with all cost components + is_profitable flag.
     """
-    fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
-    fee_fraction = get_dex_fee_fraction(fee_pct)
+    default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    buy_fee_pct = float(buy_q.get("fee_pct")) if buy_q.get("fee_pct") is not None else default_fee_pct
+    sell_fee_pct = float(sell_q.get("fee_pct")) if sell_q.get("fee_pct") is not None else default_fee_pct
+    fee_fraction_buy = get_dex_fee_fraction(buy_fee_pct)
+    fee_fraction_sell = get_dex_fee_fraction(sell_fee_pct)
+    avg_fee_pct = (buy_fee_pct + sell_fee_pct) / 2.0
+    fee_fraction = (fee_fraction_buy + fee_fraction_sell) / 2.0
 
-    # Leg 1: USDT → WETH on buy DEX (with 0.3% DEX fee applied by constant-product formula)
+    # Leg 1: USDT → WETH on buy DEX (with exact V2/V3 pool fee applied)
     weth_out = calculate_amount_out(
         amount_in=trade_amt,
         reserve_in=buy_q["quote_reserve"],
         reserve_out=buy_q["base_reserve"],
-        fee_pct=fee_pct,
+        fee_pct=buy_fee_pct,
     )
     if weth_out <= 0:
         return {"is_profitable": False, "net_profit_usdt": -999.0, "skip_reason": "Zero WETH output on buy leg"}
 
-    # Leg 2: WETH → USDT on sell DEX (with 0.3% DEX fee)
+    # Leg 2: WETH → USDT on sell DEX (with exact V2/V3 pool fee)
     usdt_out = calculate_amount_out(
         amount_in=weth_out,
         reserve_in=sell_q["base_reserve"],
         reserve_out=sell_q["quote_reserve"],
-        fee_pct=fee_pct,
+        fee_pct=sell_fee_pct,
     )
     if usdt_out <= 0:
         return {"is_profitable": False, "net_profit_usdt": -999.0, "skip_reason": "Zero USDT output on sell leg"}
 
-    # Total DEX protocol fees paid (0.3% per leg × 2 legs = 0.6% total)
-    fee_leg1_usdt = trade_amt * fee_fraction
-    fee_leg2_usdt = (weth_out * sell_q.get("spot_price", 1.0)) * fee_fraction
+    # Total DEX protocol fees paid across Leg 1 and Leg 2
+    fee_leg1_usdt = trade_amt * fee_fraction_buy
+    fee_leg2_usdt = (weth_out * sell_q.get("spot_price", 1.0)) * fee_fraction_sell
     total_dex_fees_usdt = fee_leg1_usdt + fee_leg2_usdt
 
     # Price impact on both legs
@@ -1438,6 +1493,10 @@ def execute_real_trade(
     sell_r = chain_routers.get(sell_dex, "")
     if buy_r and sell_r and buy_r.lower() == sell_r.lower():
         return _skip("Arbitrage unavailable: fewer than two valid DEX routers configured.")
+    if mode in ("LIVE", "TESTNET"):
+        for leg_dex in (buy_dex, sell_dex):
+            if config.is_v3_dex(leg_dex, chain_id=active_cid) and not config.is_v3_adapter_configured(leg_dex, chain_id=active_cid):
+                return _skip(f"QUOTE_ONLY: {leg_dex} requires a configured V3ToV2RouterAdapter address on chain {active_cid}.")
 
     # ============================================================
     # Gate 6+7+8: FRESH QUOTE + FULL PROFIT RECALCULATION

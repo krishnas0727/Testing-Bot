@@ -746,4 +746,4 @@ def test_stale_csrf_does_not_burn_register_quota_and_frontend_gating(auth_test_d
     assert "if (!currentAuthUser) return;" in js_src
     assert "no unauthenticated 401s while logged out" in js_src
     html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
-    assert "?v=3.5" in html_src
+    assert "?v=3.6" in html_src

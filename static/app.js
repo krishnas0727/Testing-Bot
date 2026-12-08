@@ -505,7 +505,7 @@ const SUPPORTED_CHAINS = {
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
         pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "PancakeSwap_V3", "Uniswap_V3", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     1: {
         id: 1,
@@ -588,6 +588,8 @@ const CLIENT_ROUTER_ADDRESSES = {
         Uniswap_V2: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
         SushiSwap_V2: "0x1b02dA8Cb0d097eB8D57A175b88c7D8b47997506",
         PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
+        PancakeSwap_V3: "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
+        Uniswap_V3: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
         Swapr_V2: "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
         ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
         Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551",
@@ -692,6 +694,8 @@ const DEX_COLOR_PALETTE = {
     Uniswap_V2: { border: "#00f2fe", bg: "rgba(0, 242, 254, 0.08)", gradient: "linear-gradient(90deg, #00f2fe, #0ea5e9)" },
     SushiSwap_V2: { border: "#00f59b", bg: "rgba(0, 245, 155, 0.08)", gradient: "linear-gradient(90deg, #00f59b, #10b981)" },
     PancakeSwap_V2: { border: "#facc15", bg: "rgba(250, 204, 21, 0.08)", gradient: "linear-gradient(90deg, #facc15, #eab308)" },
+    PancakeSwap_V3: { border: "#f59e0b", bg: "rgba(245, 158, 11, 0.08)", gradient: "linear-gradient(90deg, #f59e0b, #d97706)" },
+    Uniswap_V3: { border: "#ec4899", bg: "rgba(236, 72, 153, 0.08)", gradient: "linear-gradient(90deg, #ec4899, #be185d)" },
     Swapr_V2: { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
     ZyberSwap_V2: { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
     Arbswap_V2: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },
@@ -753,6 +757,11 @@ function buildOrderedDexEntries(payload, data) {
                 base_reserve: Number(dp.base_reserve !== undefined ? dp.base_reserve : (r.base_reserve || 0)),
                 quote_reserve: Number(dp.quote_reserve !== undefined ? dp.quote_reserve : (r.quote_reserve || 0)),
                 source: dp.source || r.source || "rpc",
+                is_v3: Boolean(dp.is_v3 || dex.includes("_V3")),
+                fee_pct: dp.fee_pct !== undefined ? Number(dp.fee_pct) : 0.30,
+                fee_tier_bps: dp.fee_tier_bps !== undefined ? Number(dp.fee_tier_bps) : 3000,
+                execution_status: dp.execution_status || "EXECUTABLE",
+                v3_adapter_configured: dp.v3_adapter_configured !== undefined ? Boolean(dp.v3_adapter_configured) : !dex.includes("_V3"),
             };
         });
 }
@@ -902,8 +911,11 @@ function invalidateAndResetChainUI(newChainId) {
     setText("balETHusd", "--");
     setText("balWETH", "--");
     setText("balWETHusd", "--");
+    setText("wrapCardEthBal", "--");
+    setText("wrapCardWethBal", "--");
     setText("balUSDT", "--");
     setText("balUSDC", "--");
+    refreshWethAllowanceBadge(chainIdNum);
 
     // Invalidate KPI Engine Status immediately
     setText("kpiStatus", "SWITCHING");
@@ -1589,6 +1601,9 @@ function updateDashboardUI(payload) {
             const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const pairLbl = isAlt && d.available_pair ? d.available_pair : sym;
             const dec = ((d.spot_price > 0 && d.spot_price < 10) || pairLbl === "USDC/USDT" || pairLbl === "USDC.e/USDT") ? 4 : 2;
+            const feeBadge = d.is_v3
+                ? ` <span style='font-size:9px; color:#f59e0b;'>(${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " QO" : ""})</span>`
+                : "";
             const tag = isBuy
                 ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>"
                 : (isSell ? " <span style='font-size:9px; color:#22c55e;'>(SELL)</span>" : (isAlt ? " <span style='font-size:9px; color:#c084fc;'>(ALT)</span>" : ""));
@@ -1600,7 +1615,7 @@ function updateDashboardUI(payload) {
             const lblAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
             return `
                 <div class="ticker-item"${clickAttr}>
-                    <span class="ticker-name"${lblAttr} style="color:${st.border};">${d.label} ${pairLbl}${tag}</span>
+                    <span class="ticker-name"${lblAttr} style="color:${st.border};">${d.label} ${pairLbl}${feeBadge}${tag}</span>
                     <span class="ticker-val"${idAttr}>${valText}</span>
                 </div>
             `;
@@ -1851,6 +1866,8 @@ function updateDashboardUI(payload) {
     setText("balETHusd", `≈ $${(dispEth * ethPrice).toFixed(2)} ${quoteSym}`);
     setText("balWETH", `${dispWeth.toFixed(4)} ${baseSym}`);
     setText("balWETHusd", `≈ $${(dispWeth * ethPrice).toFixed(2)} ${quoteSym}`);
+    setText("wrapCardEthBal", `${dispEth.toFixed(4)} ${nativeSym}`);
+    setText("wrapCardWethBal", `${dispWeth.toFixed(4)} WETH`);
     setText("balUSDT", `$${dispUsdt.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDT`);
     setText("balUSDC", `$${dispUsdc.toLocaleString("en-US", { minimumFractionDigits: 2 })} USDC`);
     setText("balETHBadge", nativeSym);
@@ -1938,6 +1955,9 @@ function updateDashboardUI(payload) {
             const roleBadge = isBuy
                 ? '<span class="badge badge-blue" style="font-size:10px; margin-left:4px;">BEST BUY</span>'
                 : (isSell ? '<span class="badge badge-green" style="font-size:10px; margin-left:4px;">BEST SELL</span>' : "");
+            const qoBadge = d.is_v3 && d.execution_status === "QUOTE_ONLY"
+                ? `<span class="badge badge-yellow" style="font-size:9px; margin-left:4px;" title="V3 Quoter active (${Number(d.fee_pct || 0.05).toFixed(2)}% tier); configure V3ToV2RouterAdapter for atomic execution">QUOTE_ONLY (${Number(d.fee_pct || 0.05).toFixed(2)}%)</span>`
+                : (d.is_v3 ? `<span class="badge badge-blue" style="font-size:9px; margin-left:4px;">V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%</span>` : "");
             const srcBadge = isAlt
                 ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:10px; cursor:pointer;" onclick="quickSwitchPair('${d.available_pair}')">ALT: ${d.available_pair} ➔</span>`
                 : (isNoPool
@@ -1948,7 +1968,7 @@ function updateDashboardUI(payload) {
             return `
                 <div class="pool-card" style="border-top:2px solid ${st.border}; ${isNoPool ? 'opacity:0.6;' : ''}">
                     <div class="pool-card-header">
-                        <h3 style="color:${st.border};">${d.label} <span style="font-size:12px; font-weight:normal; color:var(--text-muted);">(${activeChainInfo.short})</span>${roleBadge}</h3>
+                        <h3 style="color:${st.border};">${d.label} <span style="font-size:12px; font-weight:normal; color:var(--text-muted);">(${activeChainInfo.short})</span>${roleBadge}${qoBadge}</h3>
                         ${srcBadge}
                     </div>
                     <div class="pool-spot-price">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(dDec) : "--"}</div>
@@ -1995,9 +2015,10 @@ function updateDashboardUI(payload) {
                 : (isNoPool ? "--" : `${diff >= 0 ? "+" : ""}$${diff.toFixed(dDec)} (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(2)}%)`);
             const srcBadgeCls = isNoPool ? "badge-red" : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
             const srcTxt = isNoPool ? "NO POOL" : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
+            const feeTag = d.is_v3 ? ` <span class="badge badge-blue" style="font-size:9px;">${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " QO" : ""}</span>` : "";
             return `
                 <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>
-                    <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
+                    <td><strong style="color:${st.border};">${d.label}</strong>${feeTag}${roleTag}</td>
                     <td>${pairCell}</td>
                     <td style="font-family:var(--font-mono); font-weight:700;">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(dDec) : "--"}</td>
                     <td style="font-family:var(--font-mono); color:${!isAlt && diff > 0 ? "var(--profit-color)" : "var(--text-muted)"};">${spreadCell}</td>
@@ -3656,6 +3677,244 @@ const CLIENT_ERC20_ABI = [
     "function symbol() view returns (string)"
 ];
 
+const CLIENT_WETH_ABI = [
+    "function deposit() payable",
+    "function withdraw(uint256 wad)",
+    "function balanceOf(address owner) view returns (uint256)",
+    "function allowance(address owner, address spender) view returns (uint256)",
+    "function approve(address spender, uint256 amount) returns (bool)"
+];
+
+const MIN_ETH_GAS_RESERVE = 0.0015;
+
+function resolveChainWethAddress(chainId) {
+    const tokens = CLIENT_TOKEN_ADDRESSES[Number(chainId)] || {};
+    return (tokens.WETH && tokens.WETH.address) ? tokens.WETH.address : "";
+}
+
+async function resolveActiveArbitrageContract(chainId) {
+    const targetCid = Number(chainId || currentSelectedChainId);
+    if (dexContractAddress && Number(currentContractChainId) === targetCid) {
+        return dexContractAddress;
+    }
+    try {
+        const res = await fetch(`/api/contract?chain_id=${encodeURIComponent(targetCid)}`);
+        const data = await res.json();
+        if (data && data.contract_address) {
+            dexContractAddress = data.contract_address;
+            dexContractABI = data.abi || dexContractABI;
+            currentContractChainId = data.chain_id || targetCid;
+            return dexContractAddress;
+        }
+    } catch (e) {
+        console.warn("[WETH Contract Resolve Warning]:", e);
+    }
+    return dexContractAddress || "";
+}
+
+async function refreshWethAllowanceBadge(chainId) {
+    const badge = document.getElementById("wethAllowanceBadge");
+    if (!badge) return;
+    const targetCid = Number(chainId || currentSelectedChainId);
+    if (!metamaskAccount) {
+        badge.innerText = "Allowance: Connect Wallet";
+        badge.className = "badge badge-yellow";
+        return;
+    }
+    const provider = getMetaMaskProvider();
+    const wethAddr = resolveChainWethAddress(targetCid);
+    const arbAddr = await resolveActiveArbitrageContract(targetCid);
+    if (!provider || !wethAddr) {
+        badge.innerText = "WETH N/A";
+        badge.className = "badge badge-yellow";
+        return;
+    }
+    if (!arbAddr || !arbAddr.startsWith("0x") || arbAddr.length !== 42 || /^0x0+$/.test(arbAddr)) {
+        badge.innerText = "Contract Unset";
+        badge.className = "badge badge-yellow";
+        return;
+    }
+    try {
+        const cleanOwner = metamaskAccount.toLowerCase().replace("0x", "").padStart(64, "0");
+        const cleanSpender = arbAddr.toLowerCase().replace("0x", "").padStart(64, "0");
+        const data = "0xdd62ed3e" + cleanOwner + cleanSpender;
+        const hexAllowance = await provider.request({
+            method: "eth_call",
+            params: [{ to: wethAddr, data }, "latest"]
+        });
+        const allowanceVal = (hexAllowance && hexAllowance !== "0x") ? BigInt(hexAllowance) : 0n;
+        if (allowanceVal > 0n) {
+            badge.innerText = "WETH Approved";
+            badge.className = "badge badge-green";
+        } else {
+            badge.innerText = "WETH Not Approved";
+            badge.className = "badge badge-red";
+        }
+    } catch (e) {
+        badge.innerText = "Allowance: --";
+        badge.className = "badge badge-yellow";
+    }
+}
+
+async function wrapEthToWeth() {
+    const provider = getMetaMaskProvider();
+    if (!provider) {
+        showMetaMaskModal();
+        return;
+    }
+    if (!metamaskAccount) {
+        showToast("Connect MetaMask before wrapping ETH -> WETH.", "warning");
+        await connectMetaMask();
+        return;
+    }
+    const amtInput = document.getElementById("wrapEthAmountInput");
+    const amt = parseFloat(amtInput?.value || "0");
+    if (!Number.isFinite(amt) || amt <= 0) {
+        showToast("Enter a positive ETH amount to wrap.", "warning");
+        return;
+    }
+    try {
+        const chainIdHex = metamaskChainId || (await provider.request({ method: "eth_chainId" }));
+        const chainIdNum = parseInt(chainIdHex, 16);
+        const targetChainId = Number(currentSelectedChainId);
+        if (chainIdNum !== targetChainId) {
+            await requestSwitchNetwork(targetChainId);
+            return;
+        }
+        const wethAddr = resolveChainWethAddress(targetChainId);
+        if (!wethAddr) {
+            showToast(`WETH contract not configured on Chain ID ${targetChainId}.`, "error");
+            return;
+        }
+        const rawEthHex = await provider.request({ method: "eth_getBalance", params: [metamaskAccount, "latest"] });
+        const nativeEthBal = (rawEthHex && rawEthHex !== "0x") ? Number(ethers.formatEther(BigInt(rawEthHex))) : Number(clientWalletBalances.eth || 0);
+        if (nativeEthBal - amt < MIN_ETH_GAS_RESERVE) {
+            const maxWrap = Math.max(0, nativeEthBal - MIN_ETH_GAS_RESERVE);
+            showToast(`Gas reserve guard: keep at least ${MIN_ETH_GAS_RESERVE} ETH for gas. Max safe wrap: ${maxWrap.toFixed(4)} ETH.`, "warning");
+            return;
+        }
+        const activeSigner = await getOrRefreshSigner(targetChainId);
+        const wethContract = new ethers.Contract(wethAddr, CLIENT_WETH_ABI, activeSigner);
+        const weiVal = ethers.parseEther(amt.toFixed(18));
+        showToast(`Confirm Wrap ${amt.toFixed(4)} ETH -> WETH in MetaMask...`, "info");
+        const tx = await wethContract.deposit({ value: weiVal });
+        showToast(`Wrapping submitted (${tx.hash.slice(0, 10)}...). Waiting confirmation...`, "info");
+        await tx.wait(1);
+        showToast(`Successfully wrapped ${amt.toFixed(4)} ETH into WETH!`, "success");
+        await fetchClientWalletBalances(metamaskAccount, targetChainId);
+    } catch (err) {
+        if (err.code === "ACTION_REJECTED" || err.code === 4001) {
+            showToast("Wrap ETH transaction rejected in MetaMask.", "warning");
+        } else {
+            showToast(`Wrap ETH error: ${err.message || err}`, "error");
+        }
+    }
+}
+
+async function unwrapWethToEth() {
+    const provider = getMetaMaskProvider();
+    if (!provider) {
+        showMetaMaskModal();
+        return;
+    }
+    if (!metamaskAccount) {
+        showToast("Connect MetaMask before unwrapping WETH -> ETH.", "warning");
+        await connectMetaMask();
+        return;
+    }
+    const amtInput = document.getElementById("wrapEthAmountInput");
+    const amt = parseFloat(amtInput?.value || "0");
+    if (!Number.isFinite(amt) || amt <= 0) {
+        showToast("Enter a positive WETH amount to unwrap.", "warning");
+        return;
+    }
+    try {
+        const chainIdHex = metamaskChainId || (await provider.request({ method: "eth_chainId" }));
+        const chainIdNum = parseInt(chainIdHex, 16);
+        const targetChainId = Number(currentSelectedChainId);
+        if (chainIdNum !== targetChainId) {
+            await requestSwitchNetwork(targetChainId);
+            return;
+        }
+        const wethAddr = resolveChainWethAddress(targetChainId);
+        if (!wethAddr) {
+            showToast(`WETH contract not configured on Chain ID ${targetChainId}.`, "error");
+            return;
+        }
+        const activeSigner = await getOrRefreshSigner(targetChainId);
+        const wethContract = new ethers.Contract(wethAddr, CLIENT_WETH_ABI, activeSigner);
+        const wad = ethers.parseEther(amt.toFixed(18));
+        const wethBal = await wethContract.balanceOf(metamaskAccount);
+        if (wethBal < wad) {
+            showToast(`Insufficient WETH balance (${Number(ethers.formatEther(wethBal)).toFixed(4)} WETH available).`, "warning");
+            return;
+        }
+        showToast(`Confirm Unwrap ${amt.toFixed(4)} WETH -> ETH in MetaMask...`, "info");
+        const tx = await wethContract.withdraw(wad);
+        showToast(`Unwrapping submitted (${tx.hash.slice(0, 10)}...). Waiting confirmation...`, "info");
+        await tx.wait(1);
+        showToast(`Successfully unwrapped ${amt.toFixed(4)} WETH to ETH!`, "success");
+        await fetchClientWalletBalances(metamaskAccount, targetChainId);
+    } catch (err) {
+        if (err.code === "ACTION_REJECTED" || err.code === 4001) {
+            showToast("Unwrap WETH transaction rejected in MetaMask.", "warning");
+        } else {
+            showToast(`Unwrap WETH error: ${err.message || err}`, "error");
+        }
+    }
+}
+
+async function approveWethForContract() {
+    const provider = getMetaMaskProvider();
+    if (!provider) {
+        showMetaMaskModal();
+        return;
+    }
+    if (!metamaskAccount) {
+        showToast("Connect MetaMask before approving WETH.", "warning");
+        await connectMetaMask();
+        return;
+    }
+    try {
+        const chainIdHex = metamaskChainId || (await provider.request({ method: "eth_chainId" }));
+        const chainIdNum = parseInt(chainIdHex, 16);
+        const targetChainId = Number(currentSelectedChainId);
+        if (chainIdNum !== targetChainId) {
+            await requestSwitchNetwork(targetChainId);
+            return;
+        }
+        const wethAddr = resolveChainWethAddress(targetChainId);
+        const arbContractAddr = await resolveActiveArbitrageContract(targetChainId);
+        if (!wethAddr) {
+            showToast(`WETH address missing for Chain ID ${targetChainId}.`, "error");
+            return;
+        }
+        if (!arbContractAddr || !arbContractAddr.startsWith("0x") || arbContractAddr.length !== 42 || /^0x0+$/.test(arbContractAddr)) {
+            showToast("Configure your DexArbitrage contract address before approving WETH.", "warning");
+            return;
+        }
+        const activeSigner = await getOrRefreshSigner(targetChainId);
+        const wethContract = new ethers.Contract(wethAddr, CLIENT_WETH_ABI, activeSigner);
+        showToast("Confirm WETH approval for DexArbitrage in MetaMask...", "info");
+        const tx = await wethContract.approve(arbContractAddr, ethers.MaxUint256);
+        showToast(`WETH approval submitted (${tx.hash.slice(0, 10)}...). Waiting confirmation...`, "info");
+        await tx.wait(1);
+        const badge = document.getElementById("wethAllowanceBadge");
+        if (badge) {
+            badge.innerText = "WETH Approved";
+            badge.className = "badge badge-green";
+        }
+        showToast("WETH approved for DexArbitrage contract!", "success");
+        await refreshWethAllowanceBadge(targetChainId);
+    } catch (err) {
+        if (err.code === "ACTION_REJECTED" || err.code === 4001) {
+            showToast("WETH approval rejected in MetaMask.", "warning");
+        } else {
+            showToast(`WETH approval error: ${err.message || err}`, "error");
+        }
+    }
+}
+
 const CLIENT_ROUTER_V2_ABI = [
     "function swapExactTokensForTokens(uint amountIn, uint amountOutMin, address[] calldata path, address to, uint deadline) returns (uint[] memory amounts)",
     "function swapExactETHForTokens(uint amountOutMin, address[] calldata path, address to, uint deadline) payable returns (uint[] memory amounts)",
@@ -3840,6 +4099,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
         clientWalletBalances.updated = Date.now();
         // Render final balances using MetaMask's actual chain labels
         renderClientWalletBalances(actualMmChainId);
+        refreshWethAllowanceBadge(actualMmChainId);
     } catch (err) {
         console.warn("[Client Web3 Balance fetch error]:", err);
     }
@@ -3860,6 +4120,8 @@ function renderClientWalletBalances(chainId) {
     setText("balETHusd", `≈ $${(Number(clientWalletBalances.eth || 0) * ethPrice).toFixed(2)} ${quoteSym}`);
     setText("balWETH", `${Number(clientWalletBalances.weth || 0).toFixed(4)} WETH`);
     setText("balWETHusd", `≈ $${(Number(clientWalletBalances.weth || 0) * ethPrice).toFixed(2)} ${quoteSym}`);
+    setText("wrapCardEthBal", `${Number(clientWalletBalances.eth || 0).toFixed(4)} ${nativeSym}`);
+    setText("wrapCardWethBal", `${Number(clientWalletBalances.weth || 0).toFixed(4)} WETH`);
     setText("balUSDT", `$${Number(clientWalletBalances.usdt || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} USDT`);
 
     const effectiveUsdc = (clientWalletBalances.usdc || 0) + (clientWalletBalances.usdbc || 0) + (clientWalletBalances.usdc_e || 0);
@@ -5135,6 +5397,15 @@ async function executeMetaMaskOnChainTrade(options = {}) {
 
         const buyDexName = route.buy_dex || "Uniswap_V2";
         const sellDexName = route.sell_dex || "SushiSwap_V2";
+        if (route.execution_status === "QUOTE_ONLY") {
+            renderExecutionResult({
+                success: false,
+                status: "V3_ADAPTER_REQUIRED",
+                message: `Selected route (${buyDexName} -> ${sellDexName}) is QUOTE_ONLY until a V3ToV2RouterAdapter address is configured for ${targetChainInfo.name}.`
+            });
+            showToast("V3 route is QUOTE_ONLY until V3ToV2RouterAdapter is configured.", "warning");
+            return;
+        }
         const routerBuyAddress = routers[buyDexName] || routerAddress;
         const routerSellAddress = routers[sellDexName];
 

@@ -215,8 +215,20 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
     if buy_dex == sell_dex or routers_map.get(buy_dex, "").lower() == routers_map.get(sell_dex, "").lower():
         raise ValueError("Arbitrage unavailable: fewer than two valid DEX routers configured.")
 
-    router_buy = Web3.to_checksum_address(routers_map[buy_dex])
-    router_sell = Web3.to_checksum_address(routers_map[sell_dex])
+    buy_router_raw = routers_map[buy_dex]
+    sell_router_raw = routers_map[sell_dex]
+    for leg_dex in (buy_dex, sell_dex):
+        if config.is_v3_dex(leg_dex, chain_id=cid):
+            adapter_addr = config.resolve_v3_adapter_address(leg_dex, chain_id=cid)
+            if not adapter_addr:
+                raise ValueError(f"QUOTE_ONLY: {leg_dex} requires a configured V3ToV2RouterAdapter address on chain {cid}.")
+            if leg_dex == buy_dex:
+                buy_router_raw = adapter_addr
+            if leg_dex == sell_dex:
+                sell_router_raw = adapter_addr
+
+    router_buy = Web3.to_checksum_address(buy_router_raw)
+    router_sell = Web3.to_checksum_address(sell_router_raw)
     token_in = Web3.to_checksum_address(quote_tok["address"])
     token_out = Web3.to_checksum_address(base_tok["address"])
 

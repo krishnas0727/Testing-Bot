@@ -42,6 +42,20 @@ from dex_contract import (
     pad_uint256,
 )
 
+SELECTOR_QUOTER_V2_SINGLE = "0xc6a5026a"
+
+
+def encode_quoter_v2_single(token_in: str, token_out: str, amount_in_raw: int, fee_tier: int) -> str:
+    """Encode IQuoterV2.quoteExactInputSingle((address,address,uint256,uint24,uint160)) calldata."""
+    return (
+        SELECTOR_QUOTER_V2_SINGLE
+        + pad_address(token_in)
+        + pad_address(token_out)
+        + pad_uint256(int(amount_in_raw))
+        + pad_uint256(int(fee_tier))
+        + pad_uint256(0)
+    )
+
 # Standard pair addresses for Uniswap V2 & SushiSwap V2 on Ethereum Mainnet
 KNOWN_PAIRS = {
     "Uniswap_V2": {
@@ -758,6 +772,8 @@ def estimate_optimal_trade_amount(
 ) -> Dict[str, Any]:
     """Evaluate 10%, 25%, 50%, and 100% of max_trade_amount against pool reserves to maximize net_profit_usdt."""
     eff_fee = float(fee_pct if fee_pct is not None else getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    buy_fee = float(buy_q.get("fee_pct")) if (fee_pct is None and buy_q.get("fee_pct") is not None) else eff_fee
+    sell_fee = float(sell_q.get("fee_pct")) if (fee_pct is None and sell_q.get("fee_pct") is not None) else eff_fee
     eff_min = float(min_trade_amount if min_trade_amount is not None else getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
     cap_amt = max(eff_min, float(max_trade_amount or getattr(config, "MAX_TRADE_AMOUNT", 20.0)))
     buy_base_res = float(buy_q.get("base_reserve", 0.0))
@@ -786,10 +802,10 @@ def estimate_optimal_trade_amount(
     best_safe = None
     best_any = None
     for amt in candidates:
-        base_out = calculate_amount_out(amt, buy_quote_res, buy_base_res, fee_pct=eff_fee)
+        base_out = calculate_amount_out(amt, buy_quote_res, buy_base_res, fee_pct=buy_fee)
         if base_out <= 0:
             continue
-        quote_out = calculate_amount_out(base_out, sell_base_res, sell_quote_res, fee_pct=eff_fee)
+        quote_out = calculate_amount_out(base_out, sell_base_res, sell_quote_res, fee_pct=sell_fee)
         if quote_out <= 0:
             continue
         b_imp = calculate_price_impact(amt, base_out, 1.0 / buy_spot if buy_spot > 0 else 0.0)
@@ -892,8 +908,150 @@ def estimate_arbitrage_gas_cost_usd(
 # DEX LIVE QUOTES
 # ============================================================
 
+def fetch_v3_quote(
+    dex_name: str,
+    amount_usdt: float,
+    base_sym: str = "WETH",
+    quote_sym: str = "USDT",
+    chain_id: Optional[int] = None,
+    trading_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Query Uniswap V3 / PancakeSwap V3 QuoterV2 across fee tiers [100, 500, 3000] and select best tier."""
+    cid, chain_info = _resolve_chain_context(chain_id)
+    v3_cfg = config.get_v3_protocol_config(dex_name, chain_id=cid) or {}
+    quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
+    swap_router = str(v3_cfg.get("swap_router") or "").strip()
+    adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid)
+    exec_status = "EXECUTABLE" if adapter_addr else "QUOTE_ONLY"
+    fee_tiers = [int(t) for t in (v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+    is_mock = _is_mock_mode(trading_mode)
+
+    tokens = chain_info.get("tokens") if (chain_id is not None and chain_info.get("tokens")) else config.TOKEN_REGISTRY
+    base_info = tokens.get(base_sym, {})
+    quote_info = tokens.get(quote_sym, {})
+    base_addr = str(base_info.get("address") or "")
+    quote_addr = str(quote_info.get("address") or "")
+    base_dec = int(base_info.get("decimals", 18))
+    quote_dec = int(quote_info.get("decimals", 6))
+
+    probe_quote = max(float(amount_usdt or 10.0), 1.0)
+    best_fee = None
+    best_base_out = 0.0
+    now = time.time()
+
+    if quoter_v2 and base_addr and quote_addr:
+        amount_in_raw = to_raw_units(probe_quote, quote_dec)
+        any_call_answered = False
+        failed_tiers = []
+        if amount_in_raw > 0:
+            for tier in fee_tiers:
+                miss_k = (cid, "v3_tier", quoter_v2.lower(), quote_addr.lower(), base_addr.lower(), tier)
+                if miss_k in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[miss_k][0] < _MISSING_PAIR_CACHE_TTL):
+                    continue
+                try:
+                    calldata = encode_quoter_v2_single(quote_addr, base_addr, amount_in_raw, tier)
+                    res = eth_call(quoter_v2, calldata, chain_id=chain_id)
+                    if res and res != "0x" and len(res) >= 66:
+                        any_call_answered = True
+                        out_raw = int(res[2:66], 16)
+                        out_human = float(from_raw_units(out_raw, base_dec))
+                        if out_human > best_base_out:
+                            best_base_out = out_human
+                            best_fee = tier
+                        elif out_human <= 0:
+                            failed_tiers.append(miss_k)
+                    else:
+                        failed_tiers.append(miss_k)
+                except Exception:
+                    failed_tiers.append(miss_k)
+            if any_call_answered:
+                for mk in failed_tiers:
+                    _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier missing for {dex_name} {base_sym}/{quote_sym}")
+
+    if best_base_out > 0 and best_fee is not None:
+        fee_pct = round(best_fee / 10_000.0, 4)
+        fee_fraction = best_fee / 1_000_000.0
+        buy_effective_price = probe_quote / best_base_out
+        spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
+
+        # Probe reverse swap for accurate sell-side V3 execution quote
+        sell_effective_price = spot_price * (1.0 - fee_fraction)
+        try:
+            rev_raw = to_raw_units(best_base_out, base_dec)
+            if rev_raw > 0:
+                rev_cd = encode_quoter_v2_single(base_addr, quote_addr, rev_raw, best_fee)
+                rev_res = eth_call(quoter_v2, rev_cd, chain_id=chain_id)
+                if rev_res and rev_res != "0x" and len(rev_res) >= 66:
+                    rev_quote_out = float(from_raw_units(int(rev_res[2:66], 16), quote_dec))
+                    if rev_quote_out > 0:
+                        sell_effective_price = rev_quote_out / best_base_out
+        except Exception:
+            pass
+
+        is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
+        virtual_quote_res = 8_000_000.0 if is_stable_pair else 10_000_000.0
+        virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
+        source = "on-chain-rpc"
+        buy_impact = calculate_price_impact(probe_quote, best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
+        sell_impact = calculate_price_impact(best_base_out, best_base_out * sell_effective_price, spot_price)
+    elif not is_mock:
+        raise RuntimeError(
+            f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
+            f"(pair=None). Refusing to use simulated pools outside MOCK mode."
+        )
+    else:
+        is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
+        best_fee = 100 if is_stable_pair else 500
+        fee_pct = round(best_fee / 10_000.0, 4)
+        fee_fraction = best_fee / 1_000_000.0
+        ref_uni = _last_uniswap_spot_by_chain.get(cid, _last_uniswap_spot)
+        if not (500.0 <= ref_uni <= 20_000.0):
+            ref_uni = 3000.0
+        t = time.time()
+        if is_stable_pair:
+            disloc = 0.0018 if "pancake" in dex_name.lower() else -0.0008
+            spot_price = round(1.0 + disloc + math.sin(t / 14.0) * 0.0003, 4)
+            virtual_quote_res = 8_000_000.0
+        else:
+            pct_shift = 0.0038 if "pancake" in dex_name.lower() else -0.0018
+            spot_price = round(ref_uni * (1.0 + pct_shift + math.cos(t / 13.0) * 0.0005), 2)
+            virtual_quote_res = 10_000_000.0
+        virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
+        weth_rx = calculate_amount_out(probe_quote, virtual_quote_res, virtual_base_res, fee_pct=fee_pct)
+        buy_effective_price = probe_quote / weth_rx if weth_rx > 0 else spot_price
+        usdt_ret = calculate_amount_out(weth_rx, virtual_base_res, virtual_quote_res, fee_pct=fee_pct) if weth_rx > 0 else 0.0
+        sell_effective_price = usdt_ret / weth_rx if weth_rx > 0 else spot_price
+        buy_impact = calculate_price_impact(probe_quote, weth_rx, 1.0 / spot_price if spot_price > 0 else 0.0)
+        sell_impact = calculate_price_impact(weth_rx, usdt_ret, spot_price)
+        source = "simulated-pool"
+
+    return {
+        "dex": dex_name,
+        "spot_price": spot_price,
+        "buy_price": buy_effective_price,
+        "sell_price": sell_effective_price,
+        "base_reserve": virtual_base_res,
+        "quote_reserve": virtual_quote_res,
+        "buy_price_impact_pct": round(buy_impact, 3),
+        "sell_price_impact_pct": round(sell_impact, 3),
+        "fee_pct": fee_pct,
+        "fee_tier_bps": best_fee,
+        "is_v3": True,
+        "quoter_v2": quoter_v2,
+        "swap_router": swap_router,
+        "router": adapter_addr or swap_router,
+        "v3_adapter_configured": bool(adapter_addr),
+        "execution_status": exec_status,
+        "source": source,
+        "received_at": time.time(),
+    }
+
+
 def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quote_sym: str = "USDT", chain_id: Optional[int] = None, trading_mode: Optional[str] = None) -> Dict[str, Any]:
     """Fetch executable buy (USDT -> WETH) and sell (WETH -> USDT) quotes for notional amount."""
+    if config.is_v3_dex(dex_name, chain_id=chain_id):
+        return fetch_v3_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+
     pool = get_dex_reserves(dex_name, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
     base_res = pool["base_reserve"]
     quote_res = pool["quote_reserve"]
@@ -941,6 +1099,10 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
         "quote_reserve": quote_res,
         "buy_price_impact_pct": round(buy_price_impact, 3),
         "sell_price_impact_pct": round(sell_price_impact, 3),
+        "fee_pct": float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30)),
+        "fee_tier_bps": int(round(float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30)) * 100)),
+        "is_v3": False,
+        "execution_status": "EXECUTABLE",
         "source": pool["source"],
         "received_at": time.time(),
     }
@@ -1131,7 +1293,15 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
             "net_profit": net_profit
         }
 
-    # Guard 3: Live / Testnet execution requires armed state
+    # Guard 3: Live / Testnet execution requires armed state + V3 adapter when routing via V3
+    if mode in ("LIVE", "TESTNET"):
+        for v3_leg in (buy_dex, sell_dex):
+            if config.is_v3_dex(v3_leg, chain_id=cid) and not config.is_v3_adapter_configured(v3_leg, chain_id=cid):
+                return {
+                    "success": False,
+                    "status": "V3_ADAPTER_REQUIRED",
+                    "message": f"{v3_leg} is QUOTE_ONLY until its V3ToV2RouterAdapter address is configured for chain {cid}."
+                }
     if "live_trading_armed" in plan:
         is_armed = bool(plan.get("live_trading_armed"))
     else:

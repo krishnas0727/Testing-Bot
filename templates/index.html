@@ -587,6 +587,25 @@
                     <small id="balETHusd" style="color:var(--text-muted);">≈ $0.00 USDT</small>
                 </div>
             </div>
+
+            <!-- ETH <-> WETH WRAPPER & APPROVE ACTION ROW -->
+            <div id="wethWrapperControls" style="margin-top:12px; padding:10px 14px; background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <span style="font-size:11px; font-weight:700; color:#e2e8f0; text-transform:uppercase; letter-spacing:0.4px;">ETH &harr; WETH</span>
+                    <span style="font-size:11px; font-family:var(--font-mono); color:#c084fc; background:rgba(168,85,247,0.12); padding:3px 8px; border-radius:4px;">ETH: <strong id="wrapCardEthBal">0.0000 ETH</strong></span>
+                    <span style="font-size:11px; font-family:var(--font-mono); color:#00f2fe; background:rgba(0,242,254,0.12); padding:3px 8px; border-radius:4px;">WETH: <strong id="wrapCardWethBal">0.0000 WETH</strong></span>
+                    <span id="wethAllowanceBadge" class="badge badge-yellow" style="font-size:10px;">Allowance: --</span>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <input type="number" id="wrapEthAmountInput" step="0.0001" min="0.0001" value="0.01" placeholder="0.01" title="Amount in ETH / WETH (keeps >= 0.0015 ETH for gas)" style="width:94px; padding:5px 8px; font-size:12px; font-family:var(--font-mono); background:#0f172a; color:#f8fafc; border:1px solid #334155; border-radius:6px; outline:none;" />
+                        <span style="font-size:10px; color:#94a3b8;">Keep &ge; 0.0015 ETH gas</span>
+                    </div>
+                    <button type="button" id="btnWrapEth" class="btn btn-secondary" onclick="wrapEthToWeth()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(0,242,254,0.45); color:#00f2fe;">Wrap ETH &rarr; WETH</button>
+                    <button type="button" id="btnUnwrapWeth" class="btn btn-secondary" onclick="unwrapWethToEth()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(168,85,247,0.45); color:#c084fc;">Unwrap WETH &rarr; ETH</button>
+                    <button type="button" id="btnApproveWeth" class="btn btn-secondary" onclick="approveWethForContract()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(34,197,94,0.45); color:#22c55e;">Approve WETH</button>
+                </div>
+            </div>
         </div>
 
         <!-- CHARTS & LIVE OPPORTUNITY SECTION -->
@@ -1643,6 +1662,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=3.5"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=3.6"></script>
 </body>
 </html>
