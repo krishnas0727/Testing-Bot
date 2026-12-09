@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=3.9", html_src)
+        self.assertIn("?v=4.0", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -639,9 +639,9 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(scanned["best_route"]["token_pair"], "WETH/USDT")
             self.assertEqual(scanned["best_route"]["buy_dex"], "Uniswap_V2")
             self.assertEqual(scanned["best_route"]["sell_dex"], "PancakeSwap_V2")
-            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
-            # 5 pairs * 3*2=6 directed DEX combinations = 30 total routes ranked descending
-            self.assertEqual(len(scanned["opportunities"]), 30)
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+            # 3 pairs * 3*2=6 directed DEX combinations = 18 total routes ranked descending
+            self.assertEqual(len(scanned["opportunities"]), 18)
             self.assertLessEqual(len(scanned["top_opportunities"]), 10)
             profits = [o["net_profit_usdt"] for o in scanned["opportunities"]]
             self.assertEqual(profits, sorted(profits, reverse=True))
@@ -715,7 +715,7 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(mkt_pinned["data"]["best_route"]["token_pair"], "USDC/USDT")
             self.assertEqual(mkt_pinned["data"]["best_route"]["buy_dex"], "Uniswap_V2")
             self.assertEqual(mkt_pinned["data"]["best_route"]["sell_dex"], "SushiSwap_V2")
-            self.assertEqual(set(mkt_pinned["supported_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
+            self.assertEqual(set(mkt_pinned["supported_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
 
             # 3. /api/market/all-pairs highlights USDC/USDT as active and preserves 4-decimal stable pricing
             ap_json = client.get("/api/market/all-pairs?chain_id=42161").get_json()
@@ -799,8 +799,8 @@ class Step5Tests(unittest.TestCase):
             scanned = arbitrage.scan_arbitrage_opportunities(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
             self.assertIsNotNone(scanned)
             self.assertGreaterEqual(len(scanned["dex_prices"]), 4)
-            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"})
-            self.assertEqual(len(scanned["opportunities"]), 5 * 12 * 11)
+            self.assertEqual(set(scanned["scanned_pairs"]), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
+            self.assertEqual(len(scanned["opportunities"]), 3 * 12 * 11)
 
             client, hdrs = self._login_client(self.uid1, "alice_step5")
             client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "MOCK"}, headers=hdrs)
@@ -1086,7 +1086,7 @@ class Step5Tests(unittest.TestCase):
         def fake_scan_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
             pair = f"{base_sym}/{quote_sym}"
             scan_pairs_seen.append(pair)
-            if pair == "WETH/USDC.e":
+            if pair == "WETH/USDC":
                 return {
                     "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
                     "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3030.0, "base_reserve": 5000.0, "quote_reserve": 15_150_000.0, "source": "simulated-pool"},
@@ -1096,7 +1096,7 @@ class Step5Tests(unittest.TestCase):
                     "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "source": "simulated-pool"},
                     "Elk_V2": {"dex": "Elk_V2", "spot_price": 2930.0, "base_reserve": 5000.0, "quote_reserve": 14_650_000.0, "source": "simulated-pool"},
                 }
-            if pair == "USDC.e/USDT":
+            if pair == "USDC/USDT":
                 return {
                     "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0040, "base_reserve": 5_000_000.0, "quote_reserve": 5_020_000.0, "source": "simulated-pool"},
                 }
@@ -1107,23 +1107,43 @@ class Step5Tests(unittest.TestCase):
              patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}):
             res = arbitrage.analyze_market(custom_amount=10.0, chain_id=42161, trading_mode="MOCK")
         self.assertIsNotNone(res)
-        # Exactly 5 calls (one per Arbitrum supported pair), zero redundant alt-pair fetches!
-        self.assertEqual(len(scan_pairs_seen), 5)
-        self.assertIn("WETH/USDC.e", scan_pairs_seen)
-        self.assertIn("USDC.e/USDT", scan_pairs_seen)
+        # Exactly 3 calls (one per active Arbitrum pair), zero redundant alt-pair fetches and zero USDC.e
+        self.assertEqual(len(scan_pairs_seen), 3)
+        self.assertEqual(set(scan_pairs_seen), {"WETH/USDC", "WETH/USDT", "USDC/USDT"})
         tri_pairs = {t["token_pair"] for t in (res.get("triangular_opportunities") or [])}
-        self.assertTrue("WETH/USDT/USDC.e" in tri_pairs or "WETH/USDC.e/USDT" in tri_pairs)
+        self.assertTrue("WETH/USDT/USDC" in tri_pairs or "WETH/USDC/USDT" in tri_pairs)
+        for t_opp in (res.get("triangular_opportunities") or []):
+            self.assertFalse(t_opp.get("requires_weth_balance"))
+            self.assertIn(t_opp.get("funding_token"), ("USDC", "USDT"))
 
-        # 5. Config & frontend register Arbitrum USDC.e + WETH/USDC.e + USDC.e/USDT
+        # 5. Config & frontend expose strictly the 3 native Arbitrum pairs (no USDC.e pairs)
         arb = config.CHAIN_REGISTRY[42161]
-        self.assertEqual(arb["tokens"]["USDC.e"]["address"], "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8")
-        self.assertEqual(arb["tokens"]["USDC.e"]["decimals"], 6)
-        self.assertIn("WETH/USDC.e", arb["supported_pairs"])
-        self.assertIn("USDC.e/USDT", arb["supported_pairs"])
+        self.assertEqual(list(config.PAIRS.keys()), ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
+        self.assertEqual(arb["supported_pairs"], ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
+        self.assertNotIn("WETH/USDC.e", arb["supported_pairs"])
+        self.assertNotIn("USDC.e/USDT", arb["supported_pairs"])
         js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
-        self.assertIn("WETH/USDC.e", js_src)
-        self.assertIn("USDC.e/USDT", js_src)
-        self.assertIn("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", js_src)
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        self.assertNotIn("WETH/USDC.e", html_src)
+        self.assertNotIn("USDC.e/USDT", html_src)
+        self.assertNotIn("0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", js_src)
+
+        # 6. Wallet readiness passes with 0 WETH when native ETH gas >= 0.0015 and USDC/USDT funded & approved
+        import wallet_manager
+        with patch("wallet_manager.get_wallet_balances", return_value={
+            "is_connected": True, "wallet_address": "0x1111111111111111111111111111111111111111",
+            "eth": 0.005, "weth": 0.0, "usdc": 25.0, "usdt": 25.0,
+        }), patch("wallet_manager.check_token_allowance", return_value=100.0):
+            ready = wallet_manager.check_stablecoin_wallet_readiness(
+                "0x1111111111111111111111111111111111111111",
+                "0x2222222222222222222222222222222222222222",
+                quote_sym="USDC",
+                required_amount=10.0,
+                chain_id=42161,
+            )
+            self.assertTrue(ready["ok"])
+            self.assertEqual(ready["weth_balance"], 0.0)
+            self.assertFalse(ready["requires_weth_balance"])
 
     def test_arbitrum_pancake_v3_uniswap_v3_fee_tier_math_quote_only_and_weth_wrapper_ui(self):
         """Verify PancakeSwap_V3 & Uniswap_V3 multi-tier QuoterV2 quotes, exact 0.01%/0.05% vs 0.30% profit math,
@@ -1422,7 +1442,6 @@ class Step5Tests(unittest.TestCase):
         arb = config.CHAIN_REGISTRY[42161]
         weth_addr = arb["tokens"]["WETH"]["address"].lower()
         usdc_addr = arb["tokens"]["USDC"]["address"].lower()
-        usdc_e_addr = arb["tokens"]["USDC.e"]["address"].lower()
         usdt_addr = arb["tokens"]["USDT"]["address"].lower()
 
         def _pack_quoter_v2(amount_out: int, sqrt_x96: int, ticks: int, gas: int) -> str:
@@ -1450,22 +1469,19 @@ class Step5Tests(unittest.TestCase):
                 # Reverse WETH -> USDC (6 decimals)
                 human_weth = amt_in / 1e18
                 return _pack_quoter_v2(int(human_weth * 2997.0 * 1e6), sqrt_weth_3000, 1, 95_000)
-            if t_in == usdt_addr and t_out == usdc_e_addr:
-                # Distorted 100 bps (5.0 USDT -> 1.31131 USDC.e = $3.81, 9 ticks, 2.98M gas) vs healthy 500 bps (4.997 USDC.e)
+            if t_in == usdt_addr and t_out == usdc_addr:
+                # Distorted 100 bps (5.0 USDT -> 1.31131 USDC = $3.81, 9 ticks, 2.98M gas) vs healthy 500 bps (4.997 USDC)
                 sqrt_1to1 = int(math.sqrt(1.0) * (1 << 96))
                 if fee_tier == 100:
                     return _pack_quoter_v2(1_311_310, int(sqrt_1to1 * 0.01), 9, 2_986_588)
                 if fee_tier == 500:
                     return _pack_quoter_v2(4_997_500, sqrt_1to1, 1, 105_000)
                 return "0x"
-            if t_in == usdc_e_addr and t_out == usdt_addr:
-                sqrt_1to1 = int(math.sqrt(1.0) * (1 << 96))
-                return _pack_quoter_v2(4_995_000, sqrt_1to1, 1, 105_000)
             return "0x"
 
         with patch("dex_engine.eth_call", side_effect=_fake_quoter_weth_and_stable):
             q_weth = dex_engine.fetch_v3_quote("Uniswap_V3", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
-            q_stable = dex_engine.fetch_v3_quote("PancakeSwap_V3", 5.0, "USDC.e", "USDT", chain_id=42161, trading_mode="LIVE")
+            q_stable = dex_engine.fetch_v3_quote("PancakeSwap_V3", 5.0, "USDC", "USDT", chain_id=42161, trading_mode="LIVE")
         # Both must skip thin/distorted 100 bps tier and select healthy 500 bps tier
         self.assertEqual(q_weth["fee_tier_bps"], 500)
         self.assertAlmostEqual(q_weth["spot_price"], 3000.0, delta=15.0)
@@ -1486,7 +1502,7 @@ class Step5Tests(unittest.TestCase):
             "confirm_live": True,
             "live_trading_armed": True,
             "min_profit": 0.01,
-            "symbol": "USDC.e/USDT",
+            "symbol": "USDC/USDT",
             "pair_mode": "manual",
         }, headers=hdrs)
 
@@ -1494,7 +1510,7 @@ class Step5Tests(unittest.TestCase):
         with patch("arbitrage.get_all_dex_quotes", return_value=phantom_quotes), \
              patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.02, "gas_cost_usd": 0.005, "l2_gas_cost_usd": 0.005, "is_gas_acceptable": True}), \
              patch("config.is_v3_adapter_configured", return_value=True):
-            mkt_guard = arbitrage.analyze_market(custom_amount=5.0, chain_id=42161, user_id=self.uid1, symbol="USDC.e/USDT", trading_mode="LIVE", scan_all_pairs=False)
+            mkt_guard = arbitrage.analyze_market(custom_amount=5.0, chain_id=42161, user_id=self.uid1, symbol="USDC/USDT", trading_mode="LIVE", scan_all_pairs=False)
         self.assertFalse(mkt_guard["is_profitable"])
         self.assertEqual(mkt_guard["best_route"]["profitability_status"], "UNREALISTIC_SPREAD_GUARD")
         self.assertTrue(mkt_guard["best_route"]["unrealistic_spread_guard"])
@@ -1504,7 +1520,7 @@ class Step5Tests(unittest.TestCase):
              patch("config.is_v3_adapter_configured", return_value=True):
             vp_res = client.post("/api/trade/verify-profit", json={
                 "chain_id": 42161,
-                "symbol": "USDC.e/USDT",
+                "symbol": "USDC/USDT",
                 "buy_dex": "Uniswap_V3",
                 "sell_dex": "PancakeSwap_V3",
                 "trade_amount": 5.0,
@@ -1807,6 +1823,64 @@ class Step5Tests(unittest.TestCase):
         self.assertIn("MARKET_POLL_INTERVAL_MS = 750", js_src)
         self.assertIn("!isFetchingMarket", js_src)
         self.assertIn("json.scan_ms", js_src)
+
+    def test_max_gas_price_ceiling_persists_db_runtime_and_low_arbitrum_values(self):
+        """Verify max_gas_price_gwei persists to DB/runtime config, survives reload, and accepts 0.5 / 2 Gwei."""
+        prev_gas_cfg = getattr(config, "MAX_GAS_PRICE_GWEI", 50.0)
+        prev_gas_env = os.environ.get("MAX_GAS_PRICE_GWEI")
+        try:
+            client, hdrs = self._login_client(self.uid1, "alice_step5")
+
+            # 1. Fractional Arbitrum One ceiling (0.5 Gwei) persists across POST -> GET & DB & runtime config
+            r1 = client.post("/api/settings", json={"chain_id": 42161, "max_gas_price_gwei": 0.5}, headers=hdrs)
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.get_json()
+            self.assertTrue(d1["success"])
+            self.assertAlmostEqual(float(d1["settings"]["max_gas_price_gwei"]), 0.5, places=4)
+            self.assertAlmostEqual(float(config.MAX_GAS_PRICE_GWEI), 0.5, places=4)
+            self.assertAlmostEqual(float(database.load_all_bot_settings(user_id=self.uid1)["max_gas_price_gwei"]), 0.5, places=4)
+
+            # Simulate fresh GET /api/settings reload even if global fallback returns to 50.0
+            config.MAX_GAS_PRICE_GWEI = 50.0
+            g1 = client.get("/api/settings")
+            self.assertEqual(g1.status_code, 200)
+            self.assertAlmostEqual(float(g1.get_json()["settings"]["max_gas_price_gwei"]), 0.5, places=4)
+
+            # 2. Integer L2 ceiling (2 Gwei) also saves & reloads cleanly
+            r2 = client.post("/api/settings", json={"max_gas_price_gwei": 2}, headers=hdrs)
+            self.assertEqual(r2.status_code, 200)
+            self.assertAlmostEqual(float(r2.get_json()["settings"]["max_gas_price_gwei"]), 2.0, places=4)
+            self.assertAlmostEqual(float(config.MAX_GAS_PRICE_GWEI), 2.0, places=4)
+            g2 = client.get("/api/settings")
+            self.assertAlmostEqual(float(g2.get_json()["settings"]["max_gas_price_gwei"]), 2.0, places=4)
+
+            # 3. Non-positive or malformed values return 400 and leave saved 2.0 untouched
+            bad = client.post("/api/settings", json={"max_gas_price_gwei": 0}, headers=hdrs)
+            self.assertEqual(bad.status_code, 400)
+            bad_str = client.post("/api/settings", json={"max_gas_price_gwei": "invalid"}, headers=hdrs)
+            self.assertEqual(bad_str.status_code, 400)
+            self.assertAlmostEqual(float(client.get("/api/settings").get_json()["settings"]["max_gas_price_gwei"]), 2.0, places=4)
+
+            # 4. Runtime profit calculation honors 0.5 Gwei ceiling (0.1 Gwei ok, 1.5 Gwei rejected)
+            buy_q = {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 5000.0, "quote_reserve": 15_000_000.0, "fee_pct": 0.01}
+            sell_q = {"dex": "PancakeSwap_V3", "spot_price": 3020.0, "base_reserve": 5000.0, "quote_reserve": 15_100_000.0, "fee_pct": 0.05}
+            with patch("arbitrage.config.CHAIN_ID", 42161), patch("arbitrage.config.TRADING_MODE", "MOCK"):
+                ok_res = arbitrage._calculate_net_profit(100.0, buy_q, sell_q, gas_price_gwei=0.1, eth_price_usdt=3000.0, max_gas_price_gwei=0.5)
+                blocked_res = arbitrage._calculate_net_profit(100.0, buy_q, sell_q, gas_price_gwei=1.5, eth_price_usdt=3000.0, max_gas_price_gwei=0.5)
+            self.assertTrue(ok_res["is_gas_acceptable"])
+            self.assertFalse(blocked_res["is_gas_acceptable"])
+
+            # 5. UI input supports decimal Gwei (e.g. 0.5) and JS validates before posting
+            html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+            js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+            self.assertIn('id="cfgGasCeiling" class="form-control" step="0.01" min="0.01"', html_src)
+            self.assertIn("max_gas_price_gwei: gasCeilingVal", js_src)
+        finally:
+            config.MAX_GAS_PRICE_GWEI = prev_gas_cfg
+            if prev_gas_env is None:
+                os.environ.pop("MAX_GAS_PRICE_GWEI", None)
+            else:
+                os.environ["MAX_GAS_PRICE_GWEI"] = prev_gas_env
 
 
 if __name__ == "__main__":

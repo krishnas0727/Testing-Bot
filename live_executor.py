@@ -266,6 +266,8 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
             if leg_dex == sell_dex:
                 sell_router_raw = adapter_addr
 
+    if str(quote_sym).upper() == "WETH":
+        raise ValueError("Route must start and end in USDC or USDT; WETH wallet funding is not required or permitted.")
     router_buy = Web3.to_checksum_address(buy_router_raw)
     router_sell = Web3.to_checksum_address(sell_router_raw)
     token_in = Web3.to_checksum_address(quote_tok["address"])
@@ -477,11 +479,14 @@ def preflight(
                 problems.append(f"Address is not a DexArbitrage contract (owner() failed): {exc}")
 
     eth_bal = w3.eth.get_balance(acct.address) / 1e18
+    min_gas_eth = float(_cfg("MIN_ETH_GAS_RESERVE", 0.0015))
     info["native_balance"] = eth_bal
-    if eth_bal < 0.0002:
-        problems.append(f"Signer has only {eth_bal:.6f} native ETH for gas.")
+    info["min_gas_eth"] = min_gas_eth
+    if eth_bal < min_gas_eth:
+        problems.append(f"Signer has only {eth_bal:.6f} native ETH for gas (minimum {min_gas_eth:.4f} ETH required).")
 
-    if quote_sym:
+    # Only check quote stablecoin (USDC/USDT) balance & allowance — never require WETH wallet balance/allowance
+    if quote_sym and str(quote_sym).upper() != "WETH":
         reg = chain_info.get("tokens") or config.TOKEN_REGISTRY
         tok = reg.get(quote_sym)
         if tok and contract_addr:
@@ -764,8 +769,9 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 _gas_fee_cache[fee_k] = (now_cache_ts, base_fee, tip, max_fee)
 
             gwei = max_fee / 1e9
-            if gwei > float(_cfg("MAX_GAS_PRICE_GWEI", 50.0)):
-                return _fail("TRADE_SKIPPED", f"Gas {gwei:.4f} Gwei exceeds MAX_GAS_PRICE_GWEI.", t)
+            max_gas_gwei = config.get_max_gas_price_gwei(user_settings)
+            if gwei > max_gas_gwei:
+                return _fail("TRADE_SKIPPED", f"Gas {gwei:.4f} Gwei exceeds MAX_GAS_PRICE_GWEI ({max_gas_gwei:.2f}).", t)
 
             gas_limit = int(gas_est * float(_cfg("LIVE_GAS_LIMIT_BUFFER", 1.3)))
 

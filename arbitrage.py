@@ -607,6 +607,8 @@ def _evaluate_single_pair(
                 "buy_dex": buy_dex,
                 "sell_dex": sell_dex,
                 "token_pair": active_symbol,
+                "funding_token": quote_sym,
+                "requires_weth_balance": False,
                 "chain_id": chain_id_val,
                 "chain_name": chain_name_val,
                 "chain_label": chain_label_val,
@@ -840,10 +842,10 @@ def compute_triangular_opportunities(
     mode: str = "MOCK",
     max_trade_amount: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
-    """Compute implied 3-token triangular spreads for WETH <-> USDT <-> (USDC / USDC.e) across all Arbitrum DEXs.
+    """Compute implied 3-token triangular spreads for WETH <-> USDT <-> native USDC across Arbitrum DEXs.
 
-    Evaluates Cycle A (USDT -> WETH -> <STABLE> -> USDT) and Cycle B (<STABLE> -> WETH -> USDT -> <STABLE>)
-    for both native USDC and bridged USDC.e.
+    Evaluates Cycle A (USDT -> WETH -> USDC -> USDT) and Cycle B (USDC -> WETH -> USDT -> USDC)
+    so every route starts and ends in USDT or native USDC with zero wallet WETH balance required.
     """
     q_weth_usdt = quotes_by_pair.get("WETH/USDT") or {}
     if not q_weth_usdt or trade_amount <= 0:
@@ -897,10 +899,13 @@ def compute_triangular_opportunities(
             and is_bluechip_pair(token_pair)
             and spot_spread_pct > max_spread_cap
         )
+        funding_tok = path.split("->")[0].strip() if "->" in path else ("USDC" if "/USDC" in token_pair else "USDT")
         results.append({
             "route_type": "TRIANGULAR",
             "is_triangular": True,
             "execution_status": tri_exec_status,
+            "funding_token": funding_tok,
+            "requires_weth_balance": False,
             "token_pair": token_pair,
             "underlying_pair": underlying_pair,
             "eth_path": eth_path,
@@ -932,7 +937,7 @@ def compute_triangular_opportunities(
             "is_simulated": is_sim,
         })
 
-    for stable_sym in ("USDC", "USDC.e"):
+    for stable_sym in ("USDC",):
         pair_weth_stable = f"WETH/{stable_sym}"
         pair_stable_usdt = f"{stable_sym}/USDT"
         q_weth_stable = quotes_by_pair.get(pair_weth_stable) or {}
@@ -1348,6 +1353,7 @@ def _calculate_net_profit(
     eth_price_usdt: float,
     chain_id: Optional[int] = None,
     trading_mode: Optional[str] = None,
+    max_gas_price_gwei: Optional[float] = None,
 ) -> dict:
     """Calculate complete net profit for a proposed arbitrage trade.
 
@@ -1426,7 +1432,12 @@ def _calculate_net_profit(
     net_profit_usdt = gross_profit_usdt - gas_cost_usdt
     net_profit_pct = (net_profit_usdt / trade_amt) * 100.0 if trade_amt > 0 else 0.0
 
-    is_gas_ok = (gas_price_gwei <= float(getattr(config, "MAX_GAS_PRICE_GWEI", 50.0))) and (gas_cost_usdt > 0)
+    effective_gas_ceiling = (
+        float(max_gas_price_gwei)
+        if max_gas_price_gwei is not None and float(max_gas_price_gwei) > 0
+        else config.get_max_gas_price_gwei()
+    )
+    is_gas_ok = (gas_price_gwei <= effective_gas_ceiling) and (gas_cost_usdt > 0)
     is_impact_ok = max_impact <= float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
     min_profit_threshold = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
     if eff_mode != "MOCK":
@@ -1700,12 +1711,14 @@ def execute_real_trade(
     fresh_gas_gwei = gas_info["gas_price_gwei"]
 
     # Full net profit recalculation with fresh data
+    effective_gas_ceiling = config.get_max_gas_price_gwei(user_settings)
     profit_check = _calculate_net_profit(
         trade_amt=trade_amt,
         buy_q=fresh_buy_q,
         sell_q=fresh_sell_q,
         gas_price_gwei=fresh_gas_gwei,
         eth_price_usdt=avg_eth_price,
+        max_gas_price_gwei=effective_gas_ceiling,
     )
 
     print(
@@ -1732,8 +1745,8 @@ def execute_real_trade(
                      net_profit_pct=profit_check["net_profit_pct"])
 
     # Gate 9: Gas ceiling
-    if not profit_check["is_gas_acceptable"]:
-        return _skip(f"Gas price {fresh_gas_gwei:.2f} Gwei exceeds ceiling {getattr(config, 'MAX_GAS_PRICE_GWEI', 50.0):.2f} Gwei")
+    if not profit_check["is_gas_acceptable"] or fresh_gas_gwei > effective_gas_ceiling:
+        return _skip(f"Gas price {fresh_gas_gwei:.2f} Gwei exceeds ceiling {effective_gas_ceiling:.2f} Gwei")
 
     # Gate 10: Price impact limit
     max_impact = max(profit_check["max_price_impact_pct"], float(route.get("max_price_impact_pct", 0.0)))

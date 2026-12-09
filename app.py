@@ -2919,7 +2919,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "max_daily_loss": eff_max_loss,
         "slippage_pct": float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.50))),
         "max_price_impact_pct": float(user_settings.get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.00))),
-        "max_gas_price_gwei": getattr(config, "MAX_GAS_PRICE_GWEI", 50.0),
+        "max_gas_price_gwei": config.get_max_gas_price_gwei(user_settings),
         "cooldown": getattr(config, "AUTO_TRADE_COOLDOWN", 15),
         "symbol": pair_sel["active_symbol"],
         "pair_mode": pair_sel["pair_mode"],
@@ -2939,6 +2939,32 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
         "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
+
+
+def _persist_dotenv_setting(env_key: str, raw_value: str) -> None:
+    """Persist an updated setting key to .env outside pytest runs."""
+    if "pytest" in sys.modules:
+        return
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as ef:
+            env_lines = ef.read().splitlines()
+        updated_env = False
+        new_lines = []
+        for line in env_lines:
+            if line.strip().startswith(f"{env_key}="):
+                new_lines.append(f"{env_key}={raw_value}")
+                updated_env = True
+            else:
+                new_lines.append(line)
+        if not updated_env:
+            new_lines.append(f"{env_key}={raw_value}")
+        with open(env_path, "w", encoding="utf-8") as ef:
+            ef.write("\n".join(new_lines) + "\n")
+    except Exception:
+        pass
 
 
 @app.route("/api/settings", methods=["GET", "POST"])
@@ -3056,6 +3082,23 @@ def settings_api():
                 except (TypeError, ValueError):
                     pass
 
+            if "max_gas_price_gwei" in data and data["max_gas_price_gwei"] is not None and str(data["max_gas_price_gwei"]).strip() != "":
+                try:
+                    v = float(data["max_gas_price_gwei"])
+                except (TypeError, ValueError):
+                    return jsonify({"success": False, "message": "Invalid max_gas_price_gwei: must be a positive number (e.g. 0.5 or 2)."}), 400
+                if not math.isfinite(v) or v <= 0:
+                    return jsonify({"success": False, "message": "Invalid max_gas_price_gwei: must be greater than 0 Gwei."}), 400
+                save_bot_setting("max_gas_price_gwei", v, user_id=uid)
+                config.MAX_GAS_PRICE_GWEI = v
+                os.environ["MAX_GAS_PRICE_GWEI"] = str(v)
+                _persist_dotenv_setting("MAX_GAS_PRICE_GWEI", str(v))
+                try:
+                    import arbitrage as _arb_mod
+                    _arb_mod._MARKET_CACHE.clear()
+                except Exception:
+                    pass
+
             if "rpc_url" in data and data["rpc_url"]:
                 save_bot_setting("rpc_url", str(data["rpc_url"]).strip(), user_id=uid)
 
@@ -3106,26 +3149,7 @@ def settings_api():
                         if dex_k in v3_map:
                             v3_map[dex_k]["adapter_address"] = raw_adapter
                             config.CHAIN_REGISTRY[apply_cid]["routers"][dex_k] = raw_adapter or v3_map[dex_k].get("swap_router", "")
-                    if "pytest" not in sys.modules:
-                        env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-                        if os.path.isfile(env_path):
-                            try:
-                                with open(env_path, "r", encoding="utf-8") as ef:
-                                    env_lines = ef.read().splitlines()
-                                updated_env = False
-                                new_lines = []
-                                for line in env_lines:
-                                    if line.strip().startswith(f"{env_k}="):
-                                        new_lines.append(f"{env_k}={raw_adapter}")
-                                        updated_env = True
-                                    else:
-                                        new_lines.append(line)
-                                if not updated_env:
-                                    new_lines.append(f"{env_k}={raw_adapter}")
-                                with open(env_path, "w", encoding="utf-8") as ef:
-                                    ef.write("\n".join(new_lines) + "\n")
-                            except Exception:
-                                pass
+                    _persist_dotenv_setting(env_k, raw_adapter)
                     v3_changed = True
             if v3_changed:
                 try:

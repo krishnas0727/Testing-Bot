@@ -220,7 +220,8 @@ def get_wallet_balances(
     weth_info = chain_tokens.get("WETH")
     usdt_info = chain_tokens.get("USDT")
     usdc_info = chain_tokens.get("USDC")
-    usdbc_info = chain_tokens.get("USDbC") or chain_tokens.get("USDC.e")
+    # Exclude Arbitrum bridged USDC.e from tradable USDC fallback; retain USDbC only on Base
+    usdbc_info = None if active_chain_id == 42161 else chain_tokens.get("USDbC")
 
     def _safe_future_result(fut, default: float = 0.0) -> float:
         if fut is None:
@@ -245,7 +246,7 @@ def get_wallet_balances(
         usdc_bal = _safe_future_result(f_usdc, 0.0)
         usdbc_bal = _safe_future_result(f_usdbc, 0.0)
 
-    effective_usdc = usdc_bal if usdc_bal > 0 else usdbc_bal
+    effective_usdc = usdc_bal if active_chain_id == 42161 else (usdc_bal if usdc_bal > 0 else usdbc_bal)
     stable_equity = usdt_bal + usdc_bal + usdbc_bal
     eth_equity = (eth_bal + weth_bal) * eth_price_usdt
     total_equity_usdt = stable_equity + eth_equity
@@ -273,3 +274,44 @@ def get_wallet_balances(
     }
     _BALANCE_CACHE[cache_key] = (now, res)
     return res
+
+
+def check_stablecoin_wallet_readiness(
+    owner: str,
+    spender: str,
+    quote_sym: str = "USDC",
+    required_amount: float = 0.0,
+    chain_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Verify wallet readiness strictly from native ETH gas (>= 0.0015 ETH) and USDC/USDT balance & allowance.
+
+    Zero WETH balance or WETH allowance is ever required — WETH is only used as an intermediate swap hop.
+    """
+    active_cid = chain_id if chain_id is not None else config.CHAIN_ID
+    min_gas_eth = float(getattr(config, "MIN_ETH_GAS_RESERVE", 0.0015))
+    if str(quote_sym).upper() == "WETH":
+        return {"ok": False, "reason": "WETH wallet funding is disabled; use USDC or USDT."}
+    bal = get_wallet_balances(wallet_address=owner or None, chain_id=active_cid, force_refresh=False)
+    eth_bal = float(bal.get("eth", 0.0))
+    stable_bal = float(bal.get("usdc", 0.0) if str(quote_sym).upper() == "USDC" else bal.get("usdt", 0.0))
+    allowance = check_token_allowance(owner, spender, token_sym=str(quote_sym).upper(), chain_id=active_cid) if (owner and spender) else 0.0
+
+    problems: List[str] = []
+    if eth_bal < min_gas_eth:
+        problems.append(f"Native ETH gas balance {eth_bal:.6f} is below required {min_gas_eth:.4f} ETH.")
+    if stable_bal < max(0.0, float(required_amount)):
+        problems.append(f"Insufficient {quote_sym}: has {stable_bal:.4f}, need {float(required_amount):.4f}.")
+    if spender and allowance <= 0.0:
+        problems.append(f"{quote_sym} allowance to contract/router is 0.")
+
+    return {
+        "ok": len(problems) == 0,
+        "problems": problems,
+        "eth_balance": eth_bal,
+        "min_gas_eth": min_gas_eth,
+        "quote_symbol": str(quote_sym).upper(),
+        "quote_balance": stable_bal,
+        "quote_allowance": allowance,
+        "weth_balance": float(bal.get("weth", 0.0)),
+        "requires_weth_balance": False,
+    }

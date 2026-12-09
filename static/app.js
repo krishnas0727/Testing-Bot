@@ -504,7 +504,7 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"],
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
         dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "PancakeSwap_V3", "Uniswap_V3", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     1: {
@@ -554,7 +554,6 @@ const CLIENT_TOKEN_ADDRESSES = {
     },
     42161: { // Arbitrum One
         USDC: { address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", decimals: 6 },
-        "USDC.e": { address: "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", decimals: 6 },
         USDT: { address: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", decimals: 6 },
         WETH: { address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", decimals: 18 }
     },
@@ -3311,8 +3310,16 @@ function setValue(id, val) {
 
 async function saveSettings(event) {
     if (event) event.preventDefault();
+    const gasCeilingEl = document.getElementById("cfgGasCeiling");
+    const gasCeilingVal = parseFloat(gasCeilingEl?.value);
+    if (!Number.isFinite(gasCeilingVal) || gasCeilingVal <= 0) {
+        showToast("Max Gas Price Ceiling must be greater than 0 Gwei (e.g. 0.5 or 2).", "error");
+        if (gasCeilingEl) gasCeilingEl.focus();
+        return;
+    }
+
     const payload = {
-        chain_id: parseInt(document.getElementById("cfgChainId")?.value || "8453", 10),
+        chain_id: parseInt(document.getElementById("cfgChainId")?.value || "42161", 10),
         trading_mode: document.getElementById("cfgTradingMode").value,
         rpc_url: document.getElementById("cfgRpcUrl").value,
         wallet_address: document.getElementById("cfgWalletAddress").value,
@@ -3323,7 +3330,7 @@ async function saveSettings(event) {
         min_profit: parseFloat(document.getElementById("cfgMinProfit").value),
         slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
         max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),
-        max_gas_price_gwei: parseFloat(document.getElementById("cfgGasCeiling").value),
+        max_gas_price_gwei: gasCeilingVal,
     };
     const maxTradeEl = document.getElementById("cfgMaxTradeAmount");
     if (maxTradeEl && parseFloat(maxTradeEl.value) > 0) {
@@ -3913,17 +3920,40 @@ async function refreshWethAllowanceBadge(chainId) {
         const cleanOwner = metamaskAccount.toLowerCase().replace("0x", "").padStart(64, "0");
         const cleanSpender = arbAddr.toLowerCase().replace("0x", "").padStart(64, "0");
         const data = "0xdd62ed3e" + cleanOwner + cleanSpender;
-        const hexAllowance = await provider.request({
-            method: "eth_call",
-            params: [{ to: wethAddr, data }, "latest"]
-        });
-        const allowanceVal = (hexAllowance && hexAllowance !== "0x") ? BigInt(hexAllowance) : 0n;
-        if (allowanceVal > 0n) {
+
+        const tokensMap = CLIENT_TOKEN_ADDRESSES[targetCid] || {};
+        const usdcAddr = tokensMap.USDC?.address || "";
+        const usdtAddr = tokensMap.USDT?.address || "";
+
+        const _readAllowance = async (tokAddr) => {
+            if (!tokAddr) return 0n;
+            const hexRes = await provider.request({
+                method: "eth_call",
+                params: [{ to: tokAddr, data }, "latest"]
+            });
+            return (hexRes && hexRes !== "0x") ? BigInt(hexRes) : 0n;
+        };
+
+        const [wethAllowance, usdcAllowance, usdtAllowance] = await Promise.all([
+            _readAllowance(wethAddr),
+            _readAllowance(usdcAddr),
+            _readAllowance(usdtAddr),
+        ]);
+        const hasStableFunding = (Number(clientWalletBalances.usdc || 0) > 0 || Number(clientWalletBalances.usdt || 0) > 0);
+        const hasStableApproved = (usdcAllowance > 0n || usdtAllowance > 0n);
+
+        if (hasStableFunding && hasStableApproved) {
+            badge.innerText = "USDC/USDT Approved (0 WETH OK)";
+            badge.className = "badge badge-green";
+        } else if (wethAllowance > 0n) {
             badge.innerText = "WETH Approved";
             badge.className = "badge badge-green";
+        } else if (Number(clientWalletBalances.weth || 0) <= 0) {
+            badge.innerText = hasStableFunding ? "WETH Optional (Use USDC/USDT)" : "WETH Optional (0 WETH)";
+            badge.className = "badge badge-blue";
         } else {
-            badge.innerText = "WETH Not Approved";
-            badge.className = "badge badge-red";
+            badge.innerText = "WETH Optional (Unapproved)";
+            badge.className = "badge badge-yellow";
         }
     } catch (e) {
         badge.innerText = "Allowance: --";
@@ -4144,8 +4174,16 @@ async function preApproveTokens() {
         }
 
         let tokenObj = tokens.USDC || tokens.USDT;
-        if (chainIdNum === 11155111) {
+        const activePair = (currentPairMode === "manual" ? currentSelectedSymbol : "") || latestMarketData?.symbol || "";
+        const activeQuote = activePair.includes("/") ? activePair.split("/")[1] : "";
+        if (activeQuote === "USDT" && tokens.USDT) {
+            tokenObj = tokens.USDT;
+        } else if (activeQuote === "USDC" && tokens.USDC) {
+            tokenObj = tokens.USDC;
+        } else if (chainIdNum === 11155111) {
             tokenObj = tokens.USDT || tokens.USDC;
+        } else if ((clientWalletBalances.usdt || 0) > (clientWalletBalances.usdc || 0) && tokens.USDT) {
+            tokenObj = tokens.USDT;
         }
         if (!tokenObj) {
             showToast("No stablecoin found to approve.", "error");
@@ -4299,10 +4337,14 @@ function renderClientWalletBalances(chainId) {
     setText("wrapCardWethBal", `${Number(clientWalletBalances.weth || 0).toFixed(4)} WETH`);
     setText("balUSDT", `$${Number(clientWalletBalances.usdt || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} USDT`);
 
-    const effectiveUsdc = (clientWalletBalances.usdc || 0) + (clientWalletBalances.usdbc || 0) + (clientWalletBalances.usdc_e || 0);
-    const usdcLabel = (clientWalletBalances.usdbc > 0 && (clientWalletBalances.usdc || 0) === 0)
-        ? "USDbC"
-        : ((clientWalletBalances.usdc_e > 0 && (clientWalletBalances.usdc || 0) === 0) ? "USDC.e" : "USDC");
+    const effectiveUsdc = activeChain === 42161
+        ? Number(clientWalletBalances.usdc || 0)
+        : (Number(clientWalletBalances.usdc || 0) + Number(clientWalletBalances.usdbc || 0) + Number(clientWalletBalances.usdc_e || 0));
+    const usdcLabel = activeChain === 42161
+        ? "USDC"
+        : ((clientWalletBalances.usdbc > 0 && (clientWalletBalances.usdc || 0) === 0)
+            ? "USDbC"
+            : ((clientWalletBalances.usdc_e > 0 && (clientWalletBalances.usdc || 0) === 0) ? "USDC.e" : "USDC"));
     setText("balUSDC", `$${Number(effectiveUsdc).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${usdcLabel}`);
 
     const totalStable = (clientWalletBalances.usdt || 0) + effectiveUsdc;
@@ -5446,7 +5488,16 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             renderExecutionResult({
                 success: false,
                 status: "INSUFFICIENT_BALANCE",
-                message: `Connected wallet ${metamaskAccount.slice(0, 6)}...${metamaskAccount.slice(-4)} has $${availStable.toFixed(4)} ${tokenSymbol} on ${targetChainInfo.name}. Fund your wallet to execute on-chain swaps.`
+                message: `Connected wallet ${metamaskAccount.slice(0, 6)}...${metamaskAccount.slice(-4)} has $${availStable.toFixed(4)} ${tokenSymbol} on ${targetChainInfo.name}. Fund your wallet with USDC or USDT to execute on-chain swaps (0 WETH required).`
+            });
+            return;
+        }
+        const ethGasBal = Number(clientWalletBalances.eth || 0);
+        if (ethGasBal < MIN_ETH_GAS_RESERVE) {
+            renderExecutionResult({
+                success: false,
+                status: "INSUFFICIENT_GAS_BALANCE",
+                message: `Connected wallet has ${ethGasBal.toFixed(6)} native ETH; at least ${MIN_ETH_GAS_RESERVE} ETH is required for Arbitrum gas.`
             });
             return;
         }

@@ -122,8 +122,6 @@
                     <option value="WETH/USDC">WETH/USDC</option>
                     <option value="WETH/USDT">WETH/USDT</option>
                     <option value="USDC/USDT">USDC/USDT</option>
-                    <option value="WETH/USDC.e">WETH/USDC.e</option>
-                    <option value="USDC.e/USDT">USDC.e/USDT</option>
                 </select>
             </div>
             <div class="toggle-pill">
@@ -592,10 +590,10 @@
             <!-- ETH <-> WETH WRAPPER & APPROVE ACTION ROW -->
             <div id="wethWrapperControls" style="margin-top:12px; padding:10px 14px; background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;">
                 <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                    <span style="font-size:11px; font-weight:700; color:#e2e8f0; text-transform:uppercase; letter-spacing:0.4px;">ETH &harr; WETH</span>
+                    <span style="font-size:11px; font-weight:700; color:#e2e8f0; text-transform:uppercase; letter-spacing:0.4px;">ETH &harr; WETH (Optional)</span>
                     <span style="font-size:11px; font-family:var(--font-mono); color:#c084fc; background:rgba(168,85,247,0.12); padding:3px 8px; border-radius:4px;">ETH: <strong id="wrapCardEthBal">0.0000 ETH</strong></span>
                     <span style="font-size:11px; font-family:var(--font-mono); color:#00f2fe; background:rgba(0,242,254,0.12); padding:3px 8px; border-radius:4px;">WETH: <strong id="wrapCardWethBal">0.0000 WETH</strong></span>
-                    <span id="wethAllowanceBadge" class="badge badge-yellow" style="font-size:10px;">Allowance: --</span>
+                    <span id="wethAllowanceBadge" class="badge badge-blue" style="font-size:10px;">WETH Optional (0 WETH OK)</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <div style="display:flex; align-items:center; gap:6px;">
@@ -1385,7 +1383,7 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
                         <div class="form-group">
                             <label>Max Gas Price Ceiling (Gwei)</label>
-                            <input type="number" id="cfgGasCeiling" class="form-control" step="1">
+                            <input type="number" id="cfgGasCeiling" class="form-control" step="0.01" min="0.01" placeholder="e.g. 0.5 or 2">
                         </div>
 
                         <div class="form-group">
@@ -1684,6 +1682,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=3.9"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.0"></script>
 </body>
 </html>

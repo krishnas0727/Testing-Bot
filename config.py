@@ -3,6 +3,7 @@
 # 100% Decentralized Web3 & Smart-Contract Trading Engine
 # ============================================================
 
+import math
 import os
 import re
 import secrets
@@ -152,6 +153,23 @@ PUBLIC_RPC_FALLBACKS = {
 # MULTI-CHAIN SPECIFICATIONS & REGISTRY
 # ============================================================
 
+# Canonical Arbitrum One token & active stablecoin-funded pair definitions
+TOKENS: Dict[str, Dict[str, Any]] = {
+    "WETH": {"address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "decimals": 18, "symbol": "WETH"},
+    "USDT": {"address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", "decimals": 6, "symbol": "USDT"},
+    "USDC": {"address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "decimals": 6, "symbol": "USDC"},
+    "USDC.e": {"address": "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", "decimals": 6, "symbol": "USDC.e"},  # backwards-compat alias only; excluded from PAIRS
+    "DAI": {"address": "0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1", "decimals": 18, "symbol": "DAI"},
+    "WBTC": {"address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f", "decimals": 8, "symbol": "WBTC"},
+    "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
+}
+
+PAIRS: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
+    "WETH/USDC": (TOKENS["WETH"], TOKENS["USDC"]),
+    "WETH/USDT": (TOKENS["WETH"], TOKENS["USDT"]),
+    "USDC/USDT": (TOKENS["USDC"], TOKENS["USDT"]),
+}
+
 CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
     8453: {
         "name": "base",
@@ -296,17 +314,9 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "OreoSwap_V2": "0x20fafd2b0ba599416d75eb54f48cda9812964f46",
             "DeltaSwap_V2": "0xcb85e1222f715a81b8edaeb73b28182fa37cffa8",
         },
-        "tokens": {
-            "WETH": {"address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "decimals": 18, "symbol": "WETH"},
-            "USDT": {"address": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", "decimals": 6, "symbol": "USDT"},
-            "USDC": {"address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "decimals": 6, "symbol": "USDC"},
-            "USDC.e": {"address": "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8", "decimals": 6, "symbol": "USDC.e"},
-            "DAI": {"address": "0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1", "decimals": 18, "symbol": "DAI"},
-            "WBTC": {"address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f", "decimals": 8, "symbol": "WBTC"},
-            "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
-        },
-        "pairs": ["WETH/USDC", "WETH/USDT", "WETH/USDC.e", "USDC/USDT", "USDC.e/USDT", "WETH/DAI", "ARB/USDC"],
-        "supported_pairs": ["WETH/USDC", "WETH/USDT", "USDC/USDT", "WETH/USDC.e", "USDC.e/USDT"],
+        "tokens": TOKENS,
+        "pairs": list(PAIRS.keys()),
+        "supported_pairs": list(PAIRS.keys()),
         "default_symbol": "WETH/USDT",
         "arbitrage_contract": os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "")))
     },
@@ -523,6 +533,18 @@ MAX_REALISTIC_SPREAD_PCT = float(os.getenv("MAX_REALISTIC_SPREAD_PCT", "5.0"))
 
 # Gas price ceiling in Gwei
 MAX_GAS_PRICE_GWEI = float(os.getenv("MAX_GAS_PRICE_GWEI", "50.0"))   # set ~1-5 in .env for Base / L2
+
+
+def get_max_gas_price_gwei(user_settings: Optional[Dict[str, Any]] = None) -> float:
+    """Return effective max gas price ceiling (Gwei), honoring finite positive user overrides."""
+    if isinstance(user_settings, dict) and user_settings.get("max_gas_price_gwei") is not None:
+        try:
+            user_val = float(user_settings["max_gas_price_gwei"])
+            if math.isfinite(user_val) and user_val > 0:
+                return user_val
+        except (TypeError, ValueError):
+            pass
+    return float(MAX_GAS_PRICE_GWEI)
 
 # Estimated gas units for 2-hop atomic smart contract swap
 ESTIMATED_GAS_UNITS = int(os.getenv("ESTIMATED_GAS_UNITS", "250000"))
