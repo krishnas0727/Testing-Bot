@@ -1309,8 +1309,13 @@ def market_api():
             best = market.get("best_route") if market else None
             if best:
                 net_p = float(best.get("net_profit_usdt", 0.0))
-                if net_p <= 0:
-                    current_exec_status = f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
+                min_net_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+                if net_p <= 0 or net_p < min_net_req:
+                    current_exec_status = (
+                        f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
+                        if net_p <= 0
+                        else f"STANDBY: Net profit (${net_p:.4f}) below minimum (${min_net_req:.3f} USDT)"
+                    )
                 elif not best.get("is_gas_acceptable", True):
                     current_exec_status = "STANDBY: Gas price exceeds ceiling"
                 elif best.get("max_price_impact_pct", 0) > config.MAX_PRICE_IMPACT_PCT:
@@ -2936,6 +2941,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "contract_addresses": user_settings.get("contract_addresses", {}),
         "uniswap_v3_adapter_address": str(user_settings.get("uniswap_v3_adapter_address") or config.resolve_v3_adapter_address("Uniswap_V3", chain_id=cid) or ""),
         "pancakeswap_v3_adapter_address": str(user_settings.get("pancakeswap_v3_adapter_address") or config.resolve_v3_adapter_address("PancakeSwap_V3", chain_id=cid) or ""),
+        "camelot_v3_adapter_address": str(user_settings.get("camelot_v3_adapter_address") or config.resolve_v3_adapter_address("Camelot_V3", chain_id=cid) or ""),
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
         "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
@@ -3133,6 +3139,7 @@ def settings_api():
             v3_adapter_specs = (
                 ("uniswap_v3_adapter_address", "UNISWAP_V3_ADAPTER_ADDRESS", "Uniswap_V3"),
                 ("pancakeswap_v3_adapter_address", "PANCAKESWAP_V3_ADAPTER_ADDRESS", "PancakeSwap_V3"),
+                ("camelot_v3_adapter_address", "CAMELOT_V3_ADAPTER_ADDRESS", "Camelot_V3"),
             )
             v3_changed = False
             for low_k, env_k, dex_k in v3_adapter_specs:

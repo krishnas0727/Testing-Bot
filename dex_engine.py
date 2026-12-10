@@ -43,6 +43,7 @@ from dex_contract import (
 )
 
 SELECTOR_QUOTER_V2_SINGLE = "0xc6a5026a"
+SELECTOR_ALGEBRA_QUOTER_SINGLE = "0x2d9ebd1d"
 SELECTOR_MULTICALL3_AGGREGATE3 = "0x82ad56cb"
 MULTICALL3_ADDRESS = getattr(config, "MULTICALL3_ADDRESS", "0xcA11bde05977b3631167028862bE2a173976CA11")
 
@@ -163,6 +164,24 @@ def encode_quoter_v2_single(token_in: str, token_out: str, amount_in_raw: int, f
         + pad_uint256(int(fee_tier))
         + pad_uint256(0)
     )
+
+
+def encode_algebra_quoter_single(token_in: str, token_out: str, amount_in_raw: int) -> str:
+    """Encode Camelot V3 Algebra Quoter.quoteExactInputSingle(address,address,uint256,uint160) calldata."""
+    return (
+        SELECTOR_ALGEBRA_QUOTER_SINGLE
+        + pad_address(token_in)
+        + pad_address(token_out)
+        + pad_uint256(int(amount_in_raw))
+        + pad_uint256(0)
+    )
+
+
+def _encode_v3_quote_call(v3_cfg: Dict[str, Any], token_in: str, token_out: str, amount_in_raw: int, fee_tier: int) -> str:
+    """Encode a single-hop V3 or Algebra quote calldata using protocol configuration."""
+    if str(v3_cfg.get("protocol_type") or "").lower() == "algebra":
+        return encode_algebra_quoter_single(token_in, token_out, amount_in_raw)
+    return encode_quoter_v2_single(token_in, token_out, amount_in_raw, fee_tier)
 
 # Standard pair addresses for Uniswap V2 & SushiSwap V2 on Ethereum Mainnet
 KNOWN_PAIRS = {
@@ -391,8 +410,10 @@ def get_block_number(chain_id: Optional[int] = None) -> int:
 
 def _default_gas_wei(chain_id: Optional[int] = None) -> int:
     cid, _ = _resolve_chain_context(chain_id)
-    if cid in (8453, 84532, 42161):
-        return 6_000_000  # 0.006 Gwei on Base L2 / Base Sepolia / Arbitrum
+    if cid == 42161:
+        return 20_000_000  # 0.02 Gwei Arbitrum One baseline
+    if cid in (8453, 84532):
+        return 6_000_000  # 0.006 Gwei on Base L2 / Base Sepolia
     if cid == 137:
         return 30_000_000_000  # 30 Gwei on Polygon
     if cid == 11155111:
@@ -400,10 +421,20 @@ def _default_gas_wei(chain_id: Optional[int] = None) -> int:
     return 1_000_000_000  # 1.0 Gwei on Ethereum
 
 
-_last_known_gas_wei: int = 6_000_000  # Default for Base L2
+_last_known_gas_wei: int = 20_000_000
 _last_gas_fetch_time: float = 0.0
-_cached_gas_price: Tuple[int, float] = (6_000_000, 0.006)
+_cached_gas_price: Tuple[int, float] = (20_000_000, 0.02)
 _gas_cache_by_chain: Dict[int, Tuple[float, int, float]] = {}
+
+
+def _apply_chain_gas_buffer(wei: int, chain_id: int) -> int:
+    """Apply Arbitrum One safety buffer (1.15x) on live/fallback eth_gasPrice."""
+    if wei <= 0:
+        return wei
+    if chain_id == 42161:
+        buf = float(getattr(config, "ARBITRUM_GAS_BUFFER_MULT", 1.15))
+        return max(1, int(round(wei * max(1.0, buf))))
+    return wei
 
 
 def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
@@ -420,8 +451,9 @@ def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
     try:
         res = rpc_call("eth_gasPrice", [], chain_id=chain_id)
         if res:
-            wei = int(res, 16)
-            if wei > 0:
+            raw_wei = int(res, 16)
+            if raw_wei > 0:
+                wei = _apply_chain_gas_buffer(raw_wei, cid)
                 gwei = round(wei / 1e9, 4)
                 _gas_cache_by_chain[cid] = (now, wei, gwei)
                 if cid == getattr(config, "CHAIN_ID", cid) or chain_id is None:
@@ -431,7 +463,7 @@ def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
                 return (wei, gwei)
     except Exception:
         pass
-    fallback_wei = cached[1] if cached and cached[1] > 0 else _default_gas_wei(cid)
+    fallback_wei = cached[1] if cached and cached[1] > 0 else _apply_chain_gas_buffer(_default_gas_wei(cid), cid)
     gwei = round(fallback_wei / 1e9, 4)
     if cid == getattr(config, "CHAIN_ID", cid) or chain_id is None:
         _last_known_gas_wei = fallback_wei
@@ -717,7 +749,14 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
 
     if not onchain_success:
         is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
-        fallback_default = {"reserve_weth": 10_000_000.0, "reserve_usdt": 10_000_000.0} if is_stable_pair else {"reserve_weth": 20000.0, "reserve_usdt": 60_000_000.0}
+        volatile_spots = {"ARB": 0.85, "GMX": 28.0, "PENDLE": 3.5}
+        if base_sym.upper() in volatile_spots:
+            v_spot = volatile_spots[base_sym.upper()]
+            fallback_default = {"reserve_weth": 2_000_000.0 / v_spot, "reserve_usdt": 2_000_000.0}
+        elif is_stable_pair:
+            fallback_default = {"reserve_weth": 10_000_000.0, "reserve_usdt": 10_000_000.0}
+        else:
+            fallback_default = {"reserve_weth": 20000.0, "reserve_usdt": 60_000_000.0}
         defaults = MOCK_POOL_STATE.get(dex_name, {}).get((base_sym, quote_sym), fallback_default)
         base_reserve = defaults.get("reserve_weth", fallback_default["reserve_weth"])
         base_quote = defaults.get("reserve_usdt", defaults.get("reserve_usdc", fallback_default["reserve_usdt"]))
@@ -766,53 +805,56 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     # Arbitrage Opportunity Spread Model:
     # Calibrate secondary DEX spot prices relative to Uniswap V2 in MOCK mode
     target_spread_pct = getattr(config, "ARBITRAGE_SPREAD_TARGET_PCT", 1.50)
-    if _is_mock_mode(trading_mode) and target_spread_pct > 0 and 500.0 <= ref_uni_spot <= 20_000.0 and "ETH" in base_sym.upper():
+    is_mock_volatile = base_sym.upper() in ("ARB", "GMX", "PENDLE")
+    if _is_mock_mode(trading_mode) and target_spread_pct > 0 and ((500.0 <= ref_uni_spot <= 20_000.0 and "ETH" in base_sym.upper()) or is_mock_volatile):
         t = time.time()
+        mock_anchor = spot_price if is_mock_volatile else ref_uni_spot
+        p_dec = 4 if is_mock_volatile else 2
         if "sushi" in dex_name.lower():
             osc_spread = target_spread_pct + (math.sin(t / 12.0) * 0.12)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "pancake" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.6) + (math.cos(t / 14.0) * 0.10)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "swapr" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.85) + (math.sin((t + 3.0) / 11.0) * 0.11)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "zyber" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.35) + (math.cos((t + 5.0) / 13.0) * 0.09)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "arbswap" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.72) + (math.sin((t + 7.0) / 15.0) * 0.10)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "arbidex" in dex_name.lower():
             # Niche Arbitrum DEX typically shows wider divergence
             osc_spread = (target_spread_pct * 1.15) + (math.cos((t + 9.0) / 10.0) * 0.14)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "elk" in dex_name.lower():
             # Discounted/lagging mid-cap pool creating buy-side & triangular cross-rate opportunities
             osc_spread = -(target_spread_pct * 0.45) + (math.sin((t + 11.0) / 16.0) * 0.12)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "oreo" in dex_name.lower():
             osc_spread = (target_spread_pct * 0.95) + (math.sin((t + 4.0) / 13.0) * 0.11)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
         elif "delta" in dex_name.lower():
             osc_spread = (target_spread_pct * 1.25) + (math.cos((t + 6.0) / 11.0) * 0.13)
-            spot_price = round(ref_uni_spot * (1.0 + osc_spread / 100.0), 2)
+            spot_price = round(mock_anchor * (1.0 + osc_spread / 100.0), p_dec)
             quote_reserve = base_reserve * spot_price
             raw_quote = int(quote_reserve * (10 ** quote_dec))
 
@@ -982,10 +1024,15 @@ def estimate_arbitrage_gas_cost_usd(
     l2_gas_cost_eth = (units * wei) / 1e18
     l2_gas_cost_usd = l2_gas_cost_eth * eth_price_usd
 
-    # Rollup L1 Calldata Posting Cost (Arbitrum One 42161, Base 8453, Base Sepolia 84532)
+    # Rollup L1 Calldata Posting Cost (Arbitrum One 42161 post-Dencun ~$0.001, Base ~$0.015)
     cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
     l1_fee_usd = 0.0
-    if cid in (42161, 8453, 84532):
+    if cid == 42161:
+        try:
+            l1_fee_usd = float(getattr(config, "ARBITRUM_L1_FEE_USD", 0.001))
+        except (ValueError, TypeError):
+            l1_fee_usd = 0.001
+    elif cid in (8453, 84532):
         try:
             l1_fee_usd = float(getattr(config, "LIVE_L1_FEE_USD", 0.015))
         except (ValueError, TypeError):
@@ -1015,6 +1062,41 @@ def estimate_arbitrage_gas_cost_usd(
 # ============================================================
 # DEX LIVE QUOTES
 # ============================================================
+
+def _decode_algebra_quoter_single_result(res_hex: str, default_fee_bps: int = 300) -> Optional[Dict[str, Any]]:
+    """Decode Camelot V3 / Algebra Quoter.quoteExactInputSingle(uint256 amountOut, uint16 fee) payload."""
+    if not res_hex or res_hex == "0x" or len(res_hex) < 66:
+        return None
+    body = res_hex[2:]
+    try:
+        out_raw = int(body[:64], 16)
+        fee_bps = int(body[64:128], 16) if len(body) >= 128 else int(default_fee_bps)
+        if fee_bps <= 0 or fee_bps > 100_000:
+            fee_bps = int(default_fee_bps)
+    except ValueError:
+        return None
+    return {
+        "amount_out_raw": out_raw,
+        "fee_bps": fee_bps,
+        "sqrt_price_x96_after": None,
+        "ticks_crossed": None,
+        "gas_estimate": None,
+    }
+
+
+def _decode_v3_quote_call(v3_cfg: Dict[str, Any], res_hex: str) -> Optional[Dict[str, Any]]:
+    """Decode a single-hop V3 or Algebra quote return payload."""
+    if str(v3_cfg.get("protocol_type") or "").lower() == "algebra":
+        return _decode_algebra_quoter_single_result(res_hex, default_fee_bps=int(v3_cfg.get("default_fee_bps") or 300))
+    return _decode_quoter_v2_single_result(res_hex)
+
+
+def _v3_candidate_sort_key(cand: Tuple[float, int, Tuple[Any, ...]]) -> Tuple[float, int, int]:
+    """Prioritize maximum net output and break ties toward low-fee V3 pools (100 / 500 bps)."""
+    out_human, tier, _ = cand
+    low_tiers = getattr(config, "LOW_FEE_V3_TIERS", (100, 500))
+    return (float(out_human), 1 if int(tier) in low_tiers else 0, -int(tier))
+
 
 def _decode_quoter_v2_single_result(res_hex: str) -> Optional[Dict[str, Any]]:
     """Decode IQuoterV2.quoteExactInputSingle return tuple (amountOut, sqrtPriceX96After, initializedTicksCrossed, gasEstimate)."""
@@ -1080,7 +1162,7 @@ def fetch_v3_quote(
     base_addr = str(base_info.get("address") or "")
     quote_addr = str(quote_info.get("address") or "")
 
-    known_decimals = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
+    known_decimals = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "GMX": 18, "PENDLE": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
     if "decimals" in base_info:
         base_dec = int(base_info["decimals"])
     elif base_addr:
@@ -1117,13 +1199,14 @@ def fetch_v3_quote(
                 if miss_k in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[miss_k][0] < _MISSING_PAIR_CACHE_TTL):
                     continue
                 try:
-                    calldata = encode_quoter_v2_single(quote_addr, base_addr, amount_in_raw, tier)
+                    calldata = _encode_v3_quote_call(v3_cfg, quote_addr, base_addr, amount_in_raw, tier)
                     res = eth_call(quoter_v2, calldata, chain_id=chain_id)
-                    dec = _decode_quoter_v2_single_result(res)
+                    dec = _decode_v3_quote_call(v3_cfg, res)
                     if not dec:
                         failed_tiers.append((miss_k, "empty/invalid QuoterV2 response"))
                         continue
                     any_call_answered = True
+                    eff_tier = int(dec.get("fee_bps") or tier)
                     out_raw = dec["amount_out_raw"]
                     out_human = float(from_raw_units(out_raw, base_dec))
                     if out_raw <= 0 or out_human <= 0:
@@ -1138,7 +1221,7 @@ def fetch_v3_quote(
                     if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
                         failed_tiers.append((miss_k, f"thin pool initializedTicksCrossed={ticks_crossed}"))
                         continue
-                    tier_fee_frac = tier / 1_000_000.0
+                    tier_fee_frac = eff_tier / 1_000_000.0
                     cand_spot = (probe_quote / out_human) * max(1e-9, 1.0 - tier_fee_frac)
                     if is_stable_pair and not (0.85 <= cand_spot <= 1.15):
                         failed_tiers.append((miss_k, f"distorted stable peg spot={cand_spot:.4f}"))
@@ -1153,21 +1236,21 @@ def fetch_v3_quote(
                         if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
                             failed_tiers.append((miss_k, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
                             continue
-                    candidates.append((out_human, tier, miss_k))
+                    candidates.append((out_human, eff_tier, miss_k))
                 except Exception as exc:
                     failed_tiers.append((miss_k, str(exc)))
 
-            # Validate candidate tiers from best output downward with reverse leg consistency
-            candidates.sort(key=lambda item: item[0], reverse=True)
+            # Validate candidate tiers prioritizing highest output & low-fee V3 tiers (100/500 bps)
+            candidates.sort(key=_v3_candidate_sort_key, reverse=True)
             for out_human, tier, miss_k in candidates:
                 tier_ok = True
                 rev_quote_out = None
                 try:
                     rev_raw = to_raw_units(out_human, base_dec)
                     if rev_raw > 0:
-                        rev_cd = encode_quoter_v2_single(base_addr, quote_addr, rev_raw, tier)
+                        rev_cd = _encode_v3_quote_call(v3_cfg, base_addr, quote_addr, rev_raw, tier)
                         rev_res = eth_call(quoter_v2, rev_cd, chain_id=chain_id)
-                        rev_dec = _decode_quoter_v2_single_result(rev_res)
+                        rev_dec = _decode_v3_quote_call(v3_cfg, rev_res)
                         if rev_dec:
                             rev_gas = rev_dec.get("gas_estimate")
                             rev_ticks = rev_dec.get("ticks_crossed")
@@ -1224,19 +1307,25 @@ def fetch_v3_quote(
             f"(pair=None / negligible liquidity). Refusing to use simulated pools outside MOCK mode."
         )
     else:
-        best_fee = 100 if is_stable_pair else 500
+        best_fee = 100 if is_stable_pair else (300 if "camelot" in dex_name.lower() else 500)
         fee_pct = round(best_fee / 10_000.0, 4)
         fee_fraction = best_fee / 1_000_000.0
+        volatile_spots = {"ARB": 0.85, "GMX": 28.0, "PENDLE": 3.5}
         ref_uni = _last_uniswap_spot_by_chain.get(cid, _last_uniswap_spot)
         if not (500.0 <= ref_uni <= 20_000.0):
             ref_uni = 3000.0
         t = time.time()
         if is_stable_pair:
-            disloc = 0.0018 if "pancake" in dex_name.lower() else -0.0008
+            disloc = 0.0022 if "camelot" in dex_name.lower() else (0.0018 if "pancake" in dex_name.lower() else -0.0008)
             spot_price = round(1.0 + disloc + math.sin(t / 14.0) * 0.0003, 4)
             virtual_quote_res = 8_000_000.0
+        elif base_sym.upper() in volatile_spots:
+            base_anchor = volatile_spots[base_sym.upper()]
+            pct_shift = 0.0052 if "camelot" in dex_name.lower() else (0.0038 if "pancake" in dex_name.lower() else -0.0022)
+            spot_price = round(base_anchor * (1.0 + pct_shift + math.cos(t / 13.0) * 0.0006), 4)
+            virtual_quote_res = 2_000_000.0
         else:
-            pct_shift = 0.0038 if "pancake" in dex_name.lower() else -0.0018
+            pct_shift = 0.0045 if "camelot" in dex_name.lower() else (0.0038 if "pancake" in dex_name.lower() else -0.0018)
             spot_price = round(ref_uni * (1.0 + pct_shift + math.cos(t / 13.0) * 0.0005), 2)
             virtual_quote_res = 10_000_000.0
         virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
@@ -1334,7 +1423,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
 def _resolve_token_decimals_fast(sym: str, tok_info: Dict[str, Any], chain_id: Optional[int], default_dec: int) -> int:
     if "decimals" in tok_info and tok_info["decimals"] is not None:
         return int(tok_info["decimals"])
-    known = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
+    known = {"WETH": 18, "ETH": 18, "WBTC": 8, "DAI": 18, "ARB": 18, "GMX": 18, "PENDLE": 18, "USDC": 6, "USDC.E": 6, "USDT": 6, "USDBC": 6}
     fb = known.get(str(sym or "").upper(), default_dec)
     addr = str(tok_info.get("address") or "")
     return get_token_decimals(addr, fallback_decimals=fb, chain_id=chain_id) if addr else fb
@@ -1518,6 +1607,7 @@ def fetch_all_quotes_multicall3(
                 if not quoter_v2 or pm["probe_raw"] <= 0:
                     continue
                 v3_meta_map[(pair_str, dex_name)] = {
+                    "v3_cfg": v3_cfg,
                     "quoter_v2": quoter_v2, "swap_router": swap_router,
                     "adapter_addr": adapter_addr, "fee_tiers": fee_tiers,
                 }
@@ -1525,7 +1615,7 @@ def fetch_all_quotes_multicall3(
                     mk = (cid, "v3_tier", quoter_v2.lower(), q_addr.lower(), b_addr.lower(), tier)
                     if mk in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[mk][0] < _MISSING_PAIR_CACHE_TTL):
                         continue
-                    batch_calls.append((quoter_v2, True, encode_quoter_v2_single(q_addr, b_addr, pm["probe_raw"], tier)))
+                    batch_calls.append((quoter_v2, True, _encode_v3_quote_call(v3_cfg, q_addr, b_addr, pm["probe_raw"], tier)))
                     call_tags.append(("v3_fwd", pair_str, dex_name, tier, mk))
                 continue
 
@@ -1569,13 +1659,15 @@ def fetch_all_quotes_multicall3(
         elif kind == "v3_fwd":
             _, pair_str, dex_name, tier, mk = tag
             pm = pair_meta[pair_str]
+            vm = v3_meta_map[(pair_str, dex_name)]
             v3_k = (pair_str, dex_name)
             v3_failed_tiers.setdefault(v3_k, [])
-            dec = _decode_quoter_v2_single_result(ret_hex) if ok else None
+            dec = _decode_v3_quote_call(vm["v3_cfg"], ret_hex) if ok else None
             if not dec:
                 v3_failed_tiers[v3_k].append((mk, "empty/reverted QuoterV2 response"))
                 continue
             v3_answered.add(v3_k)
+            eff_tier = int(dec.get("fee_bps") or tier)
             out_raw = dec["amount_out_raw"]
             out_human = float(from_raw_units(out_raw, pm["base_dec"]))
             if out_raw <= 0 or out_human <= 0:
@@ -1590,7 +1682,7 @@ def fetch_all_quotes_multicall3(
             if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
                 v3_failed_tiers[v3_k].append((mk, f"thin pool initializedTicksCrossed={ticks_crossed}"))
                 continue
-            tier_fee_frac = tier / 1_000_000.0
+            tier_fee_frac = eff_tier / 1_000_000.0
             cand_spot = (pm["probe_amt"] / out_human) * max(1e-9, 1.0 - tier_fee_frac)
             if pm["is_stable"] and not (0.85 <= cand_spot <= 1.15):
                 v3_failed_tiers[v3_k].append((mk, f"distorted stable peg spot={cand_spot:.4f}"))
@@ -1605,7 +1697,7 @@ def fetch_all_quotes_multicall3(
                 if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
                     v3_failed_tiers[v3_k].append((mk, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
                     continue
-            v3_candidates.setdefault(v3_k, []).append((out_human, tier, mk))
+            v3_candidates.setdefault(v3_k, []).append((out_human, eff_tier, mk))
 
     # Pass 2: assemble V2 quotes from getReserves + router getAmountsOut
     for tag, (ok, ret_hex) in zip(call_tags, mc_decoded):
@@ -1678,13 +1770,13 @@ def fetch_all_quotes_multicall3(
     for (pair_str, dex_name), cand_list in v3_candidates.items():
         if not cand_list:
             continue
-        cand_list.sort(key=lambda item: item[0], reverse=True)
+        cand_list.sort(key=_v3_candidate_sort_key, reverse=True)
         top_out_human, top_tier, top_mk = cand_list[0]
         pm = pair_meta[pair_str]
         vm = v3_meta_map[(pair_str, dex_name)]
         rev_raw = to_raw_units(top_out_human, pm["base_dec"])
         if rev_raw > 0:
-            v3_rev_calls.append((vm["quoter_v2"], True, encode_quoter_v2_single(pm["base_addr"], pm["quote_addr"], rev_raw, top_tier)))
+            v3_rev_calls.append((vm["quoter_v2"], True, _encode_v3_quote_call(vm["v3_cfg"], pm["base_addr"], pm["quote_addr"], rev_raw, top_tier)))
             v3_rev_tags.append((pair_str, dex_name, top_out_human, top_tier, top_mk))
 
     rev_map: Dict[Tuple[str, str], Tuple[bool, Optional[Dict[str, Any]]]] = {}
@@ -1694,7 +1786,8 @@ def fetch_all_quotes_multicall3(
             rev_dec_mc = decode_multicall3_aggregate3(rev_raw_mc)
             if rev_dec_mc and len(rev_dec_mc) == len(v3_rev_calls):
                 for (pair_str, dex_name, _, _, _), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
-                    rev_map[(pair_str, dex_name)] = (ok, _decode_quoter_v2_single_result(rhex) if ok else None)
+                    vm = v3_meta_map[(pair_str, dex_name)]
+                    rev_map[(pair_str, dex_name)] = (ok, _decode_v3_quote_call(vm["v3_cfg"], rhex) if ok else None)
         except Exception:
             pass
 

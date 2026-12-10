@@ -504,8 +504,8 @@ const SUPPORTED_CHAINS = {
         rpcUrls: ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
         nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
         defaultPair: "WETH/USDT",
-        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT"],
-        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "PancakeSwap_V3", "Uniswap_V3", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
+        pairs: ["WETH/USDC", "WETH/USDT", "USDC/USDT", "ARB/USDC", "GMX/USDC", "PENDLE/USDC"],
+        dexes: ["Uniswap_V2", "SushiSwap_V2", "PancakeSwap_V2", "PancakeSwap_V3", "Uniswap_V3", "Camelot_V3", "Swapr_V2", "ZyberSwap_V2", "Arbswap_V2", "ArbiDex_V2", "Elk_V2", "OreoSwap_V2", "DeltaSwap_V2"]
     },
     1: {
         id: 1,
@@ -555,7 +555,10 @@ const CLIENT_TOKEN_ADDRESSES = {
     42161: { // Arbitrum One
         USDC: { address: "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", decimals: 6 },
         USDT: { address: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9", decimals: 6 },
-        WETH: { address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", decimals: 18 }
+        WETH: { address: "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", decimals: 18 },
+        ARB: { address: "0x912CE59144191C1204E64559FE8253a0e49E6548", decimals: 18 },
+        GMX: { address: "0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a", decimals: 18 },
+        PENDLE: { address: "0x0c880f6761F1af8d9Aa9C466984b80DAb9a8c9e8", decimals: 18 }
     },
     137: { // Polygon PoS
         USDT: { address: "0xc2132D05D31c914a87C6611C10748AEb04B58e8F", decimals: 6 },
@@ -589,6 +592,7 @@ const CLIENT_ROUTER_ADDRESSES = {
         PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
         PancakeSwap_V3: "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
         Uniswap_V3: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+        Camelot_V3: "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
         Swapr_V2: "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
         ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
         Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551",
@@ -695,6 +699,7 @@ const DEX_COLOR_PALETTE = {
     PancakeSwap_V2: { border: "#facc15", bg: "rgba(250, 204, 21, 0.08)", gradient: "linear-gradient(90deg, #facc15, #eab308)" },
     PancakeSwap_V3: { border: "#f59e0b", bg: "rgba(245, 158, 11, 0.08)", gradient: "linear-gradient(90deg, #f59e0b, #d97706)" },
     Uniswap_V3: { border: "#ec4899", bg: "rgba(236, 72, 153, 0.08)", gradient: "linear-gradient(90deg, #ec4899, #be185d)" },
+    Camelot_V3: { border: "#fb923c", bg: "rgba(251, 146, 60, 0.08)", gradient: "linear-gradient(90deg, #f97316, #ea580c)" },
     Swapr_V2: { border: "#c084fc", bg: "rgba(192, 132, 252, 0.08)", gradient: "linear-gradient(90deg, #c084fc, #9333ea)" },
     ZyberSwap_V2: { border: "#fb7185", bg: "rgba(251, 113, 133, 0.08)", gradient: "linear-gradient(90deg, #fb7185, #e11d48)" },
     Arbswap_V2: { border: "#38bdf8", bg: "rgba(56, 189, 248, 0.08)", gradient: "linear-gradient(90deg, #38bdf8, #2563eb)" },

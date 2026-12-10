@@ -162,12 +162,17 @@ TOKENS: Dict[str, Dict[str, Any]] = {
     "DAI": {"address": "0xDA10009cBd5D07dd0CeCc66161FC93D7c9000da1", "decimals": 18, "symbol": "DAI"},
     "WBTC": {"address": "0x2f2a2543B76A4166549F7aaB2e75Bef0aefC5B0f", "decimals": 8, "symbol": "WBTC"},
     "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
+    "GMX": {"address": "0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a", "decimals": 18, "symbol": "GMX"},
+    "PENDLE": {"address": "0x0c880f6761F1af8d9Aa9C466984b80DAb9a8c9e8", "decimals": 18, "symbol": "PENDLE"},
 }
 
 PAIRS: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
     "WETH/USDC": (TOKENS["WETH"], TOKENS["USDC"]),
     "WETH/USDT": (TOKENS["WETH"], TOKENS["USDT"]),
     "USDC/USDT": (TOKENS["USDC"], TOKENS["USDT"]),
+    "ARB/USDC": (TOKENS["ARB"], TOKENS["USDC"]),
+    "GMX/USDC": (TOKENS["GMX"], TOKENS["USDC"]),
+    "PENDLE/USDC": (TOKENS["PENDLE"], TOKENS["USDC"]),
 }
 
 CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
@@ -262,6 +267,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "PancakeSwap_V2",
             "PancakeSwap_V3",
             "Uniswap_V3",
+            "Camelot_V3",
             "Swapr_V2",
             "ZyberSwap_V2",
             "Arbswap_V2",
@@ -276,6 +282,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "PancakeSwap_V2": "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
             "PancakeSwap_V3": os.getenv("PANCAKESWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_PANCAKESWAP_V3_ADAPTER", "")) or "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
             "Uniswap_V3": os.getenv("UNISWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_UNISWAP_V3_ADAPTER", "")) or "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+            "Camelot_V3": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")) or "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
             "Swapr_V2": "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
             "ZyberSwap_V2": "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
             "Arbswap_V2": "0xD01319F4b65b79124549dE409D36F25e04B3e551",
@@ -301,11 +308,23 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "adapter_env": "UNISWAP_V3_ADAPTER_ADDRESS",
                 "adapter_address": os.getenv("UNISWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_UNISWAP_V3_ADAPTER", "")),
             },
+            "Camelot_V3": {
+                "protocol_type": "algebra",
+                "quoter_v2": "0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E",
+                "swap_router": "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
+                "factory": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
+                "fee_tiers": [0],
+                "default_fee_bps": 300,
+                "uses_deadline": True,
+                "adapter_env": "CAMELOT_V3_ADAPTER_ADDRESS",
+                "adapter_address": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")),
+            },
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
             "SushiSwap_V2": "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
             "PancakeSwap_V2": "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
+            "Camelot_V3": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
             "Swapr_V2": "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
             "ZyberSwap_V2": "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
             "Arbswap_V2": "0xd394e9cc20f43d2651293756f8d320668e850f1b",
@@ -505,8 +524,16 @@ MAX_TRADE_AMOUNT = float(os.getenv("MAX_TRADE_AMOUNT", "20.0"))   # FIXED: was 5
 # PROFIT, GAS, SLIPPAGE & LIQUIDITY GATES
 # ============================================================
 
-# Minimum net profit in USDT required after gas & protocol fees (calibrated for Base L2 sub-cent gas fees)
+# Minimum net profit in USDT required after gas & protocol fees (calibrated for Arbitrum / L2 sub-cent gas fees)
 MIN_PROFIT_USDT = float(os.getenv("MIN_PROFIT_USDT", "0.005"))
+MINIMUM_NET_PROFIT = MIN_PROFIT_USDT
+
+# Low-fee V3 pool priority & high-fee V2 pool gating
+LOW_FEE_V3_TIERS = (100, 500)
+HIGH_FEE_V2_DEXES = frozenset({"ZyberSwap_V2", "DeltaSwap_V2", "Arbswap_V2", "Swapr_V2"})
+HIGH_FEE_V2_MIN_SPREAD_PCT = float(os.getenv("HIGH_FEE_V2_MIN_SPREAD_PCT", "1.20"))
+ARBITRUM_GAS_BUFFER_MULT = float(os.getenv("ARBITRUM_GAS_BUFFER_MULT", "1.15"))
+ARBITRUM_L1_FEE_USD = float(os.getenv("ARBITRUM_L1_FEE_USD", "0.001"))
 
 # Minimum net profit margin in percentage
 MIN_PROFIT_PERCENT = float(os.getenv("MIN_PROFIT_PERCENT", "0.005"))
@@ -571,7 +598,7 @@ ON_CHAIN_STREAM_ENABLED = os.getenv("ON_CHAIN_STREAM_ENABLED", "true").lower() =
 # Optional dedicated RPC just for sending/reading the trade tx (e.g. Base Flashblocks: https://mainnet-preconf.base.org)
 LIVE_EXEC_RPC_URL = os.getenv("LIVE_EXEC_RPC_URL", "")
 # Required net profit AFTER gas, in stable units. Enforced on-chain via minProfit.
-LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.01"))
+LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.005"))
 LIVE_GAS_SAFETY_MULT = float(os.getenv("LIVE_GAS_SAFETY_MULT", "1.5"))
 LIVE_GAS_LIMIT_BUFFER = float(os.getenv("LIVE_GAS_LIMIT_BUFFER", "1.3"))
 LIVE_MAX_PRIORITY_GWEI = float(os.getenv("LIVE_MAX_PRIORITY_GWEI", "0.05"))

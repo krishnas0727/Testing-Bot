@@ -53,14 +53,28 @@ def get_max_realistic_spread_pct() -> float:
 
 
 def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: Optional[int] = None, includes_l1: bool = False, trading_mode: Optional[str] = None) -> float:
-    """MOCK keeps a low-cost model for simulation. LIVE/TESTNET uses REAL gas cost (+ L1 data fee on rollups)."""
+    """MOCK keeps a low-cost model for simulation. LIVE/TESTNET uses live L2 gas cost + accurate rollup L1 blob fee."""
     cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
     global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
     eff_mode = str(trading_mode or global_mode).upper()
     if eff_mode == "MOCK":
         return min(raw_gas_usd, max(0.0001, trade_amount * 0.0005))
-    l1 = (float(getattr(config, "LIVE_L1_FEE_USD", 0.015)) if cid in (42161, 8453, 84532) else 0.0) if not includes_l1 else 0.0
+    if includes_l1:
+        l1 = 0.0
+    elif cid == 42161:
+        l1 = float(getattr(config, "ARBITRUM_L1_FEE_USD", 0.001))
+    elif cid in (8453, 84532):
+        l1 = float(getattr(config, "LIVE_L1_FEE_USD", 0.015))
+    else:
+        l1 = 0.0
     return raw_gas_usd + l1
+
+
+def should_skip_high_fee_v2_route(buy_dex: str, sell_dex: str, spread_pct: float) -> bool:
+    """Skip high-fee (0.30% per leg) V2 pools (ZyberSwap/DeltaSwap/Arbswap/Swapr) unless spread exceeds 1.20%."""
+    high_fee_v2 = getattr(config, "HIGH_FEE_V2_DEXES", frozenset({"ZyberSwap_V2", "DeltaSwap_V2", "Arbswap_V2", "Swapr_V2"}))
+    min_spread = float(getattr(config, "HIGH_FEE_V2_MIN_SPREAD_PCT", 1.20))
+    return (buy_dex in high_fee_v2 or sell_dex in high_fee_v2) and float(spread_pct) <= min_spread
 
 
 def emergency_stop_active() -> bool:
@@ -507,6 +521,11 @@ def _evaluate_single_pair(
 
             buy_spot = buy_q["spot_price"]
             sell_spot = sell_q["spot_price"]
+            spread_usdt = sell_spot - buy_spot
+            spread_pct = (spread_usdt / buy_spot) * 100.0 if buy_spot > 0 else 0.0
+            if should_skip_high_fee_v2_route(buy_dex, sell_dex, spread_pct):
+                continue
+
             price_dec = 4 if (buy_spot < 10.0 and sell_spot < 10.0) else 2
 
             buy_fee_pct = float(buy_q.get("fee_pct") if buy_q.get("fee_pct") is not None else default_fee_pct)
@@ -565,8 +584,6 @@ def _evaluate_single_pair(
             gross_profit_usdt = usdt_returned - trade_amount
             net_profit_usdt = gross_profit_usdt - gas_cost_usdt
             net_profit_percent = (net_profit_usdt / trade_amount) * 100.0
-            spread_usdt = sell_spot - buy_spot
-            spread_pct = (spread_usdt / buy_spot) * 100.0 if buy_spot > 0 else 0.0
             min_output_leg2 = calculate_slippage_min_out(usdt_returned, config.SLIPPAGE_PCT)
 
             min_profit_threshold = 0.0
@@ -728,6 +745,7 @@ def _evaluate_single_pair(
             bool(x.get("is_profitable")),
             not bool(x.get("unrealistic_spread_guard")),
             x["net_profit_usdt"],
+            1 if (x.get("is_v3_route") and max(int(x.get("buy_fee_tier_bps") or 3000), int(x.get("sell_fee_tier_bps") or 3000)) <= 500) else 0,
             x.get("min_output_usdt", 0.0),
         ),
         reverse=True,
@@ -1212,7 +1230,13 @@ def analyze_market(
                 eth_prices_seen.append(ep)
 
         all_opps.sort(
-            key=lambda x: (not bool(x.get("unrealistic_spread_guard")), bool(x.get("is_profitable")), x["net_profit_usdt"], x.get("min_output_usdt", 0.0)),
+            key=lambda x: (
+                not bool(x.get("unrealistic_spread_guard")),
+                bool(x.get("is_profitable")),
+                x["net_profit_usdt"],
+                1 if (x.get("is_v3_route") and max(int(x.get("buy_fee_tier_bps") or 3000), int(x.get("sell_fee_tier_bps") or 3000)) <= 500) else 0,
+                x.get("min_output_usdt", 0.0),
+            ),
             reverse=True,
         )
         best = next(
@@ -1695,6 +1719,12 @@ def execute_real_trade(
         ((fresh_sell_q["spot_price"] - fresh_buy_q["spot_price"]) / fresh_buy_q["spot_price"]) * 100.0
         if fresh_buy_q["spot_price"] > 0 else 0.0
     )
+    if should_skip_high_fee_v2_route(buy_dex, sell_dex, fresh_spread_pct):
+        min_v2_sp = float(getattr(config, "HIGH_FEE_V2_MIN_SPREAD_PCT", 1.20))
+        return _skip(
+            f"HIGH_FEE_V2_SKIPPED: {buy_dex}->{sell_dex} spread ({fresh_spread_pct:.2f}%) "
+            f"does not exceed {min_v2_sp:.2f}% required to overcome 0.30%/leg V2 fees."
+        )
     max_spread_cap = get_max_realistic_spread_pct()
     if mode == "LIVE" and is_bluechip_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
         return _skip(
