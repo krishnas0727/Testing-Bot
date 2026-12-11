@@ -1346,6 +1346,8 @@ def market_api():
         now_iso = utc_now_iso()
         now_ms = utc_now_ms()
         effective_sym = (market.get("best_route") or {}).get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"]
+        if pair_sel["pair_mode"] == "auto" and effective_sym and str(user_settings.get("symbol") or "").strip() != effective_sym:
+            save_bot_setting("symbol", effective_sym, user_id=uid)
         chain_info_resp = config.CHAIN_REGISTRY.get(target_cid, {})
         chain_dexes = list(chain_info_resp.get("dexes") or config.SUPPORTED_DEXES)
         reserves_map = market.get("reserves") or {}
@@ -3611,6 +3613,8 @@ def _build_unified_quote_payload(
     amt_val = float(best.get("amount_in") or trade_amount)
     dex_fees_val = float(best.get("dex_fees_usdt")) if best.get("dex_fees_usdt") is not None else round(amt_val * ((buy_fee_pct + sell_fee_pct) / 100.0), 4)
     active_pair = str(best.get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"])
+    if uid and pair_sel["pair_mode"] == "auto" and active_pair and str(user_settings.get("symbol") or "").strip() != active_pair:
+        save_bot_setting("symbol", active_pair, user_id=uid)
     return {
         "success": True,
         "chain_id": chain_id,
@@ -3736,7 +3740,7 @@ def all_pairs_api():
         pref_sell = str(user_settings.get("preferred_sell_dex") or "").strip() if pair_mode == "manual" else ""
 
         from dex_engine import fetch_all_quotes_multicall3, get_all_dex_quotes
-        from arbitrage import _evaluate_single_pair
+        from arbitrage import _evaluate_single_pair, opp_net_profit_rank_key
         mc_by_pair = None
         if "Mock" not in type(get_all_dex_quotes).__name__:
             try:
@@ -3819,29 +3823,28 @@ def all_pairs_api():
             if not pair_res:
                 continue
             results.append(pair_res)
-            rank_k = (
-                pair_res.get("execution_status") == "EXECUTABLE",
-                bool(pair_res.get("is_profitable")),
-                float(pair_res.get("net_profit_usdt", -999.0)),
-                float(pair_res.get("spread_pct", -999.0)),
-            )
+            is_exec_row = 1 if pair_res.get("execution_status", "EXECUTABLE") == "EXECUTABLE" else 0
+            rank_k = (is_exec_row,) + opp_net_profit_rank_key(pair_res)
             if best_rank_key is None or rank_k > best_rank_key:
                 best_rank_key = rank_k
                 best_overall = pair_res
 
+        effective_active_pair = (best_overall["pair"] if (pair_mode == "auto" and best_overall) else active_pair)
+        if uid and pair_mode == "auto" and best_overall and str(user_settings.get("symbol") or "").strip() != effective_active_pair:
+            save_bot_setting("symbol", effective_active_pair, user_id=uid)
+
         for pair_res in results:
-            if pair_mode == "auto" and best_overall:
-                pair_res["is_active"] = (pair_res["pair"] == best_overall["pair"])
-            else:
-                pair_res["is_active"] = (pair_res["pair"] == active_pair)
+            pair_res["is_active"] = (pair_res["pair"] == effective_active_pair)
 
         return jsonify({
             "success": True,
             "chain_id": active_chain_id,
             "chain_name": chain_info.get("name", "arbitrum"),
             "chain_label": chain_info.get("label", "Arbitrum One"),
-            "active_symbol": active_pair,
+            "active_symbol": effective_active_pair,
             "pair_mode": pair_mode,
+            "best_buy_dex": best_overall.get("buy_dex", "") if best_overall else "",
+            "best_sell_dex": best_overall.get("sell_dex", "") if best_overall else "",
             "trade_amount": scan_amt,
             "pairs": results,
             "best_pair": best_overall,

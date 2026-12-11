@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=4.2", html_src)
+        self.assertIn("?v=4.3", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -2084,6 +2084,89 @@ class Step5Tests(unittest.TestCase):
             "userAutoTrade",
         ):
             self.assertIn(tok, js_src)
+
+    def test_auto_best_pair_ranks_strictly_by_net_profit_usd_and_auto_switches(self):
+        """Verify Auto-Best Pair ranks strictly by USD net profit (after V3/V2 fees & gas, not raw spread %),
+        automatically switches ACTIVE PAIR + Buy DEX -> Sell DEX when another pair wins, and syncs /arbitrage."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        phase = {"step": 1}
+
+        def fake_dynamic_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            # Phase 1: WETH/USDC has HIGHER raw spread (0.90% V2->V2, 0.60% total fee) than ARB/USDC (0.70% V3->V3, 0.06% total fee).
+            # Strict USD net profit ranking MUST choose ARB/USDC!
+            if pair == "WETH/USDC":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2000.0, "base_reserve": 5000.0, "quote_reserve": 10_000_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2018.0, "base_reserve": 5000.0, "quote_reserve": 10_090_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            if pair == "ARB/USDC":
+                return {
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.8500, "base_reserve": 500_000.0, "quote_reserve": 425_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 0.8560, "base_reserve": 500_000.0, "quote_reserve": 428_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            if pair == "GMX/USDC" and phase["step"] == 2:
+                # Phase 2: GMX/USDC surpasses ARB/USDC in Net Profit USD -> Auto-Best MUST switch ACTIVE PAIR!
+                return {
+                    "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 28.00, "base_reserve": 50_000.0, "quote_reserve": 1_400_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 28.42, "base_reserve": 50_000.0, "quote_reserve": 1_421_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0000, "base_reserve": 10_000_000.0, "quote_reserve": 10_000_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1.0010, "base_reserve": 10_000_000.0, "quote_reserve": 10_010_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "LIVE", "trade_amount": 5.0}, headers=hdrs)
+        client.post("/api/pair/switch", json={"symbol": "AUTO", "chain_id": 42161}, headers=hdrs)
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_dynamic_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_dynamic_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.023, "gas_cost_usd": 0.012, "l2_gas_cost_usd": 0.012, "l1_fee_usd": 0.001, "is_gas_acceptable": True}), \
+             patch("config.is_v3_adapter_configured", return_value=True):
+            # Phase 1: Lower-spread (0.70%) V3 ARB/USDC beats higher-spread (0.90%) V2 WETH/USDC on Net Profit USD!
+            mkt1 = client.get("/api/market?chain_id=42161&symbol=AUTO").get_json()
+            ap1 = client.get("/api/market/all-pairs?chain_id=42161&trade_amount=5").get_json()
+            q1 = client.get("/api/arbitrage/quote?chain_id=42161&symbol=AUTO").get_json()
+
+            self.assertEqual(mkt1["pair_mode"], "auto")
+            self.assertEqual(mkt1["symbol"], "ARB/USDC")
+            self.assertEqual(mkt1["data"]["best_route"]["buy_dex"], "Uniswap_V3")
+            self.assertEqual(mkt1["data"]["best_route"]["sell_dex"], "Camelot_V3")
+            self.assertEqual(ap1["active_symbol"], "ARB/USDC")
+            self.assertEqual(ap1["best_pair"]["pair"], "ARB/USDC")
+            self.assertEqual(q1["symbol"], "ARB/USDC")
+            self.assertEqual(q1["buy_dex"], "Uniswap_V3")
+            self.assertEqual(q1["sell_dex"], "Camelot_V3")
+            weth_card = next(p for p in ap1["pairs"] if p["pair"] == "WETH/USDC")
+            arb_card = next(p for p in ap1["pairs"] if p["pair"] == "ARB/USDC")
+            self.assertGreater(weth_card["spread_pct"], arb_card["spread_pct"])
+            self.assertGreater(arb_card["net_profit_usdt"], weth_card["net_profit_usdt"])
+
+            # Phase 2: Another pair (GMX/USDC) surpasses ARB/USDC -> Auto-Best auto-switches ACTIVE PAIR & route!
+            phase["step"] = 2
+            arbitrage._MARKET_CACHE.clear()
+            mkt2 = client.get("/api/market?chain_id=42161&symbol=AUTO").get_json()
+            ap2 = client.get("/api/market/all-pairs?chain_id=42161&trade_amount=5").get_json()
+            q2 = client.get("/api/arbitrage/quote?chain_id=42161&symbol=AUTO").get_json()
+            s2 = client.get("/api/settings").get_json()["settings"]
+
+            self.assertEqual(mkt2["symbol"], "GMX/USDC")
+            self.assertEqual(mkt2["data"]["best_route"]["buy_dex"], "PancakeSwap_V3")
+            self.assertEqual(mkt2["data"]["best_route"]["sell_dex"], "Uniswap_V3")
+            self.assertEqual(ap2["active_symbol"], "GMX/USDC")
+            self.assertEqual(ap2["best_buy_dex"], "PancakeSwap_V3")
+            self.assertEqual(ap2["best_sell_dex"], "Uniswap_V3")
+            self.assertEqual(q2["symbol"], "GMX/USDC")
+            self.assertEqual(q2["buy_dex"], "PancakeSwap_V3")
+            self.assertEqual(q2["sell_dex"], "Uniswap_V3")
+            self.assertEqual(s2["pair_mode"], "auto")
+            self.assertEqual(s2["symbol"], "GMX/USDC")
 
 
 if __name__ == "__main__":

@@ -1816,6 +1816,15 @@ function updateDashboardUI(payload) {
     const effectivePairMode = payload.pair_mode || settings.pair_mode || currentPairMode;
     const sym = best.token_pair || data.token_pair || payload.symbol || settings.symbol || (activeChainId === 8453 ? "WETH/USDC" : "WETH/USDT");
     const configuredSym = payload.configured_symbol || settings.symbol || sym;
+    if (effectivePairMode === "auto" && best && best.token_pair && best.buy_dex && best.sell_dex) {
+        currentSelectedSymbol = best.token_pair;
+        safeStorage.setItem("userSelectedSymbol", best.token_pair);
+        persistSelectedRouteToStorage({
+            token_pair: best.token_pair,
+            buy_dex: best.buy_dex,
+            sell_dex: best.sell_dex,
+        });
+    }
     populatePairSelectors(activeChainId, configuredSym, effectivePairMode);
 
     const orderedDexes = buildOrderedDexEntries(payload, data);
@@ -1855,8 +1864,8 @@ function updateDashboardUI(payload) {
     populateDexSelectors(
         activeChainId,
         orderedDexes,
-        currentSelectedRoute?.buy_dex || settings.preferred_buy_dex || "",
-        currentSelectedRoute?.sell_dex || settings.preferred_sell_dex || ""
+        (effectivePairMode === "auto" ? (best.buy_dex || "") : (currentSelectedRoute?.buy_dex || settings.preferred_buy_dex || best.buy_dex || "")),
+        (effectivePairMode === "auto" ? (best.sell_dex || "") : (currentSelectedRoute?.sell_dex || settings.preferred_sell_dex || best.sell_dex || ""))
     );
 
     if (best.spread_usdt !== undefined) {
@@ -5252,18 +5261,32 @@ async function fetchMultiPairData(force = false) {
         // Clean grid of any previous chain cards
         grid.innerHTML = "";
 
+        if (currentPairMode === "auto" && data.best_pair && data.best_pair.pair && data.best_pair.buy_dex && data.best_pair.sell_dex) {
+            const liveWin = latestMarketData?.best_route;
+            const winPair = (liveWin && liveWin.token_pair) ? liveWin.token_pair : data.best_pair.pair;
+            const winBuy = (liveWin && liveWin.buy_dex) ? liveWin.buy_dex : data.best_pair.buy_dex;
+            const winSell = (liveWin && liveWin.sell_dex) ? liveWin.sell_dex : data.best_pair.sell_dex;
+            currentSelectedSymbol = winPair;
+            safeStorage.setItem("userSelectedSymbol", winPair);
+            persistSelectedRouteToStorage({ token_pair: winPair, buy_dex: winBuy, sell_dex: winSell });
+            populateDexSelectors(thisChainId, [], winBuy, winSell);
+        }
+
+        const autoWinningPair = latestMarketData?.best_route?.token_pair || data.best_pair?.pair || data.active_symbol || "";
         data.pairs.forEach(p => {
             const cardId = "pair_card_" + p.pair.replace("/", "_");
-            const isBest = data.best_pair && data.best_pair.pair === p.pair;
+            const isBest = currentPairMode === "auto"
+                ? (autoWinningPair ? p.pair === autoWinningPair : Boolean(data.best_pair && data.best_pair.pair === p.pair))
+                : Boolean(data.best_pair && data.best_pair.pair === p.pair);
             const spreadSign = p.spread_val >= 0 ? "+" : "";
             const pDec = (Number(p.buy_price || 0) < 10 && Number(p.sell_price || 0) < 10) || p.pair === "USDC/USDT" || p.pair === "USDC.e/USDT" ? 4 : 2;
             const isSelectedActive = currentPairMode === "manual"
                 ? (currentSelectedSymbol === p.pair)
-                : Boolean(p.is_active || isBest);
+                : Boolean(isBest || (autoWinningPair ? p.pair === autoWinningPair : p.is_active));
             const borderColor = isSelectedActive ? "var(--action-color)" : (isBest ? "var(--profit-color)" : "var(--border)");
             const badgeHtml = isSelectedActive
                 ? `<span class="badge badge-blue" style="position:absolute; top:8px; right:8px; font-size:10px;">${currentPairMode === "auto" ? "AUTO ACTIVE" : "ACTIVE PAIR"}</span>`
-                : (isBest ? '<span class="badge badge-green" style="position:absolute; top:8px; right:8px; font-size:10px;">TOP SPREAD</span>' : '');
+                : (isBest ? '<span class="badge badge-green" style="position:absolute; top:8px; right:8px; font-size:10px;">TOP NET</span>' : '');
 
             const card = document.createElement("div");
             card.id = cardId;
@@ -5322,7 +5345,8 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
     const badgeEl = document.getElementById("topOppModeBadge");
     if (badgeEl) {
         if (pairMode === "auto") {
-            badgeEl.innerText = "AUTO BEST";
+            const activeBestLabel = (bestRoute && bestRoute.token_pair) || activeSym || "";
+            badgeEl.innerText = activeBestLabel ? `AUTO BEST: ${activeBestLabel}` : "AUTO BEST";
             badgeEl.className = "badge badge-green";
         } else {
             badgeEl.innerText = `PINNED: ${activeSym}`;

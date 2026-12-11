@@ -70,6 +70,45 @@ def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: O
     return raw_gas_usd + l1
 
 
+def opp_net_profit_rank_key(opp: Dict[str, Any]) -> Tuple[int, int, float, int, float]:
+    """Rank pairs and DEX routes strictly by safety guards and simulated Net Profit in USD (post-fee & gas)."""
+    not_unrealistic = 0 if opp.get("unrealistic_spread_guard") else 1
+    is_prof = 1 if opp.get("is_profitable") else 0
+    net_usd = float(opp.get("net_profit_usdt", -999999.0))
+    is_low_fee_v3 = 1 if (
+        opp.get("is_v3_route")
+        and max(int(opp.get("buy_fee_tier_bps") or 3000), int(opp.get("sell_fee_tier_bps") or 3000)) <= 500
+    ) else 0
+    return (not_unrealistic, is_prof, net_usd, is_low_fee_v3, float(opp.get("min_output_usdt", 0.0)))
+
+
+def select_best_opportunity(opps: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Select the highest net-profit executable opportunity (never QUOTE_ONLY or unrealistic spread when avoidable)."""
+    return next(
+        (
+            opp for opp in opps
+            if opp.get("is_profitable")
+            and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+            and not opp.get("unrealistic_spread_guard")
+        ),
+        next(
+            (
+                opp for opp in opps
+                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+                and not opp.get("unrealistic_spread_guard")
+                and float(opp.get("spread_pct", 0.0)) >= -1.0
+            ),
+            next(
+                (opp for opp in opps if opp.get("unrealistic_spread_guard")),
+                next(
+                    (opp for opp in opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+                    opps[0],
+                ),
+            ),
+        ),
+    )
+
+
 def should_skip_high_fee_v2_route(buy_dex: str, sell_dex: str, spread_pct: float) -> bool:
     """Skip high-fee (0.30% per leg) V2 pools (ZyberSwap/DeltaSwap/Arbswap/Swapr) unless spread exceeds 1.20%."""
     high_fee_v2 = getattr(config, "HIGH_FEE_V2_DEXES", frozenset({"ZyberSwap_V2", "DeltaSwap_V2", "Arbswap_V2", "Swapr_V2"}))
@@ -740,37 +779,8 @@ def _evaluate_single_pair(
             "timestamp_utc": utc_now_iso(),
         })
 
-    opportunities.sort(
-        key=lambda x: (
-            bool(x.get("is_profitable")),
-            not bool(x.get("unrealistic_spread_guard")),
-            x["net_profit_usdt"],
-            1 if (x.get("is_v3_route") and max(int(x.get("buy_fee_tier_bps") or 3000), int(x.get("sell_fee_tier_bps") or 3000)) <= 500) else 0,
-            x.get("min_output_usdt", 0.0),
-        ),
-        reverse=True,
-    )
-    best = next(
-        (
-            opp for opp in opportunities
-            if opp.get("is_profitable")
-            and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
-            and not opp.get("unrealistic_spread_guard")
-        ),
-        next(
-            (
-                opp for opp in opportunities
-                if (not opp.get("unrealistic_spread_guard")) and float(opp.get("spread_pct", 0.0)) >= -1.0
-            ),
-            next(
-                (opp for opp in opportunities if opp.get("unrealistic_spread_guard")),
-                next(
-                    (opp for opp in opportunities if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
-                    opportunities[0],
-                ),
-            ),
-        ),
-    )
+    opportunities.sort(key=opp_net_profit_rank_key, reverse=True)
+    best = select_best_opportunity(opportunities)
     return {
         "best_route": best,
         "opportunities": opportunities,
@@ -1229,24 +1239,19 @@ def analyze_market(
             if ep > 10.0 and ("ETH" in str(r.get("token_pair", "")).upper()):
                 eth_prices_seen.append(ep)
 
-        all_opps.sort(
-            key=lambda x: (
-                not bool(x.get("unrealistic_spread_guard")),
-                bool(x.get("is_profitable")),
-                x["net_profit_usdt"],
-                1 if (x.get("is_v3_route") and max(int(x.get("buy_fee_tier_bps") or 3000), int(x.get("sell_fee_tier_bps") or 3000)) <= 500) else 0,
-                x.get("min_output_usdt", 0.0),
-            ),
-            reverse=True,
-        )
-        best = next(
-            (
-                opp for opp in all_opps
-                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
-                and not opp.get("unrealistic_spread_guard")
-            ),
-            next((opp for opp in all_opps if not opp.get("unrealistic_spread_guard")), all_opps[0]),
-        )
+        # Attach execution_status dynamically if quotes missed it (e.g., unit mocks injecting V3 names)
+        for opp_item in all_opps:
+            if "execution_status" not in opp_item:
+                bd = str(opp_item.get("buy_dex") or "")
+                sd = str(opp_item.get("sell_dex") or "")
+                is_qo = (
+                    (config.is_v3_dex(bd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(bd, chain_id=chain_id_val))
+                    or (config.is_v3_dex(sd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sd, chain_id=chain_id_val))
+                )
+                opp_item["execution_status"] = "QUOTE_ONLY" if is_qo else "EXECUTABLE"
+
+        all_opps.sort(key=opp_net_profit_rank_key, reverse=True)
+        best = select_best_opportunity(all_opps)
         winning_pair = best.get("token_pair", active_symbol)
         winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
         resolved_eth = round(sum(eth_prices_seen) / len(eth_prices_seen), 2) if eth_prices_seen else winning_res.get("eth_price_usdt", 3000.0)
@@ -1265,29 +1270,9 @@ def analyze_market(
         )
         combined_top = sorted(
             all_opps[:10] + tri_opps[:10],
-            key=lambda x: (not bool(x.get("unrealistic_spread_guard")), bool(x.get("is_profitable")), x["net_profit_usdt"], x.get("spread_pct", 0.0)),
+            key=opp_net_profit_rank_key,
             reverse=True,
         )[:10]
-        # Attach execution_status dynamically if quotes missed it (e.g., unit mocks injecting V3 names)
-        for opp_item in all_opps:
-            if "execution_status" not in opp_item:
-                bd = str(opp_item.get("buy_dex") or "")
-                sd = str(opp_item.get("sell_dex") or "")
-                is_qo = (
-                    (config.is_v3_dex(bd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(bd, chain_id=chain_id_val))
-                    or (config.is_v3_dex(sd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sd, chain_id=chain_id_val))
-                )
-                opp_item["execution_status"] = "QUOTE_ONLY" if is_qo else "EXECUTABLE"
-        best = next(
-            (
-                opp for opp in all_opps
-                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
-                and not opp.get("unrealistic_spread_guard")
-            ),
-            next((opp for opp in all_opps if not opp.get("unrealistic_spread_guard")), all_opps[0]),
-        )
-        winning_pair = best.get("token_pair", active_symbol)
-        winning_res = next((r for r in valid_results if r.get("token_pair") == winning_pair), valid_results[0])
 
         enriched_dex_prices = enrich_dex_prices_for_chain(
             chain_id=chain_id_val,
