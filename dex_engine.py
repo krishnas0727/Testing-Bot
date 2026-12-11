@@ -489,6 +489,7 @@ def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Op
 
 _PAIR_ADDRESS_CACHE: Dict[Tuple[int, str, str, str], Tuple[float, Optional[str]]] = {}
 _V3_POOL_ADDR_CACHE: Dict[Tuple[Any, ...], Tuple[float, Optional[str]]] = {}
+_V3_CONTRACT_SUPPORT_CACHE: Dict[Tuple[int, str], Tuple[float, bool]] = {}
 _MISSING_PAIR_CACHE: Dict[Tuple[Any, ...], Tuple[float, str]] = {}
 _PAIR_TOKEN0_CACHE: Dict[Tuple[int, str], Tuple[float, str]] = {}
 _IMMUTABLE_CACHE_TTL = 300.0
@@ -1287,6 +1288,52 @@ def _validate_v3_reverse_candidate(
     return True, "", rev_val
 
 
+def is_contract_v3_capable(
+    chain_id: Optional[int] = None,
+    *,
+    user_settings: Optional[Dict[str, Any]] = None,
+    contract_address: Optional[str] = None,
+) -> bool:
+    """Return True when the configured DexArbitrage contract supports native V3 (supportsV3() == true)."""
+    cid, _ = _resolve_chain_context(chain_id)
+    c_addr = str(contract_address or config.resolve_chain_arbitrage_contract(chain_id=cid, user_settings=user_settings) or "").strip()
+    if not config.is_valid_ethereum_address(c_addr):
+        return False
+    if str(os.getenv("DEX_V3_CONTRACT_ENABLED", "")).strip().lower() == "true":
+        return True
+    cache_k = (cid, c_addr.lower())
+    now = time.time()
+    cached = _V3_CONTRACT_SUPPORT_CACHE.get(cache_k)
+    if cached is not None:
+        ts_c, val_c = cached
+        ttl = 300.0 if val_c else 30.0
+        if now - ts_c < ttl:
+            return val_c
+    try:
+        res_hex = eth_call(c_addr, "0xf05ee0aa", chain_id=cid)  # supportsV3()
+        supported = bool(res_hex and res_hex != "0x" and len(res_hex) >= 66 and int(res_hex[2:66], 16) == 1)
+    except Exception:
+        supported = False
+    _V3_CONTRACT_SUPPORT_CACHE[cache_k] = (now, supported)
+    return supported
+
+
+def is_v3_execution_ready(
+    dex_name: str,
+    chain_id: Optional[int] = None,
+    *,
+    user_settings: Optional[Dict[str, Any]] = None,
+    contract_address: Optional[str] = None,
+) -> bool:
+    """Return True if dex_name can execute atomically via V3ToV2RouterAdapter OR native V3 DexArbitrage.sol."""
+    cid, _ = _resolve_chain_context(chain_id)
+    if not config.is_v3_dex(dex_name, chain_id=cid):
+        return True
+    if config.is_v3_adapter_configured(dex_name, chain_id=cid):
+        return True
+    return is_contract_v3_capable(chain_id=cid, user_settings=user_settings, contract_address=contract_address)
+
+
 def _build_v3_quote_payload(
     dex_name: str,
     best_base_out: float,
@@ -1298,8 +1345,14 @@ def _build_v3_quote_payload(
     swap_router: str,
     adapter_addr: str,
     via_multicall3: bool = False,
+    chain_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Construct normalized V3 quote payload shared by single-call and Multicall3 paths."""
+    cid, _ = _resolve_chain_context(chain_id)
+    native_v3_ok = bool(is_contract_v3_capable(chain_id=cid))
+    exec_ready = native_v3_ok or bool(adapter_addr) or is_v3_execution_ready(dex_name, chain_id=cid)
+    router_type = config.get_dex_router_type(dex_name, chain_id=cid, ignore_adapter=native_v3_ok)
+    effective_router = swap_router if native_v3_ok else (adapter_addr or swap_router)
     fee_pct = round(best_fee / 10_000.0, 4)
     fee_fraction = best_fee / 1_000_000.0
     buy_effective_price = probe_quote / best_base_out
@@ -1330,11 +1383,13 @@ def _build_v3_quote_payload(
         "fee_pct": fee_pct,
         "fee_tier_bps": best_fee,
         "is_v3": True,
+        "router_type": router_type,
         "quoter_v2": quoter_v2,
         "swap_router": swap_router,
-        "router": adapter_addr or swap_router,
-        "v3_adapter_configured": bool(adapter_addr),
-        "execution_status": "EXECUTABLE" if adapter_addr else "QUOTE_ONLY",
+        "router": effective_router,
+        "v3_adapter_configured": bool(exec_ready),
+        "v3_native_supported": native_v3_ok,
+        "execution_status": "EXECUTABLE" if exec_ready else "QUOTE_ONLY",
         "source": "on-chain-rpc",
         "received_at": time.time(),
     }
@@ -1396,7 +1451,8 @@ def fetch_v3_quote(
     quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
     swap_router = str(v3_cfg.get("swap_router") or "").strip()
     adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid)
-    exec_status = "EXECUTABLE" if adapter_addr else "QUOTE_ONLY"
+    exec_ready = bool(adapter_addr) or is_v3_execution_ready(dex_name, chain_id=cid)
+    exec_status = "EXECUTABLE" if exec_ready else "QUOTE_ONLY"
     fee_tiers = [int(t) for t in (v3_cfg.get("fee_tiers") or [100, 500, 3000])]
     is_mock = _is_mock_mode(trading_mode)
 
@@ -1517,6 +1573,7 @@ def fetch_v3_quote(
             swap_router=swap_router,
             adapter_addr=adapter_addr,
             via_multicall3=False,
+            chain_id=cid,
         )
     elif not is_mock:
         raise RuntimeError(
@@ -1566,10 +1623,11 @@ def fetch_v3_quote(
         "fee_pct": fee_pct,
         "fee_tier_bps": best_fee,
         "is_v3": True,
+        "router_type": config.get_dex_router_type(dex_name, chain_id=cid),
         "quoter_v2": quoter_v2,
         "swap_router": swap_router,
         "router": adapter_addr or swap_router,
-        "v3_adapter_configured": bool(adapter_addr),
+        "v3_adapter_configured": bool(exec_ready),
         "execution_status": exec_status,
         "source": source,
         "received_at": time.time(),
@@ -2118,6 +2176,7 @@ def fetch_all_quotes_multicall3(
                 swap_router=vm["swap_router"],
                 adapter_addr=vm["adapter_addr"],
                 via_multicall3=True,
+                chain_id=cid,
             )
 
     for pair_str in list(out_by_pair.keys()):
@@ -2324,14 +2383,19 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
             "net_profit": net_profit
         }
 
-    # Guard 3: Live / Testnet execution requires armed state + V3 adapter when routing via V3
+    # Guard 3: Live / Testnet execution requires armed state + V3-capable contract or adapter when routing via V3
     if mode in ("LIVE", "TESTNET"):
         for v3_leg in (buy_dex, sell_dex):
-            if config.is_v3_dex(v3_leg, chain_id=cid) and not config.is_v3_adapter_configured(v3_leg, chain_id=cid):
+            if config.is_v3_dex(v3_leg, chain_id=cid) and not is_v3_execution_ready(
+                v3_leg,
+                chain_id=cid,
+                user_settings=u_settings,
+                contract_address=plan.get("contract_address"),
+            ):
                 return {
                     "success": False,
                     "status": "V3_ADAPTER_REQUIRED",
-                    "message": f"{v3_leg} is QUOTE_ONLY until its V3ToV2RouterAdapter address is configured for chain {cid}."
+                    "message": f"{v3_leg} is QUOTE_ONLY until a V3-enabled DexArbitrage contract or V3ToV2RouterAdapter is configured for chain {cid}."
                 }
     if "live_trading_armed" in plan:
         is_armed = bool(plan.get("live_trading_armed"))

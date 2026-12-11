@@ -787,13 +787,88 @@ def resolve_v3_adapter_address(dex_name: str, chain_id: Optional[int] = None) ->
     if not cfg:
         return ""
     env_key = str(cfg.get("adapter_env") or "").strip()
-    env_val = os.getenv(env_key, "").strip() if env_key else ""
-    if env_val and is_valid_ethereum_address(env_val):
-        return env_val
+    if env_key and env_key in os.environ:
+        env_val = str(os.environ.get(env_key) or "").strip()
+        return env_val if is_valid_ethereum_address(env_val) else ""
     addr = str(cfg.get("adapter_address") or "").strip()
     if addr and is_valid_ethereum_address(addr):
         return addr
     return ""
+
+
+ROUTER_TYPE_V2 = 0
+ROUTER_TYPE_UNISWAP_V3 = 1
+ROUTER_TYPE_PANCAKESWAP_V3 = 2
+ROUTER_TYPE_CAMELOT_V3 = 3
+
+TRIANGULAR_BRIDGE_PAIRS_42161 = ("ARB/WETH", "GMX/WETH", "PENDLE/WETH")
+
+
+def get_dex_router_type(
+    dex_name: str,
+    chain_id: Optional[int] = None,
+    *,
+    ignore_adapter: bool = False,
+) -> int:
+    """Return DexArbitrage.sol RouterType enum value (0=V2, 1=UNISWAP_V3, 2=PANCAKESWAP_V3, 3=CAMELOT_V3)."""
+    if not ignore_adapter and resolve_v3_adapter_address(str(dex_name), chain_id=chain_id):
+        return ROUTER_TYPE_V2
+    cfg = get_v3_protocol_config(str(dex_name), chain_id=chain_id)
+    if not cfg:
+        return ROUTER_TYPE_V2
+    d_low = str(dex_name or "").strip().lower()
+    if str(cfg.get("protocol_type") or "").lower() == "algebra" or "camelot" in d_low:
+        return ROUTER_TYPE_CAMELOT_V3
+    if "pancake" in d_low:
+        return ROUTER_TYPE_PANCAKESWAP_V3
+    return ROUTER_TYPE_UNISWAP_V3
+
+
+def resolve_v3_execution_router(
+    dex_name: str,
+    chain_id: Optional[int] = None,
+    *,
+    ignore_adapter: bool = False,
+) -> str:
+    """Return configured V2 adapter if present (unless ignore_adapter), otherwise native V3 SwapRouter address."""
+    adapter = "" if ignore_adapter else resolve_v3_adapter_address(str(dex_name), chain_id=chain_id)
+    if adapter:
+        return adapter
+    cfg = get_v3_protocol_config(str(dex_name), chain_id=chain_id) or {}
+    swap_router = str(cfg.get("swap_router") or "").strip()
+    if swap_router and is_valid_ethereum_address(swap_router):
+        return swap_router
+    cid = int(chain_id if chain_id is not None else CHAIN_ID)
+    router = str(CHAIN_REGISTRY.get(cid, {}).get("routers", {}).get(dex_name) or "").strip()
+    return router if is_valid_ethereum_address(router) else ""
+
+
+def resolve_chain_arbitrage_contract(
+    chain_id: Optional[int] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Resolve configured DexArbitrage contract address for chain_id from user settings, chain registry, or env."""
+    cid = int(chain_id if chain_id is not None else CHAIN_ID)
+    if isinstance(user_settings, dict):
+        cmap = user_settings.get("contract_addresses")
+        if isinstance(cmap, dict):
+            c_addr = str(cmap.get(str(cid)) or cmap.get(cid) or "").strip()
+            if is_valid_ethereum_address(c_addr):
+                return c_addr
+        u_cid = user_settings.get("chain_id")
+        if u_cid is None or int(u_cid) == cid:
+            u_addr = str(user_settings.get("contract_address") or "").strip()
+            if is_valid_ethereum_address(u_addr):
+                return u_addr
+    reg_addr = str(CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
+    if is_valid_ethereum_address(reg_addr):
+        return reg_addr
+    if cid == 42161:
+        env_arb = str(os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", "")) or "").strip()
+        if is_valid_ethereum_address(env_arb):
+            return env_arb
+    env_global = str(ARBITRAGE_CONTRACT_ADDRESS or os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
+    return env_global if is_valid_ethereum_address(env_global) else ""
 
 
 def is_v3_adapter_configured(dex_name: Any, chain_id: Optional[Any] = None) -> bool:

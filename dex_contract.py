@@ -167,6 +167,51 @@ UNISWAP_V2_FACTORY_ABI = [
 # ============================================================
 # DEX ARBITRAGE SMART CONTRACT ABI
 # ============================================================
+_ARBITRAGE_PARAMS_V2_TYPE = {
+    "components": [
+        {"internalType": "address", "name": "routerBuy", "type": "address"},
+        {"internalType": "address", "name": "routerSell", "type": "address"},
+        {"internalType": "address", "name": "tokenIn", "type": "address"},
+        {"internalType": "address", "name": "tokenOut", "type": "address"},
+        {"internalType": "uint256", "name": "amountIn", "type": "uint256"},
+        {"internalType": "uint256", "name": "minAmountOutLeg1", "type": "uint256"},
+        {"internalType": "uint256", "name": "minProfit", "type": "uint256"},
+        {"internalType": "uint256", "name": "deadline", "type": "uint256"}
+    ],
+    "internalType": "struct DexArbitrage.ArbitrageParams",
+    "name": "params",
+    "type": "tuple"
+}
+
+_ARBITRAGE_PARAMS_V3_TYPE = {
+    "components": [
+        {"internalType": "address", "name": "routerBuy", "type": "address"},
+        {"internalType": "address", "name": "routerSell", "type": "address"},
+        {"internalType": "address", "name": "quoterBuy", "type": "address"},
+        {"internalType": "address", "name": "quoterSell", "type": "address"},
+        {"internalType": "address", "name": "tokenIn", "type": "address"},
+        {"internalType": "address", "name": "tokenOut", "type": "address"},
+        {"internalType": "uint256", "name": "amountIn", "type": "uint256"},
+        {"internalType": "uint256", "name": "minAmountOutLeg1", "type": "uint256"},
+        {"internalType": "uint256", "name": "minProfit", "type": "uint256"},
+        {"internalType": "uint256", "name": "deadline", "type": "uint256"},
+        {"internalType": "uint8", "name": "buyRouterType", "type": "uint8"},
+        {"internalType": "uint8", "name": "sellRouterType", "type": "uint8"},
+        {"internalType": "uint24", "name": "buyFee", "type": "uint24"},
+        {"internalType": "uint24", "name": "sellFee", "type": "uint24"}
+    ],
+    "internalType": "struct DexArbitrage.ArbitrageParamsV3",
+    "name": "params",
+    "type": "tuple"
+}
+
+_SIMULATE_OUTPUTS = [
+    {"internalType": "bool", "name": "profitable", "type": "bool"},
+    {"internalType": "uint256", "name": "expectedProfit", "type": "uint256"},
+    {"internalType": "uint256", "name": "leg1Output", "type": "uint256"},
+    {"internalType": "uint256", "name": "leg2Output", "type": "uint256"}
+]
+
 DEX_ARBITRAGE_ABI = [
     {
         "inputs": [],
@@ -174,54 +219,52 @@ DEX_ARBITRAGE_ABI = [
         "type": "constructor"
     },
     {
-        "inputs": [
-            {
-                "components": [
-                    {"internalType": "address", "name": "routerBuy", "type": "address"},
-                    {"internalType": "address", "name": "routerSell", "type": "address"},
-                    {"internalType": "address", "name": "tokenIn", "type": "address"},
-                    {"internalType": "address", "name": "tokenOut", "type": "address"},
-                    {"internalType": "uint256", "name": "amountIn", "type": "uint256"},
-                    {"internalType": "uint256", "name": "minAmountOutLeg1", "type": "uint256"},
-                    {"internalType": "uint256", "name": "minProfit", "type": "uint256"},
-                    {"internalType": "uint256", "name": "deadline", "type": "uint256"}
-                ],
-                "internalType": "struct DexArbitrage.ArbitrageParams",
-                "name": "params",
-                "type": "tuple"
-            }
-        ],
+        "inputs": [_ARBITRAGE_PARAMS_V2_TYPE],
         "name": "executeArbitrage",
         "outputs": [{"internalType": "uint256", "name": "netProfit", "type": "uint256"}],
         "stateMutability": "nonpayable",
         "type": "function"
     },
     {
-        "inputs": [
-            {
-                "components": [
-                    {"internalType": "address", "name": "routerBuy", "type": "address"},
-                    {"internalType": "address", "name": "routerSell", "type": "address"},
-                    {"internalType": "address", "name": "tokenIn", "type": "address"},
-                    {"internalType": "address", "name": "tokenOut", "type": "address"},
-                    {"internalType": "uint256", "name": "amountIn", "type": "uint256"},
-                    {"internalType": "uint256", "name": "minAmountOutLeg1", "type": "uint256"},
-                    {"internalType": "uint256", "name": "minProfit", "type": "uint256"},
-                    {"internalType": "uint256", "name": "deadline", "type": "uint256"}
-                ],
-                "internalType": "struct DexArbitrage.ArbitrageParams",
-                "name": "params",
-                "type": "tuple"
-            }
-        ],
+        "inputs": [_ARBITRAGE_PARAMS_V3_TYPE],
+        "name": "executeArbitrage",
+        "outputs": [{"internalType": "uint256", "name": "netProfit", "type": "uint256"}],
+        "stateMutability": "nonpayable",
+        "type": "function"
+    },
+    {
+        "inputs": [_ARBITRAGE_PARAMS_V3_TYPE],
+        "name": "executeArbitrageV3",
+        "outputs": [{"internalType": "uint256", "name": "netProfit", "type": "uint256"}],
+        "stateMutability": "nonpayable",
+        "type": "function"
+    },
+    {
+        "inputs": [_ARBITRAGE_PARAMS_V2_TYPE],
         "name": "simulateArbitrage",
-        "outputs": [
-            {"internalType": "bool", "name": "profitable", "type": "bool"},
-            {"internalType": "uint256", "name": "expectedProfit", "type": "uint256"},
-            {"internalType": "uint256", "name": "leg1Output", "type": "uint256"},
-            {"internalType": "uint256", "name": "leg2Output", "type": "uint256"}
-        ],
+        "outputs": _SIMULATE_OUTPUTS,
         "stateMutability": "view",
+        "type": "function"
+    },
+    {
+        "inputs": [_ARBITRAGE_PARAMS_V3_TYPE],
+        "name": "simulateArbitrage",
+        "outputs": _SIMULATE_OUTPUTS,
+        "stateMutability": "view",
+        "type": "function"
+    },
+    {
+        "inputs": [_ARBITRAGE_PARAMS_V3_TYPE],
+        "name": "simulateArbitrageV3",
+        "outputs": _SIMULATE_OUTPUTS,
+        "stateMutability": "view",
+        "type": "function"
+    },
+    {
+        "inputs": [],
+        "name": "supportsV3",
+        "outputs": [{"internalType": "bool", "name": "", "type": "bool"}],
+        "stateMutability": "pure",
         "type": "function"
     },
     {
@@ -278,8 +321,15 @@ SELECTOR_DECIMALS = "0x313ce567"
 SELECTOR_SYMBOL = "0x95d89b41"
 SELECTOR_ALLOWANCE = "0xdd62ed3e"
 SELECTOR_APPROVE = "0x095ea7b3"
-SELECTOR_SIMULATE_ARBITRAGE = "0xd3723749"   # FIXED (keccak of simulateArbitrage((address,address,address,address,uint256,uint256,uint256)))
-SELECTOR_EXECUTE_ARBITRAGE = "0xb73e5fe0"   # FIXED (was wrong)
+SELECTOR_SIMULATE_ARBITRAGE = "0xc855775e"
+SELECTOR_EXECUTE_ARBITRAGE = "0x01eab9d5"
+SELECTOR_SIMULATE_ARBITRAGE_V3 = "0x08cd3ece"
+SELECTOR_EXECUTE_ARBITRAGE_V3_PARAMS = "0x8b9065c5"
+SELECTOR_EXECUTE_ARBITRAGE_V3 = "0x3804a770"
+SELECTOR_SUPPORTS_V3 = "0xf05ee0aa"
+SELECTOR_V3_EXACT_INPUT_SINGLE_02 = "0x04e45aaf"
+SELECTOR_PANCAKE_EXACT_INPUT_SINGLE = "0x414bf389"
+SELECTOR_ALGEBRA_EXACT_INPUT_SINGLE = "0xbc651188"
 
 
 def pad_address(address: str) -> str:

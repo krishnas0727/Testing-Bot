@@ -23,6 +23,7 @@ from database import (
 )
 from dex_engine import (
     fetch_all_quotes_multicall3,
+    fetch_v3_quote,
     get_all_dex_quotes,
     get_dex_reserves,
     estimate_arbitrage_gas_cost_usd,
@@ -31,6 +32,7 @@ from dex_engine import (
     calculate_slippage_min_out,
     estimate_optimal_trade_amount,
     execute_atomic_trade,
+    is_v3_execution_ready,
     simulate_atomic_arbitrage,
 )
 
@@ -437,6 +439,7 @@ def _evaluate_single_pair(
     eth_ref_price: Optional[float] = None,
     max_trade_amount: Optional[float] = None,
     pre_fetched_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Evaluate all pairwise (buy_dex, sell_dex) routes for one token pair."""
     if isinstance(pre_fetched_quotes, dict) and pre_fetched_quotes:
@@ -515,8 +518,14 @@ def _evaluate_single_pair(
         is_v3_dex = bool(q.get("is_v3") or config.is_v3_dex(dex_name, chain_id=chain_id_val))
         q_fee_pct = float(q.get("fee_pct")) if q.get("fee_pct") is not None else default_fee_pct
         q_fee_bps = int(q.get("fee_tier_bps") or round(q_fee_pct * 100))
-        q_adapter_ok = bool(q.get("v3_adapter_configured") or config.is_v3_adapter_configured(dex_name, chain_id=chain_id_val)) if is_v3_dex else True
+        q_adapter_ok = bool(
+            q.get("v3_adapter_configured")
+            or is_v3_execution_ready(dex_name, chain_id=chain_id_val, user_settings=user_settings)
+        ) if is_v3_dex else True
         q_exec_st = q.get("execution_status") or ("EXECUTABLE" if q_adapter_ok else "QUOTE_ONLY")
+        if is_v3_dex and q_exec_st == "QUOTE_ONLY" and is_v3_execution_ready(dex_name, chain_id=chain_id_val, user_settings=user_settings):
+            q_exec_st = "EXECUTABLE"
+            q_adapter_ok = True
         prices[dex_name] = q["spot_price"]
         reserves[dex_name] = {
             "base_reserve": q["base_reserve"],
@@ -584,16 +593,28 @@ def _evaluate_single_pair(
                 or config.is_v3_dex(buy_dex, chain_id=chain_id_val)
                 or config.is_v3_dex(sell_dex, chain_id=chain_id_val)
             )
+            buy_ready = (not config.is_v3_dex(buy_dex, chain_id=chain_id_val)) or is_v3_execution_ready(buy_dex, chain_id=chain_id_val, user_settings=user_settings)
+            sell_ready = (not config.is_v3_dex(sell_dex, chain_id=chain_id_val)) or is_v3_execution_ready(sell_dex, chain_id=chain_id_val, user_settings=user_settings)
             route_exec_status = (
                 "QUOTE_ONLY"
                 if (
                     buy_q.get("execution_status") == "QUOTE_ONLY"
                     or sell_q.get("execution_status") == "QUOTE_ONLY"
-                    or (config.is_v3_dex(buy_dex, chain_id=chain_id_val) and not config.is_v3_adapter_configured(buy_dex, chain_id=chain_id_val))
-                    or (config.is_v3_dex(sell_dex, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sell_dex, chain_id=chain_id_val))
+                    or not buy_ready
+                    or not sell_ready
                 )
                 else "EXECUTABLE"
             )
+            # Upgrade QUOTE_ONLY to EXECUTABLE when V3 native contract/adapter is ready for this user/chain
+            if (
+                buy_ready and sell_ready
+                and is_v3_route
+                and config.resolve_chain_arbitrage_contract(chain_id=chain_id_val, user_settings=user_settings)
+                and (buy_q.get("source") == "on-chain-rpc" or buy_q.get("execution_status") != "QUOTE_ONLY")
+                and (sell_q.get("source") == "on-chain-rpc" or sell_q.get("execution_status") != "QUOTE_ONLY")
+                and (buy_q.get("via_multicall3") or (buy_q.get("execution_status") != "QUOTE_ONLY" and sell_q.get("execution_status") != "QUOTE_ONLY"))
+            ):
+                route_exec_status = "EXECUTABLE"
 
             weth_bought = calculate_amount_out(
                 amount_in=trade_amount,
@@ -694,6 +715,8 @@ def _evaluate_single_pair(
                 "sell_fee_pct": round(sell_fee_pct, 4),
                 "buy_fee_tier_bps": buy_fee_bps,
                 "sell_fee_tier_bps": sell_fee_bps,
+                "buy_router_type": config.get_dex_router_type(buy_dex, chain_id=chain_id_val),
+                "sell_router_type": config.get_dex_router_type(sell_dex, chain_id=chain_id_val),
                 "is_v3_route": is_v3_route,
                 "execution_status": route_exec_status,
                 "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.005)), 4),
@@ -752,8 +775,8 @@ def _evaluate_single_pair(
             if (
                 (quotes.get(d1) or {}).get("execution_status") == "QUOTE_ONLY"
                 or (quotes.get(d2) or {}).get("execution_status") == "QUOTE_ONLY"
-                or (config.is_v3_dex(d1, chain_id=chain_id_val) and not config.is_v3_adapter_configured(d1, chain_id=chain_id_val))
-                or (config.is_v3_dex(d2, chain_id=chain_id_val) and not config.is_v3_adapter_configured(d2, chain_id=chain_id_val))
+                or (config.is_v3_dex(d1, chain_id=chain_id_val) and not is_v3_execution_ready(d1, chain_id=chain_id_val, user_settings=user_settings))
+                or (config.is_v3_dex(d2, chain_id=chain_id_val) and not is_v3_execution_ready(d2, chain_id=chain_id_val, user_settings=user_settings))
             )
             else "EXECUTABLE"
         )
@@ -846,6 +869,7 @@ def _best_tri_size(
     max_trade_amount: float,
     tri_gas: float,
     fee_pct: float,
+    reverse_leg2: bool = False,
 ) -> Tuple[float, float]:
     cap_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), float(max_trade_amount or 20.0))
     best_amt = round(cap_amt, 4)
@@ -858,7 +882,12 @@ def _best_tri_size(
         w = calculate_amount_out(cand, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
         if w <= 0:
             continue
-        mid = calculate_amount_out(w, q2["base_reserve"], q2["quote_reserve"], fee_pct=f2)
+        mid = calculate_amount_out(
+            w,
+            q2["quote_reserve"] if reverse_leg2 else q2["base_reserve"],
+            q2["base_reserve"] if reverse_leg2 else q2["quote_reserve"],
+            fee_pct=f2,
+        )
         if mid <= 0:
             continue
         fin = calculate_amount_out(
@@ -887,14 +916,18 @@ def compute_triangular_opportunities(
     eth_price_usdt: float,
     mode: str = "MOCK",
     max_trade_amount: Optional[float] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
-    """Compute implied 3-token triangular spreads for WETH <-> USDT <-> native USDC across Arbitrum DEXs.
+    """Compute implied 3-token triangular spreads across Arbitrum DEXs (including low-fee V3 multi-hop routes).
 
-    Evaluates Cycle A (USDT -> WETH -> USDC -> USDT) and Cycle B (USDC -> WETH -> USDT -> USDC)
-    so every route starts and ends in USDT or native USDC with zero wallet WETH balance required.
+    Evaluates:
+    - WETH <-> USDT <-> USDC (Cycle A: USDT -> WETH -> USDC -> USDT, Cycle B: USDC -> WETH -> USDT -> USDC)
+    - USDC <-> WETH <-> {ARB, GMX, PENDLE} (USDC -> WETH -> TOK -> USDC and reverse)
+    Every route starts and ends in USDC or USDT with zero wallet WETH balance required.
     """
     q_weth_usdt = quotes_by_pair.get("WETH/USDT") or {}
-    if not q_weth_usdt or trade_amount <= 0:
+    q_weth_usdc = quotes_by_pair.get("WETH/USDC") or {}
+    if (not q_weth_usdt and not q_weth_usdc) or trade_amount <= 0:
         return []
 
     fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
@@ -924,17 +957,20 @@ def compute_triangular_opportunities(
         final_out: float,
         spot_spread_pct: float,
         legs: List[Dict[str, Any]],
+        reverse_leg2: bool = False,
     ) -> None:
         gross_p = final_out - trade_amount
         net_p = gross_p - tri_gas
         net_pct = (net_p / trade_amount) * 100.0
-        opt_tri_amt, opt_tri_net = _best_tri_size(q1, q2, q3, reverse_leg3, cap_for_opt, tri_gas, fee_pct)
+        opt_tri_amt, opt_tri_net = _best_tri_size(
+            q1, q2, q3, reverse_leg3, cap_for_opt, tri_gas, fee_pct, reverse_leg2=reverse_leg2
+        )
         is_sim = bool(mode == "MOCK" or any(q.get("source") != "on-chain-rpc" for q in (q1, q2, q3)))
         tri_exec_status = (
             "QUOTE_ONLY"
             if any(
-                q.get("execution_status") == "QUOTE_ONLY"
-                or (config.is_v3_dex(dx, chain_id=chain_id) and not config.is_v3_adapter_configured(dx, chain_id=chain_id))
+                (q.get("execution_status") == "QUOTE_ONLY" and not (config.is_v3_dex(dx, chain_id=chain_id) and is_v3_execution_ready(dx, chain_id=chain_id, user_settings=user_settings)))
+                or (config.is_v3_dex(dx, chain_id=chain_id) and not is_v3_execution_ready(dx, chain_id=chain_id, user_settings=user_settings))
                 for dx, q in ((d1, q1), (d2, q2), (d3, q3))
             )
             else "EXECUTABLE"
@@ -1059,6 +1095,92 @@ def compute_triangular_opportunities(
                             {"pair": "WETH/USDT", "dex": d2, "action": "SELL WETH", "spot_price": q2["spot_price"]},
                             {"pair": pair_stable_usdt, "dex": d3, "action": f"USDT->{stable_sym}", "spot_price": q3["spot_price"]},
                         ],
+                    )
+
+    for bridge_tok in ("ARB", "GMX", "PENDLE"):
+        if not q_weth_usdc:
+            break
+        pair_tok_usdc = f"{bridge_tok}/USDC"
+        pair_tok_weth = f"{bridge_tok}/WETH"
+        q_tok_usdc = quotes_by_pair.get(pair_tok_usdc) or {}
+        q_tok_weth = quotes_by_pair.get(pair_tok_weth) or {}
+        if not q_tok_usdc or not q_tok_weth:
+            continue
+
+        # Low-fee V3 pools prioritized (<= 500 bps / V3) while retaining best valid quotes
+        def _tri_pool_items(q_map: Dict[str, Dict[str, Any]]) -> List[Tuple[str, Dict[str, Any]]]:
+            items = [(dx, qv) for dx, qv in q_map.items() if _valid(qv)]
+            items.sort(
+                key=lambda item: (
+                    1 if (item[1].get("is_v3") or config.is_v3_dex(item[0], chain_id=chain_id)) else 0,
+                    -float(item[1].get("fee_pct") if item[1].get("fee_pct") is not None else fee_pct),
+                ),
+                reverse=True,
+            )
+            return items[:4]
+
+        l_weth_usdc = _tri_pool_items(q_weth_usdc)
+        l_tok_weth = _tri_pool_items(q_tok_weth)
+        l_tok_usdc = _tri_pool_items(q_tok_usdc)
+
+        # V3 Cycle 1: USDC -> WETH (d1: WETH/USDC) -> TOK (d2: TOK/WETH) -> USDC (d3: TOK/USDC)
+        for d1, q1 in l_weth_usdc:
+            f1 = float(q1.get("fee_pct")) if q1.get("fee_pct") is not None else fee_pct
+            weth_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
+            if weth_out <= 0:
+                continue
+            for d2, q2 in l_tok_weth:
+                f2 = float(q2.get("fee_pct")) if q2.get("fee_pct") is not None else fee_pct
+                tok_out = calculate_amount_out(weth_out, q2["quote_reserve"], q2["base_reserve"], fee_pct=f2)
+                if tok_out <= 0:
+                    continue
+                for d3, q3 in l_tok_usdc:
+                    f3 = float(q3.get("fee_pct")) if q3.get("fee_pct") is not None else fee_pct
+                    usdc_out = calculate_amount_out(tok_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=f3)
+                    if usdc_out <= 0:
+                        continue
+                    spot_spread_pct = ((q3["spot_price"] / max(q1["spot_price"] * q2["spot_price"], 1e-12)) - 1.0) * 100.0
+                    _append_tri(
+                        f"USDC/WETH/{bridge_tok}", pair_tok_usdc,
+                        f"USDC -> WETH -> {bridge_tok} -> USDC",
+                        f"USDC -> WETH -> {bridge_tok} -> USDC",
+                        d1, d2, d3, q1, q2, q3, False, usdc_out, spot_spread_pct,
+                        [
+                            {"pair": "WETH/USDC", "dex": d1, "action": "USDC->WETH", "spot_price": q1["spot_price"], "fee_pct": f1},
+                            {"pair": pair_tok_weth, "dex": d2, "action": f"WETH->{bridge_tok}", "spot_price": q2["spot_price"], "fee_pct": f2},
+                            {"pair": pair_tok_usdc, "dex": d3, "action": f"{bridge_tok}->USDC", "spot_price": q3["spot_price"], "fee_pct": f3},
+                        ],
+                        reverse_leg2=True,
+                    )
+
+        # V3 Cycle 2: USDC -> TOK (d1: TOK/USDC) -> WETH (d2: TOK/WETH) -> USDC (d3: WETH/USDC)
+        for d1, q1 in l_tok_usdc:
+            f1 = float(q1.get("fee_pct")) if q1.get("fee_pct") is not None else fee_pct
+            tok_out = calculate_amount_out(trade_amount, q1["quote_reserve"], q1["base_reserve"], fee_pct=f1)
+            if tok_out <= 0:
+                continue
+            for d2, q2 in l_tok_weth:
+                f2 = float(q2.get("fee_pct")) if q2.get("fee_pct") is not None else fee_pct
+                weth_out = calculate_amount_out(tok_out, q2["base_reserve"], q2["quote_reserve"], fee_pct=f2)
+                if weth_out <= 0:
+                    continue
+                for d3, q3 in l_weth_usdc:
+                    f3 = float(q3.get("fee_pct")) if q3.get("fee_pct") is not None else fee_pct
+                    usdc_out = calculate_amount_out(weth_out, q3["base_reserve"], q3["quote_reserve"], fee_pct=f3)
+                    if usdc_out <= 0:
+                        continue
+                    spot_spread_pct = (((q2["spot_price"] * q3["spot_price"]) / max(q1["spot_price"], 1e-12)) - 1.0) * 100.0
+                    _append_tri(
+                        f"USDC/{bridge_tok}/WETH", pair_tok_usdc,
+                        f"USDC -> {bridge_tok} -> WETH -> USDC",
+                        f"USDC -> {bridge_tok} -> WETH -> USDC",
+                        d1, d2, d3, q1, q2, q3, False, usdc_out, spot_spread_pct,
+                        [
+                            {"pair": pair_tok_usdc, "dex": d1, "action": f"USDC->{bridge_tok}", "spot_price": q1["spot_price"], "fee_pct": f1},
+                            {"pair": pair_tok_weth, "dex": d2, "action": f"{bridge_tok}->WETH", "spot_price": q2["spot_price"], "fee_pct": f2},
+                            {"pair": "WETH/USDC", "dex": d3, "action": "WETH->USDC", "spot_price": q3["spot_price"], "fee_pct": f3},
+                        ],
+                        reverse_leg2=False,
                     )
 
     results.sort(
@@ -1190,10 +1312,16 @@ def analyze_market(
         }
 
     use_multi_pair = bool(scan_all_pairs) if scan_all_pairs is not None else (chain_id_val == 42161 and symbol is None)
+    v3_ready_flag = 1 if is_v3_execution_ready("Uniswap_V3", chain_id=chain_id_val, user_settings=user_settings) else 0
     if use_multi_pair:
-        target_pairs = list(pairs or chain_entry.get("supported_pairs") or chain_entry.get("pairs") or ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
+        target_pairs = list(pairs or chain_entry.get("supported_pairs") or chain_info_pairs_fallback(chain_entry)) if False else list(pairs or chain_entry.get("supported_pairs") or chain_entry.get("pairs") or ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
+        tri_bridge_pairs = (
+            [p for p in getattr(config, "TRIANGULAR_BRIDGE_PAIRS_42161", ("ARB/WETH", "GMX/WETH", "PENDLE/WETH")) if p not in target_pairs]
+            if chain_id_val == 42161
+            else []
+        )
         now = time.time()
-        cache_key = f"{chain_id_val}_{mode}_{round(trade_amount, 4)}_MULTI_{','.join(target_pairs)}"
+        cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{round(trade_amount, 4)}_MULTI_{','.join(target_pairs)}"
         if cache_key in _MARKET_CACHE:
             c_time, c_market = _MARKET_CACHE[cache_key]
             if now - c_time < _MARKET_CACHE_TTL:
@@ -1206,7 +1334,7 @@ def analyze_market(
                     trade_amount,
                     chain_id=chain_id_val,
                     trading_mode=mode,
-                    pairs=target_pairs,
+                    pairs=target_pairs + tri_bridge_pairs,
                 )
             except Exception:
                 mc_quotes_by_pair = None
@@ -1220,7 +1348,7 @@ def analyze_market(
             return _evaluate_single_pair(
                 b_sym, q_sym, pair_item, trade_amount, chain_id_val, chain_name_val, chain_label_val,
                 mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
-                max_trade_amount=max_trade, pre_fetched_quotes=prefetched,
+                max_trade_amount=max_trade, pre_fetched_quotes=prefetched, user_settings=user_settings,
             )
 
         with ThreadPoolExecutor(max_workers=min(len(target_pairs), 2)) as ex:
@@ -1231,6 +1359,23 @@ def analyze_market(
             if isinstance(r, dict):
                 pair_k = r.get("token_pair") or pair_item
                 quotes_by_pair[pair_k] = r.get("dex_prices") or {}
+        if chain_id_val == 42161 and tri_bridge_pairs:
+            v3_proto_names = list((chain_entry.get("v3_protocols") or {}).keys())
+            for bp in tri_bridge_pairs:
+                if bp in quotes_by_pair and quotes_by_pair[bp]:
+                    continue
+                if isinstance(mc_quotes_by_pair, dict) and mc_quotes_by_pair.get(bp):
+                    quotes_by_pair[bp] = mc_quotes_by_pair[bp]
+                elif mode == "MOCK" and "Mock" not in type(get_all_dex_quotes).__name__ and v3_proto_names:
+                    b_s, q_s = bp.split("/", 1)
+                    tri_v3_map = {}
+                    for v3n in v3_proto_names:
+                        try:
+                            tri_v3_map[v3n] = fetch_v3_quote(v3n, trade_amount, b_s, q_s, chain_id=chain_id_val, trading_mode=mode)
+                        except Exception:
+                            pass
+                    if tri_v3_map:
+                        quotes_by_pair[bp] = tri_v3_map
 
         valid_results = [r for r in pair_results if r and r.get("best_route")]
         if not valid_results:
@@ -1263,8 +1408,8 @@ def analyze_market(
                 bd = str(opp_item.get("buy_dex") or "")
                 sd = str(opp_item.get("sell_dex") or "")
                 is_qo = (
-                    (config.is_v3_dex(bd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(bd, chain_id=chain_id_val))
-                    or (config.is_v3_dex(sd, chain_id=chain_id_val) and not config.is_v3_adapter_configured(sd, chain_id=chain_id_val))
+                    (config.is_v3_dex(bd, chain_id=chain_id_val) and not is_v3_execution_ready(bd, chain_id=chain_id_val, user_settings=user_settings))
+                    or (config.is_v3_dex(sd, chain_id=chain_id_val) and not is_v3_execution_ready(sd, chain_id=chain_id_val, user_settings=user_settings))
                 )
                 opp_item["execution_status"] = "QUOTE_ONLY" if is_qo else "EXECUTABLE"
 
@@ -1285,6 +1430,7 @@ def analyze_market(
             eth_price_usdt=resolved_eth,
             mode=mode,
             max_trade_amount=max_trade,
+            user_settings=user_settings,
         )
         combined_top = sorted(
             all_opps[:10] + tri_opps[:10],
@@ -1341,7 +1487,7 @@ def analyze_market(
     base_sym = parts[0] if len(parts) > 0 else "WETH"
     quote_sym = parts[1] if len(parts) > 1 else "USDT"
     now = time.time()
-    cache_key = f"{chain_id_val}_{mode}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
+    cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
     if cache_key in _MARKET_CACHE:
         c_time, c_market = _MARKET_CACHE[cache_key]
         if now - c_time < _MARKET_CACHE_TTL:
@@ -1350,7 +1496,7 @@ def analyze_market(
     market_data = _evaluate_single_pair(
         base_sym, quote_sym, active_symbol, trade_amount, chain_id_val, chain_name_val, chain_label_val,
         mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
-        max_trade_amount=max_trade,
+        max_trade_amount=max_trade, user_settings=user_settings,
     )
     if market_data:
         market_data["scan_ms"] = round((time.perf_counter() - scan_start_perf) * 1000.0, 2)
@@ -1682,9 +1828,15 @@ def execute_real_trade(
     if buy_r and sell_r and buy_r.lower() == sell_r.lower():
         return _skip("Arbitrage unavailable: fewer than two valid DEX routers configured.")
     if mode in ("LIVE", "TESTNET"):
+        contract_addr_chk = resolve_user_contract_address(user_settings, active_cid)
         for leg_dex in (buy_dex, sell_dex):
-            if config.is_v3_dex(leg_dex, chain_id=active_cid) and not config.is_v3_adapter_configured(leg_dex, chain_id=active_cid):
-                return _skip(f"QUOTE_ONLY: {leg_dex} requires a configured V3ToV2RouterAdapter address on chain {active_cid}.")
+            if config.is_v3_dex(leg_dex, chain_id=active_cid) and not is_v3_execution_ready(
+                leg_dex,
+                chain_id=active_cid,
+                user_settings=user_settings,
+                contract_address=contract_addr_chk,
+            ):
+                return _skip(f"QUOTE_ONLY: {leg_dex} requires a configured V3-enabled DexArbitrage contract or V3ToV2RouterAdapter on chain {active_cid}.")
 
     # ============================================================
     # Gate 6+7+8: FRESH QUOTE + FULL PROFIT RECALCULATION

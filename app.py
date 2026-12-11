@@ -1493,7 +1493,7 @@ def verify_profit_api():
         quote_sym = parts[1] if len(parts) > 1 else "USDT"
 
         # Fresh quote from all DEXes
-        from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
+        from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd, is_v3_execution_ready
         from arbitrage import _calculate_net_profit, _resolve_eth_ref_price, is_spread_capped_pair, get_max_realistic_spread_pct
 
         vp_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
@@ -1537,7 +1537,7 @@ def verify_profit_api():
             return bool(
                 vp_mode in ("LIVE", "TESTNET")
                 and config.is_v3_dex(dex_n, chain_id=active_chain_id)
-                and not config.is_v3_adapter_configured(dex_n, chain_id=active_chain_id)
+                and not is_v3_execution_ready(dex_n, chain_id=active_chain_id, user_settings=user_settings)
             )
 
         if req_buy_dex and req_sell_dex and (_is_v3_quote_only(req_buy_dex) or _is_v3_quote_only(req_sell_dex)):
@@ -1545,7 +1545,7 @@ def verify_profit_api():
                 "is_profitable": False,
                 "execution_status": "QUOTE_ONLY",
                 "net_profit_usdt": 0.0,
-                "skip_reason": f"QUOTE_ONLY: {req_buy_dex}/{req_sell_dex} requires a configured V3ToV2RouterAdapter address on chain {active_chain_id}.",
+                "skip_reason": f"QUOTE_ONLY: {req_buy_dex}/{req_sell_dex} requires a configured V3-enabled DexArbitrage contract or V3ToV2RouterAdapter on chain {active_chain_id}.",
             })
 
         max_spread_cap = get_max_realistic_spread_pct()
@@ -3772,6 +3772,7 @@ def all_pairs_api():
                     mode=scan_mode,
                     global_mode=global_mode,
                     pre_fetched_quotes=prefetched,
+                    user_settings=user_settings,
                 )
                 if not pair_eval or not pair_eval.get("best_route"):
                     return None
@@ -3955,7 +3956,7 @@ def flashloan_calculate_api():
         loan_fee_usd = amount * (fee_pct / 100.0)
 
         active_chain_id = int(data.get("chain_id")) if data.get("chain_id") and int(data.get("chain_id")) in config.CHAIN_REGISTRY else int(getattr(config, "CHAIN_ID", 42161))
-        from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
+        from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd, is_v3_execution_ready
         quotes = get_all_dex_quotes(amount, base_sym, quote_sym, chain_id=active_chain_id)
         if not quotes or len(quotes) < 2:
             return jsonify({"success": False, "message": "Insufficient DEX liquidity quotes for calculation."}), 400

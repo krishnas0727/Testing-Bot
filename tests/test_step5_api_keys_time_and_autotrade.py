@@ -2305,6 +2305,159 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(ap_auto["active_symbol"], "WETH/USDC")
             self.assertEqual(ap_auto["best_pair"]["execution_status"], "EXECUTABLE")
 
+    def test_native_v3_contract_upgrade_marks_v3_executable_encodes_v3_calldata_and_triangular_v3(self):
+        """Native V3 DexArbitrage contract marks active V3 routes EXECUTABLE, encodes 14-field V3 calldata, and scans V3 triangular cycles."""
+        import dex_engine
+        import arbitrage
+        import live_executor
+        from dex_contract import load_dex_arbitrage_artifact
+        from scripts.deploy_arbitrum import deploy_arbitrum_dex_arbitrage
+
+        # 1. Verify Arbitrum One V3 routers & router_type mappings + updated DexArbitrage artifact
+        arb = config.CHAIN_REGISTRY[42161]
+        self.assertEqual(arb["v3_protocols"]["Uniswap_V3"]["swap_router"], "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45")
+        self.assertEqual(arb["v3_protocols"]["PancakeSwap_V3"]["swap_router"], "0x1b81D678ffb9C0263b24A97847620C99d213eB14")
+        self.assertEqual(arb["v3_protocols"]["Camelot_V3"]["swap_router"], "0x1F721E2E82F6676fce4eA07A5958cF098D339e18")
+        self.assertEqual(config.get_dex_router_type("Uniswap_V2", 42161), config.ROUTER_TYPE_V2)
+        self.assertEqual(config.get_dex_router_type("Uniswap_V3", 42161, ignore_adapter=True), config.ROUTER_TYPE_UNISWAP_V3)
+        self.assertEqual(config.get_dex_router_type("PancakeSwap_V3", 42161, ignore_adapter=True), config.ROUTER_TYPE_PANCAKESWAP_V3)
+        self.assertEqual(config.get_dex_router_type("Camelot_V3", 42161, ignore_adapter=True), config.ROUTER_TYPE_CAMELOT_V3)
+
+        art = load_dex_arbitrage_artifact()
+        fn_names = {e.get("name") for e in art["abi"] if e.get("type") == "function"}
+        self.assertTrue({"supportsV3", "executeArbitrageV3", "simulateArbitrageV3"}.issubset(fn_names))
+        self.assertTrue(callable(deploy_arbitrum_dex_arbitrage))
+
+        # 2. Once V3-enabled DexArbitrage contract (supportsV3() == true) is configured, verified V3 quotes flip QUOTE_ONLY -> EXECUTABLE
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        v3_contract = "0x3333333333333333333333333333333333333333"
+        database.save_bot_setting("chain_id", 42161, user_id=self.uid1)
+        database.save_bot_setting("wallet_address", "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", user_id=self.uid1)
+        database.save_user_contract_address(42161, v3_contract, user_id=self.uid1)
+
+        dex_engine._V3_CONTRACT_SUPPORT_CACHE.clear()
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._V3_POOL_ADDR_CACHE.clear()
+
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        weth_addr = arb["tokens"]["WETH"]["address"].lower()
+        import math
+        sqrt_weth_2500 = int(math.sqrt(2500.0 * (10 ** (6 - 18))) * (1 << 96))
+
+        def _fake_v3_and_support_eth_call(to_addr, calldata, block="latest", chain_id=None):
+            t = str(to_addr or "").lower()
+            cd = str(calldata or "").lower()
+            if t == v3_contract.lower() and cd.startswith("0xf05ee0aa"):
+                return "0x" + ("0" * 63) + "1"
+            if t == arb["v3_protocols"]["Uniswap_V3"]["quoter_v2"].lower():
+                t_in = "0x" + cd[10:74][-40:]
+                amt_in = int(cd[138:202], 16)
+                if t_in == usdc_addr:
+                    return "0x" + hex(int((5.0 / 2500.0) * 1e18))[2:].zfill(64) + hex(sqrt_weth_2500)[2:].zfill(64) + hex(1)[2:].zfill(64) + hex(95_000)[2:].zfill(64)
+                return "0x" + hex(int((amt_in / 1e18) * 2498.0 * 1e6))[2:].zfill(64) + hex(sqrt_weth_2500)[2:].zfill(64) + hex(1)[2:].zfill(64) + hex(95_000)[2:].zfill(64)
+            return "0x"
+
+        with patch.object(config, "ARBITRAGE_CONTRACT_ADDRESS", v3_contract), \
+             patch.dict(os.environ, {"UNISWAP_V3_ADAPTER_ADDRESS": "", "PANCAKESWAP_V3_ADAPTER_ADDRESS": "", "CAMELOT_V3_ADAPTER_ADDRESS": ""}), \
+             patch.dict(arb["v3_protocols"]["Uniswap_V3"], {"adapter_address": ""}), \
+             patch.dict(arb["v3_protocols"]["PancakeSwap_V3"], {"adapter_address": ""}), \
+             patch.dict(arb["v3_protocols"]["Camelot_V3"], {"adapter_address": ""}), \
+             patch("dex_engine.eth_call", side_effect=_fake_v3_and_support_eth_call):
+            q_uni_v3 = dex_engine.fetch_v3_quote("Uniswap_V3", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+        self.assertEqual(q_uni_v3["execution_status"], "EXECUTABLE")
+        self.assertTrue(q_uni_v3["v3_native_supported"])
+        self.assertEqual(q_uni_v3["router_type"], config.ROUTER_TYPE_UNISWAP_V3)
+
+        # 3. build_unsigned_arbitrage_tx encodes 14-field executeArbitrage(ArbitrageParamsV3) (0x8b9065c5) for V3->V3 and V3->V2
+        from unittest.mock import MagicMock
+        from web3 import Web3
+        real_w3 = Web3()
+        real_contract = real_w3.eth.contract(address=Web3.to_checksum_address(v3_contract), abi=art["abi"])
+        mock_arb = MagicMock()
+        mock_arb.functions.supportsV3.return_value.call.return_value = True
+        mock_arb.functions.simulateArbitrageV3.return_value.call.return_value = (True, 250_000, 2_000_000_000_000_000, 5_250_000)
+        mock_arb.functions.simulateArbitrage.return_value.call.return_value = (True, 250_000, 2_000_000_000_000_000, 5_250_000)
+        mock_arb.functions.executeArbitrage.return_value.estimate_gas.return_value = 260_000
+        mock_arb.encode_abi.side_effect = lambda fn_name, args: real_contract.encode_abi(fn_name, args=args)
+
+        mock_w3 = MagicMock()
+        mock_w3.eth.gas_price = 20_000_000
+        mock_w3.eth.contract.return_value = mock_arb
+
+        with patch("live_executor.get_w3", return_value=mock_w3), \
+             patch.dict(os.environ, {"UNISWAP_V3_ADAPTER_ADDRESS": "", "PANCAKESWAP_V3_ADAPTER_ADDRESS": "", "CAMELOT_V3_ADAPTER_ADDRESS": ""}):
+            utx_v3_v3 = live_executor.build_unsigned_arbitrage_tx({
+                "user_id": self.uid1, "chain_id": 42161,
+                "buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3",
+                "buy_fee_tier_bps": 100, "sell_fee_tier_bps": 500,
+                "token_pair": "WETH/USDC", "amount_in": 5.0,
+                "buy_price": 2500.0, "eth_price_usdt": 2500.0, "gas_cost_usdt": 0.012,
+            }, chain_id=42161, user_id=self.uid1)
+            self.assertTrue(utx_v3_v3["success"], msg=utx_v3_v3)
+            self.assertTrue(utx_v3_v3["unsigned_tx"]["is_v3_params"])
+            self.assertTrue(utx_v3_v3["unsigned_tx"]["data"].startswith("0x8b9065c5"))
+            self.assertEqual(utx_v3_v3["unsigned_tx"]["params"]["buyRouterType"], 1)
+            self.assertEqual(utx_v3_v3["unsigned_tx"]["params"]["sellRouterType"], 2)
+            self.assertEqual(utx_v3_v3["unsigned_tx"]["params"]["buyFee"], 100)
+            self.assertEqual(utx_v3_v3["unsigned_tx"]["params"]["sellFee"], 500)
+
+            utx_v3_v2 = live_executor.build_unsigned_arbitrage_tx({
+                "user_id": self.uid1, "chain_id": 42161,
+                "buy_dex": "Camelot_V3", "sell_dex": "SushiSwap_V2",
+                "buy_fee_tier_bps": 300,
+                "token_pair": "ARB/USDC", "amount_in": 5.0,
+                "buy_price": 0.85, "eth_price_usdt": 2500.0, "gas_cost_usdt": 0.012,
+            }, chain_id=42161, user_id=self.uid1)
+            self.assertTrue(utx_v3_v2["success"], msg=utx_v3_v2)
+            self.assertEqual(utx_v3_v2["unsigned_tx"]["params"]["buyRouterType"], 3)
+            self.assertEqual(utx_v3_v2["unsigned_tx"]["params"]["sellRouterType"], 0)
+
+            # Legacy V2-only deployment (supportsV3() == False) fails closed for V3 routes
+            mock_arb.functions.supportsV3.return_value.call.return_value = False
+            blocked_legacy = live_executor.build_unsigned_arbitrage_tx({
+                "user_id": self.uid1, "chain_id": 42161,
+                "buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3",
+                "token_pair": "WETH/USDC", "amount_in": 5.0,
+                "buy_price": 2500.0, "eth_price_usdt": 2500.0, "gas_cost_usdt": 0.012,
+            }, chain_id=42161, user_id=self.uid1)
+            self.assertFalse(blocked_legacy["success"])
+            self.assertEqual(blocked_legacy["status"], "V3_ADAPTER_REQUIRED")
+
+        # 4. Triangular V3 scanning covers USDC -> WETH -> {ARB, GMX, PENDLE} -> USDC using low-fee V3 pools
+        tri_quotes = {
+            "WETH/USDC": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 2500.0, "base_reserve": 4000.0, "quote_reserve": 10_000_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "ARB/WETH": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.0004, "base_reserve": 10_000_000.0, "quote_reserve": 4000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "ARB/USDC": {
+                "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 1.02, "base_reserve": 10_000_000.0, "quote_reserve": 10_200_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "GMX/WETH": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.010, "base_reserve": 400_000.0, "quote_reserve": 4000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "GMX/USDC": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 25.4, "base_reserve": 400_000.0, "quote_reserve": 10_160_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "PENDLE/WETH": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.001, "base_reserve": 4_000_000.0, "quote_reserve": 4000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+            "PENDLE/USDC": {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 2.53, "base_reserve": 4_000_000.0, "quote_reserve": 10_120_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            },
+        }
+        tri_res = arbitrage.compute_triangular_opportunities(
+            quotes_by_pair=tri_quotes, trade_amount=10.0,
+            chain_id=42161, chain_name="arbitrum", chain_label="Arbitrum One",
+            gas_cost_usdt=0.01, gas_price_gwei=0.02, eth_price_usdt=2500.0, mode="LIVE",
+        )
+        tri_paths = {r["path"] for r in tri_res}
+        self.assertIn("USDC -> WETH -> ARB -> USDC", tri_paths)
+        self.assertIn("USDC -> WETH -> GMX -> USDC", tri_paths)
+        self.assertIn("USDC -> WETH -> PENDLE -> USDC", tri_paths)
+        self.assertTrue(any(r["is_profitable"] and r["funding_token"] == "USDC" for r in tri_res))
+
 
 if __name__ == "__main__":
     unittest.main()

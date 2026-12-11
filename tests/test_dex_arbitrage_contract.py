@@ -151,6 +151,149 @@ contract MockRouter {
         amounts[1] = (amountIn * multiplierBps) / 10000;
     }
 }
+
+contract MockV3SwapRouter02 {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    uint256 public multiplierBps;
+    uint24 public lastFee;
+
+    constructor(uint256 _multiplierBps) {
+        multiplierBps = _multiplierBps;
+    }
+
+    function setMultiplier(uint256 _multiplierBps) external {
+        multiplierBps = _multiplierBps;
+    }
+
+    function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut) {
+        require(params.fee > 0, "MockV3SwapRouter02: ZERO_FEE");
+        lastFee = params.fee;
+        amountOut = (params.amountIn * multiplierBps) / 10000;
+        require(amountOut >= params.amountOutMinimum, "MockV3SwapRouter02: INSUFFICIENT_OUTPUT");
+        MockERC20(params.tokenIn).transferFrom(msg.sender, address(this), params.amountIn);
+        MockERC20(params.tokenOut).mint(params.recipient, amountOut);
+    }
+}
+
+contract MockPancakeV3Router {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint24 fee;
+        address recipient;
+        uint256 deadline;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    uint256 public multiplierBps;
+    uint24 public lastFee;
+
+    constructor(uint256 _multiplierBps) {
+        multiplierBps = _multiplierBps;
+    }
+
+    function setMultiplier(uint256 _multiplierBps) external {
+        multiplierBps = _multiplierBps;
+    }
+
+    function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut) {
+        require(params.deadline >= block.timestamp, "MockPancakeV3Router: EXPIRED");
+        require(params.fee > 0, "MockPancakeV3Router: ZERO_FEE");
+        lastFee = params.fee;
+        amountOut = (params.amountIn * multiplierBps) / 10000;
+        require(amountOut >= params.amountOutMinimum, "MockPancakeV3Router: INSUFFICIENT_OUTPUT");
+        MockERC20(params.tokenIn).transferFrom(msg.sender, address(this), params.amountIn);
+        MockERC20(params.tokenOut).mint(params.recipient, amountOut);
+    }
+}
+
+contract MockCamelotV3Router {
+    struct ExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        address recipient;
+        uint256 deadline;
+        uint256 amountIn;
+        uint256 amountOutMinimum;
+        uint160 limitSqrtPrice;
+    }
+
+    uint256 public multiplierBps;
+
+    constructor(uint256 _multiplierBps) {
+        multiplierBps = _multiplierBps;
+    }
+
+    function setMultiplier(uint256 _multiplierBps) external {
+        multiplierBps = _multiplierBps;
+    }
+
+    function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut) {
+        require(params.deadline >= block.timestamp, "MockCamelotV3Router: EXPIRED");
+        amountOut = (params.amountIn * multiplierBps) / 10000;
+        require(amountOut >= params.amountOutMinimum, "MockCamelotV3Router: INSUFFICIENT_OUTPUT");
+        MockERC20(params.tokenIn).transferFrom(msg.sender, address(this), params.amountIn);
+        MockERC20(params.tokenOut).mint(params.recipient, amountOut);
+    }
+}
+
+contract MockV3QuoterV2 {
+    struct QuoteExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint256 amountIn;
+        uint24 fee;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    uint256 public multiplierBps;
+
+    constructor(uint256 _multiplierBps) {
+        multiplierBps = _multiplierBps;
+    }
+
+    function setMultiplier(uint256 _multiplierBps) external {
+        multiplierBps = _multiplierBps;
+    }
+
+    function quoteExactInputSingle(
+        QuoteExactInputSingleParams calldata params
+    ) external view returns (uint256 amountOut, uint160 sqrtPriceX96After, uint32 initializedTicksCrossed, uint256 gasEstimate) {
+        amountOut = (params.amountIn * multiplierBps) / 10000;
+        sqrtPriceX96After = 0;
+        initializedTicksCrossed = 1;
+        gasEstimate = 95000;
+    }
+}
+
+contract MockAlgebraQuoter {
+    uint256 public multiplierBps;
+
+    constructor(uint256 _multiplierBps) {
+        multiplierBps = _multiplierBps;
+    }
+
+    function quoteExactInputSingle(
+        address /* tokenIn */,
+        address /* tokenOut */,
+        uint256 amountIn,
+        uint160 /* limitSqrtPrice */
+    ) external view returns (uint256 amountOut, uint16 fee) {
+        amountOut = (amountIn * multiplierBps) / 10000;
+        fee = 300;
+    }
+}
 """
 
 @pytest.fixture(scope="module")
@@ -762,3 +905,114 @@ def test_emergency_token_and_eth_withdrawals(evm_env):
 
     dex.functions.withdrawETH().transact({"from": owner})
     assert w3.eth.get_balance(dex.address) == 0
+
+
+def test_supports_v3_and_invalid_fee_tier_rejection(evm_env, compiled_contracts):
+    w3 = evm_env["w3"]
+    dex = evm_env["dex_arb"]
+    owner = evm_env["owner"]
+    token_a = evm_env["token_a"]
+    token_b = evm_env["token_b"]
+
+    assert dex.functions.supportsV3().call() is True
+
+    v3_b = compiled_contracts["<stdin>:MockV3SwapRouter02"]
+    tx = w3.eth.contract(abi=v3_b["abi"], bytecode=v3_b["bin"]).constructor(10000).transact({"from": owner})
+    v3_router = w3.eth.get_transaction_receipt(tx).contractAddress
+    zero = "0x0000000000000000000000000000000000000000"
+
+    token_a.functions.mint(owner, 1000).transact({"from": owner})
+    token_a.functions.approve(dex.address, 1000).transact({"from": owner})
+
+    # buyFee == 0 for UNISWAP_V3 must revert with InvalidFeeTier
+    with pytest.raises(TransactionFailed):
+        dex.functions.executeArbitrageV3((
+            v3_router, evm_env["router_sell"].address, zero, zero,
+            token_a.address, token_b.address, 1000, 900, 1, 9999999999,
+            1, 0, 0, 0,
+        )).transact({"from": owner})
+
+
+def test_v3_to_v3_and_mixed_v3_v2_atomic_swaps_and_revert_on_loss(evm_env, compiled_contracts):
+    w3 = evm_env["w3"]
+    dex = evm_env["dex_arb"]
+    owner = evm_env["owner"]
+    token_a = evm_env["token_a"]
+    token_b = evm_env["token_b"]
+    v2_buy = evm_env["router_buy"]
+    v2_sell = evm_env["router_sell"]
+
+    def _deploy(name, *args):
+        bld = compiled_contracts[f"<stdin>:{name}"]
+        txh = w3.eth.contract(abi=bld["abi"], bytecode=bld["bin"]).constructor(*args).transact({"from": owner})
+        return w3.eth.contract(address=w3.eth.get_transaction_receipt(txh).contractAddress, abi=bld["abi"])
+
+    uni_v3 = _deploy("MockV3SwapRouter02", 10000)       # 1.0x SwapRouter02 (0x04e45aaf)
+    cake_v3 = _deploy("MockPancakeV3Router", 10300)     # 1.03x Pancake SmartRouter (0x414bf389)
+    camelot_v3 = _deploy("MockCamelotV3Router", 10200)  # 1.02x Camelot Algebra (0xbc651188)
+    q_uni = _deploy("MockV3QuoterV2", 10000)
+    q_cake = _deploy("MockV3QuoterV2", 10300)
+    q_cam = _deploy("MockAlgebraQuoter", 10200)
+
+    token_a.functions.mint(owner, 50_000).transact({"from": owner})
+    token_a.functions.approve(dex.address, 50_000).transact({"from": owner})
+
+    # 1. V3 -> V3: Uniswap V3 (fee=500) -> PancakeSwap V3 (fee=100) via executeArbitrage(ArbitrageParamsV3)
+    p_v3_v3 = (
+        uni_v3.address, cake_v3.address, q_uni.address, q_cake.address,
+        token_a.address, token_b.address,
+        10_000, 9_900, 100, 9999999999,
+        1, 2, 500, 100,
+    )
+    sim_v3 = dex.functions.simulateArbitrageV3(p_v3_v3).call({"from": owner})
+    assert sim_v3 == [True, 300, 10_000, 10_300]
+    sim_overload = dex.functions.simulateArbitrage(p_v3_v3).call({"from": owner})
+    assert sim_overload == [True, 300, 10_000, 10_300]
+
+    bal_before = token_a.functions.balanceOf(dex.address).call()
+    tx1 = dex.functions.executeArbitrage(p_v3_v3).transact({"from": owner})
+    assert w3.eth.get_transaction_receipt(tx1).status == 1
+    assert uni_v3.functions.lastFee().call() == 500
+    assert cake_v3.functions.lastFee().call() == 100
+    assert token_a.functions.balanceOf(dex.address).call() == bal_before + 10_300
+
+    # 2. V3 -> V2: Uniswap V3 buy -> V2 sell
+    zero = "0x0000000000000000000000000000000000000000"
+    v2_sell.functions.setMultiplier(10400).transact({"from": owner})
+    p_v3_v2 = (
+        uni_v3.address, v2_sell.address, q_uni.address, zero,
+        token_a.address, token_b.address,
+        10_000, 9_900, 50, 9999999999,
+        1, 0, 500, 0,
+    )
+    assert dex.functions.simulateArbitrageV3(p_v3_v2).call({"from": owner})[0] is True
+    tx2 = dex.functions.executeArbitrageV3(p_v3_v2).transact({"from": owner})
+    assert w3.eth.get_transaction_receipt(tx2).status == 1
+
+    # 3. V2 -> V3: V2 buy -> Camelot V3 Algebra sell (0xbc651188)
+    v2_buy.functions.setMultiplier(10000).transact({"from": owner})
+    p_v2_v3 = (
+        v2_buy.address, camelot_v3.address, zero, q_cam.address,
+        token_a.address, token_b.address,
+        10_000, 9_900, 50, 9999999999,
+        0, 3, 0, 0,
+    )
+    assert dex.functions.simulateArbitrageV3(p_v2_v3).call({"from": owner}) == [True, 200, 10_000, 10_200]
+    tx3 = dex.functions.executeArbitrageV3(p_v2_v3).transact({"from": owner})
+    assert w3.eth.get_transaction_receipt(tx3).status == 1
+
+    # 4. Atomic revert protection on loss: output < amountIn reverts with UnprofitableArbitrage
+    cake_v3.functions.setMultiplier(9800).transact({"from": owner})  # -2% loss
+    p_loss = (
+        uni_v3.address, cake_v3.address, q_uni.address, q_cake.address,
+        token_a.address, token_b.address,
+        10_000, 9_900, 0, 9999999999,
+        1, 2, 500, 100,
+    )
+    contract_bal_snapshot = token_a.functions.balanceOf(dex.address).call()
+    owner_bal_snapshot = token_a.functions.balanceOf(owner).call()
+    with pytest.raises(TransactionFailed):
+        dex.functions.executeArbitrage(p_loss).transact({"from": owner})
+    assert token_a.functions.balanceOf(dex.address).call() == contract_bal_snapshot
+    assert token_a.functions.balanceOf(owner).call() == owner_bal_snapshot
+

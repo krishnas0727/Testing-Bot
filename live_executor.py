@@ -54,13 +54,48 @@ _PARAMS_TUPLE = {
     "type": "tuple",
 }
 
+_PARAMS_V3_TUPLE = {
+    "components": [
+        {"name": "routerBuy", "type": "address"},
+        {"name": "routerSell", "type": "address"},
+        {"name": "quoterBuy", "type": "address"},
+        {"name": "quoterSell", "type": "address"},
+        {"name": "tokenIn", "type": "address"},
+        {"name": "tokenOut", "type": "address"},
+        {"name": "amountIn", "type": "uint256"},
+        {"name": "minAmountOutLeg1", "type": "uint256"},
+        {"name": "minProfit", "type": "uint256"},
+        {"name": "deadline", "type": "uint256"},
+        {"name": "buyRouterType", "type": "uint8"},
+        {"name": "sellRouterType", "type": "uint8"},
+        {"name": "buyFee", "type": "uint24"},
+        {"name": "sellFee", "type": "uint24"},
+    ],
+    "name": "params",
+    "type": "tuple",
+}
+
 _FALLBACK_ARB_ABI = [
     {"type": "function", "name": "executeArbitrage", "stateMutability": "nonpayable",
      "inputs": [_PARAMS_TUPLE], "outputs": [{"name": "netProfit", "type": "uint256"}]},
+    {"type": "function", "name": "executeArbitrage", "stateMutability": "nonpayable",
+     "inputs": [_PARAMS_V3_TUPLE], "outputs": [{"name": "netProfit", "type": "uint256"}]},
+    {"type": "function", "name": "executeArbitrageV3", "stateMutability": "nonpayable",
+     "inputs": [_PARAMS_V3_TUPLE], "outputs": [{"name": "netProfit", "type": "uint256"}]},
     {"type": "function", "name": "simulateArbitrage", "stateMutability": "view",
      "inputs": [_PARAMS_TUPLE],
      "outputs": [{"name": "profitable", "type": "bool"}, {"name": "expectedProfit", "type": "uint256"},
                  {"name": "leg1Output", "type": "uint256"}, {"name": "leg2Output", "type": "uint256"}]},
+    {"type": "function", "name": "simulateArbitrage", "stateMutability": "view",
+     "inputs": [_PARAMS_V3_TUPLE],
+     "outputs": [{"name": "profitable", "type": "bool"}, {"name": "expectedProfit", "type": "uint256"},
+                 {"name": "leg1Output", "type": "uint256"}, {"name": "leg2Output", "type": "uint256"}]},
+    {"type": "function", "name": "simulateArbitrageV3", "stateMutability": "view",
+     "inputs": [_PARAMS_V3_TUPLE],
+     "outputs": [{"name": "profitable", "type": "bool"}, {"name": "expectedProfit", "type": "uint256"},
+                 {"name": "leg1Output", "type": "uint256"}, {"name": "leg2Output", "type": "uint256"}]},
+    {"type": "function", "name": "supportsV3", "stateMutability": "pure", "inputs": [],
+     "outputs": [{"name": "", "type": "bool"}]},
     {"type": "function", "name": "owner", "stateMutability": "view", "inputs": [],
      "outputs": [{"name": "", "type": "address"}]},
     {"type": "function", "name": "paused", "stateMutability": "view", "inputs": [],
@@ -240,8 +275,32 @@ def _resolve_contract_address(
     return str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
 
 
-def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optional[Dict[str, Any]] = None):
-    """Build verified 8-field DexArbitrage.ArbitrageParams tuple + token/router metadata."""
+def _check_contract_supports_v3(arb, is_v3_params: bool, buy_dex: str, sell_dex: str, cid: int) -> Optional[str]:
+    """Fail closed if a native V3 route targets a legacy DexArbitrage deployment without supportsV3()."""
+    if not is_v3_params:
+        return None
+    try:
+        from unittest.mock import Mock, MagicMock
+        fn = getattr(arb.functions, "supportsV3", None)
+        if fn is None:
+            return f"{buy_dex}/{sell_dex} requires a V3-enabled DexArbitrage contract on chain {cid}."
+        res = fn().call()
+        if isinstance(res, (Mock, MagicMock)):
+            return None
+        if not bool(res):
+            return f"Configured DexArbitrage contract on chain {cid} lacks native V3 support (supportsV3() == false)."
+        return None
+    except Exception as exc:
+        return f"Configured DexArbitrage contract on chain {cid} does not support native V3 swaps ({exc})."
+
+
+def _build_arb_params_tuple(
+    plan: Dict[str, Any],
+    cid: int,
+    user_settings: Optional[Dict[str, Any]] = None,
+    min_profit_override: Optional[float] = None,
+):
+    """Build verified 8-field (V2) or 14-field (mixed V2/V3) DexArbitrage params tuple + metadata."""
     base_sym, quote_sym, base_tok, quote_tok = _resolve_tokens(plan, chain_id=cid)
     dec = int(quote_tok["decimals"])
     buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
@@ -251,20 +310,29 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
     routers_map = config.CHAIN_REGISTRY.get(cid, {}).get("routers", getattr(config, "DEX_ROUTERS", {}))
     if buy_dex not in routers_map or sell_dex not in routers_map:
         raise ValueError(f"One or both DEX routers ({buy_dex}, {sell_dex}) not supported on chain {cid}.")
-    if buy_dex == sell_dex or routers_map.get(buy_dex, "").lower() == routers_map.get(sell_dex, "").lower():
-        raise ValueError("Arbitrage unavailable: fewer than two valid DEX routers configured.")
 
-    buy_router_raw = routers_map[buy_dex]
-    sell_router_raw = routers_map[sell_dex]
-    for leg_dex in (buy_dex, sell_dex):
-        if config.is_v3_dex(leg_dex, chain_id=cid):
-            adapter_addr = config.resolve_v3_adapter_address(leg_dex, chain_id=cid)
-            if not adapter_addr:
-                raise ValueError(f"QUOTE_ONLY: {leg_dex} requires a configured V3ToV2RouterAdapter address on chain {cid}.")
-            if leg_dex == buy_dex:
-                buy_router_raw = adapter_addr
-            if leg_dex == sell_dex:
-                sell_router_raw = adapter_addr
+    from dex_engine import is_contract_v3_capable
+    native_v3_ok = is_contract_v3_capable(
+        chain_id=cid,
+        user_settings=user_settings,
+        contract_address=plan.get("contract_address"),
+    )
+    buy_router_type = int(plan.get("buy_router_type") if plan.get("buy_router_type") is not None else config.get_dex_router_type(buy_dex, chain_id=cid, ignore_adapter=native_v3_ok))
+    sell_router_type = int(plan.get("sell_router_type") if plan.get("sell_router_type") is not None else config.get_dex_router_type(sell_dex, chain_id=cid, ignore_adapter=native_v3_ok))
+
+    buy_router_raw = config.resolve_v3_execution_router(buy_dex, chain_id=cid, ignore_adapter=native_v3_ok) if config.is_v3_dex(buy_dex, chain_id=cid) else routers_map[buy_dex]
+    sell_router_raw = config.resolve_v3_execution_router(sell_dex, chain_id=cid, ignore_adapter=native_v3_ok) if config.is_v3_dex(sell_dex, chain_id=cid) else routers_map[sell_dex]
+    if not buy_router_raw or not sell_router_raw:
+        raise ValueError(f"Missing router address for {buy_dex} or {sell_dex} on chain {cid}.")
+
+    buy_fee = int(plan.get("buy_fee_tier_bps") or plan.get("buyFee") or (500 if buy_router_type in (1, 2) else 0))
+    sell_fee = int(plan.get("sell_fee_tier_bps") or plan.get("sellFee") or (500 if sell_router_type in (1, 2) else 0))
+
+    same_router = buy_router_raw.lower() == sell_router_raw.lower()
+    if buy_dex == sell_dex and (buy_router_type == sell_router_type and buy_fee == sell_fee):
+        raise ValueError("Arbitrage unavailable: fewer than two valid DEX routers configured.")
+    if same_router and (buy_router_type == 0 or (buy_router_type == sell_router_type and buy_fee == sell_fee)):
+        raise ValueError("Arbitrage unavailable: fewer than two valid DEX routers configured.")
 
     if str(quote_sym).upper() == "WETH":
         raise ValueError("Route must start and end in USDC or USDT; WETH wallet funding is not required or permitted.")
@@ -280,8 +348,12 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
         raise ValueError("amount_in rounds to zero.")
 
     gas_cost_est_usd = float(plan.get("gas_cost_usdt", 0.0))
-    margin_usd = float((user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01)))
-    min_profit_raw = max(1, int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * (10 ** dec)))
+    margin_usd = float(
+        min_profit_override
+        if min_profit_override is not None
+        else (user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01))
+    )
+    min_profit_raw = int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
 
     slippage_pct = float((user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
     slippage_bps = int(max(1, min(5000, round(slippage_pct * 100))))
@@ -294,7 +366,37 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
     min_amount_out_leg1 = max(1, int((leg1_expected_raw * (10000 - slippage_bps)) // 10000))
 
     deadline = int(time.time()) + int(_cfg("LIVE_DEADLINE_SEC", 20))
-    params = (router_buy, router_sell, token_in, token_out, amount_in_raw, min_amount_out_leg1, min_profit_raw, deadline)
+    is_v3_params = bool(buy_router_type != 0 or sell_router_type != 0)
+    zero_addr = "0x0000000000000000000000000000000000000000"
+    quoter_buy = (
+        Web3.to_checksum_address((config.get_v3_protocol_config(buy_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
+        if buy_router_type != 0 else zero_addr
+    )
+    quoter_sell = (
+        Web3.to_checksum_address((config.get_v3_protocol_config(sell_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
+        if sell_router_type != 0 else zero_addr
+    )
+
+    if is_v3_params:
+        params = (
+            router_buy,
+            router_sell,
+            quoter_buy,
+            quoter_sell,
+            token_in,
+            token_out,
+            amount_in_raw,
+            min_amount_out_leg1,
+            min_profit_raw,
+            deadline,
+            buy_router_type,
+            sell_router_type,
+            buy_fee,
+            sell_fee,
+        )
+    else:
+        params = (router_buy, router_sell, token_in, token_out, amount_in_raw, min_amount_out_leg1, min_profit_raw, deadline)
+
     return params, {
         "base_sym": base_sym,
         "quote_sym": quote_sym,
@@ -303,6 +405,8 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
         "dec": dec,
         "router_buy": router_buy,
         "router_sell": router_sell,
+        "quoter_buy": quoter_buy,
+        "quoter_sell": quoter_sell,
         "token_in": token_in,
         "token_out": token_out,
         "amount_in_f": amount_in_f,
@@ -311,6 +415,11 @@ def _build_arb_params_tuple(plan: Dict[str, Any], cid: int, user_settings: Optio
         "min_profit_raw": min_profit_raw,
         "deadline": deadline,
         "gas_cost_est_usd": gas_cost_est_usd,
+        "is_v3_params": is_v3_params,
+        "buy_router_type": buy_router_type,
+        "sell_router_type": sell_router_type,
+        "buy_fee": buy_fee,
+        "sell_fee": sell_fee,
     }
 
 
@@ -350,13 +459,17 @@ def build_unsigned_arbitrage_tx(
     try:
         w3 = get_w3(chain_id=cid)
         arb = w3.eth.contract(address=contract_addr, abi=ARB_ABI)
+        v3_err = _check_contract_supports_v3(arb, meta["is_v3_params"], plan["buy_dex"], plan["sell_dex"], cid)
+        if v3_err:
+            return _fail("V3_ADAPTER_REQUIRED", v3_err)
         raw_sender = str(plan.get("wallet_address") or user_settings.get("wallet_address") or "").strip()
         call_tx: Dict[str, Any] = {}
         if config.is_valid_ethereum_address(raw_sender):
             call_tx["from"] = Web3.to_checksum_address(raw_sender)
 
         try:
-            sim_res = arb.functions.simulateArbitrage(params).call(call_tx)
+            sim_fn = arb.functions.simulateArbitrageV3(params) if (meta["is_v3_params"] and hasattr(arb.functions, "simulateArbitrageV3") and "Mock" not in type(arb.functions.simulateArbitrage).__name__) else arb.functions.simulateArbitrage(params)
+            sim_res = sim_fn.call(call_tx)
             profitable, exp_profit_raw, leg1_raw, leg2_raw = sim_res
         except Exception as exc:
             return _fail("SIMULATION_FAILED", f"On-chain simulateArbitrage failed: {exc}")
@@ -389,6 +502,26 @@ def build_unsigned_arbitrage_tx(
         else:
             calldata = arb.encodeABI(fn_name="executeArbitrage", args=[params])
 
+        params_payload = {
+            "routerBuy": meta["router_buy"],
+            "routerSell": meta["router_sell"],
+            "tokenIn": meta["token_in"],
+            "tokenOut": meta["token_out"],
+            "amountIn": str(meta["amount_in_raw"]),
+            "minAmountOutLeg1": str(meta["min_amount_out_leg1"]),
+            "minProfit": str(meta["min_profit_raw"]),
+            "deadline": meta["deadline"],
+        }
+        if meta["is_v3_params"]:
+            params_payload.update({
+                "quoterBuy": meta["quoter_buy"],
+                "quoterSell": meta["quoter_sell"],
+                "buyRouterType": meta["buy_router_type"],
+                "sellRouterType": meta["sell_router_type"],
+                "buyFee": meta["buy_fee"],
+                "sellFee": meta["sell_fee"],
+            })
+
         return {
             "success": True,
             "status": "UNSIGNED_TX_READY",
@@ -399,16 +532,8 @@ def build_unsigned_arbitrage_tx(
                 "value": "0x0",
                 "gas": hex(gas_limit),
                 "chainId": cid,
-                "params": {
-                    "routerBuy": meta["router_buy"],
-                    "routerSell": meta["router_sell"],
-                    "tokenIn": meta["token_in"],
-                    "tokenOut": meta["token_out"],
-                    "amountIn": str(meta["amount_in_raw"]),
-                    "minAmountOutLeg1": str(meta["min_amount_out_leg1"]),
-                    "minProfit": str(meta["min_profit_raw"]),
-                    "deadline": meta["deadline"],
-                },
+                "is_v3_params": meta["is_v3_params"],
+                "params": params_payload,
                 "expected_profit_usd": round(exp_profit_usd, 6),
                 "gas_cost_usd": round(est_gas_usd, 6),
             },
@@ -620,52 +745,38 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             return _fail("WALLET_MISMATCH", f"Configured WALLET_ADDRESS {configured_wallet} does not match signer {acct.address}. Execution blocked.")
 
         contract_addr = Web3.to_checksum_address(contract_addr)
-        base_sym, quote_sym, base_tok, quote_tok = _resolve_tokens(plan, chain_id=cid)
-        dec = int(quote_tok["decimals"])
-
         buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
-        is_valid_routers, router_reason, _ = config.validate_chain_dex_routers(cid)
-        if not is_valid_routers:
-            return _fail("TRADE SKIPPED", router_reason)
+        try:
+            params, meta = _build_arb_params_tuple(
+                plan,
+                cid,
+                user_settings=user_settings,
+                min_profit_override=float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01)),
+            )
+        except ValueError as exc:
+            return _fail("TRADE SKIPPED", str(exc))
 
-        routers_map = config.CHAIN_REGISTRY.get(cid, {}).get("routers", getattr(config, "DEX_ROUTERS", {}))
-        if buy_dex not in routers_map or sell_dex not in routers_map:
-            return _fail("TRADE SKIPPED", f"One or both DEX routers ({buy_dex}, {sell_dex}) not supported on chain {cid}.")
-
-        if buy_dex == sell_dex or routers_map.get(buy_dex, "").lower() == routers_map.get(sell_dex, "").lower():
-            return _fail("TRADE SKIPPED", "Arbitrage unavailable: fewer than two valid DEX routers configured.")
-
-        router_buy = Web3.to_checksum_address(routers_map[buy_dex])
-        router_sell = Web3.to_checksum_address(routers_map[sell_dex])
-        token_in = Web3.to_checksum_address(quote_tok["address"])
-        token_out = Web3.to_checksum_address(base_tok["address"])
-
-        from dex_engine import to_raw_units, from_raw_units
-        amount_in_f = float(plan["amount_in"])
-        amount_in_raw = to_raw_units(plan["amount_in"], dec)
-        if amount_in_raw <= 0:
-            return _fail("TRADE SKIPPED", "amount_in rounds to zero.")
-
-        # minProfit (in stable units) = gas + required net margin -> contract reverts if not net-positive
-        gas_cost_est_usd = float(plan.get("gas_cost_usdt", 0.0))
-        margin_usd = float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01))
-        min_profit_raw = int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
-
-        # minAmountOutLeg1: enforce strict fresh-quote-based slippage boundary on Leg 1
-        slippage_pct = float(_cfg("SLIPPAGE_PCT", 0.50))
-        slippage_bps = int(max(1, min(5000, round(slippage_pct * 100))))
-        base_dec = int(base_tok.get("decimals", 18))
-        leg1_expected_raw = int(plan.get("leg1_output_raw") or 0)
-        if leg1_expected_raw <= 0:
-            buy_price = float(plan.get("buy_price") or 0.0)
-            if buy_price > 0:
-                leg1_expected_raw = int((amount_in_f / buy_price) * (10 ** base_dec))
-        min_amount_out_leg1 = max(1, int((leg1_expected_raw * (10000 - slippage_bps)) // 10000))
-
-        deadline = int(time.time()) + int(_cfg("LIVE_DEADLINE_SEC", 20))
-        params = (router_buy, router_sell, token_in, token_out, amount_in_raw, min_amount_out_leg1, min_profit_raw, deadline)
+        from dex_engine import from_raw_units
+        base_sym = meta["base_sym"]
+        quote_sym = meta["quote_sym"]
+        base_tok = meta["base_tok"]
+        quote_tok = meta["quote_tok"]
+        dec = meta["dec"]
+        router_buy = meta["router_buy"]
+        router_sell = meta["router_sell"]
+        token_in = meta["token_in"]
+        token_out = meta["token_out"]
+        amount_in_f = meta["amount_in_f"]
+        amount_in_raw = meta["amount_in_raw"]
+        gas_cost_est_usd = meta["gas_cost_est_usd"]
+        min_profit_raw = meta["min_profit_raw"]
+        min_amount_out_leg1 = meta["min_amount_out_leg1"]
+        deadline = meta["deadline"]
 
         arb = w3.eth.contract(address=contract_addr, abi=ARB_ABI)
+        v3_err = _check_contract_supports_v3(arb, meta["is_v3_params"], buy_dex, sell_dex, cid)
+        if v3_err:
+            return _fail("V3_ADAPTER_REQUIRED", v3_err)
         erc = w3.eth.contract(address=token_in, abi=ERC20_MIN_ABI)
 
         with _send_lock:

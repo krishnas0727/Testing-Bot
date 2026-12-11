@@ -4384,9 +4384,32 @@ const CLIENT_ROUTER_V2_ABI = [
 
 const CLIENT_DEX_ARBITRAGE_ABI = [
     "function executeArbitrage((address routerBuy, address routerSell, address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOutLeg1, uint256 minProfit, uint256 deadline) params) external returns (uint256 netProfit)",
+    "function executeArbitrageV3((address routerBuy, address routerSell, address quoterBuy, address quoterSell, address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOutLeg1, uint256 minProfit, uint256 deadline, uint8 buyRouterType, uint8 sellRouterType, uint24 buyFee, uint24 sellFee) params) external returns (uint256 netProfit)",
     "function simulateArbitrage((address routerBuy, address routerSell, address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOutLeg1, uint256 minProfit, uint256 deadline) params) external view returns (bool profitable, uint256 expectedProfit, uint256 leg1Output, uint256 leg2Output)",
+    "function simulateArbitrageV3((address routerBuy, address routerSell, address quoterBuy, address quoterSell, address tokenIn, address tokenOut, uint256 amountIn, uint256 minAmountOutLeg1, uint256 minProfit, uint256 deadline, uint8 buyRouterType, uint8 sellRouterType, uint24 buyFee, uint24 sellFee) params) external view returns (bool profitable, uint256 expectedProfit, uint256 leg1Output, uint256 leg2Output)",
+    "function supportsV3() external pure returns (bool)",
     "event ArbitrageExecuted(address indexed caller, address indexed routerBuy, address indexed routerSell, address tokenIn, address tokenOut, uint256 amountIn, uint256 finalBalance, uint256 netProfit, uint256 timestamp)"
 ];
+
+const CLIENT_V3_QUOTERS = {
+    42161: {
+        Uniswap_V3: "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+        PancakeSwap_V3: "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997",
+        Camelot_V3: "0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E",
+    },
+};
+
+function resolveClientRouterType(dexName, routeObj = null) {
+    const low = String(dexName || "").toLowerCase();
+    if (!low.includes("v3")) return 0;
+    const buyMatch = routeObj && routeObj.buy_dex === dexName && routeObj.buy_router_type !== undefined;
+    const sellMatch = routeObj && routeObj.sell_dex === dexName && routeObj.sell_router_type !== undefined;
+    if (buyMatch) return Number(routeObj.buy_router_type);
+    if (sellMatch) return Number(routeObj.sell_router_type);
+    if (low.includes("camelot")) return 3;
+    if (low.includes("pancake")) return 2;
+    return 1;
+}
 
 async function preApproveTokens() {
     const provider = getMetaMaskProvider();
@@ -5958,7 +5981,17 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         const routerBuyAddress = routers[buyDexName] || routerAddress;
         const routerSellAddress = routers[sellDexName];
 
-        if (!routerBuyAddress || !routerSellAddress || routerBuyAddress.toLowerCase() === routerSellAddress.toLowerCase()) {
+        const buyRouterType = resolveClientRouterType(buyDexName, route);
+        const sellRouterType = resolveClientRouterType(sellDexName, route);
+        const isV3Exec = buyRouterType !== 0 || sellRouterType !== 0;
+        const zeroAddr = "0x0000000000000000000000000000000000000000";
+        const quoterMap = CLIENT_V3_QUOTERS[targetChainId] || {};
+        const quoterBuyAddress = buyRouterType !== 0 ? (quoterMap[buyDexName] || zeroAddr) : zeroAddr;
+        const quoterSellAddress = sellRouterType !== 0 ? (quoterMap[sellDexName] || zeroAddr) : zeroAddr;
+        const buyFeeTier = Number(route.buy_fee_tier_bps || (buyRouterType === 1 || buyRouterType === 2 ? 500 : 0));
+        const sellFeeTier = Number(route.sell_fee_tier_bps || (sellRouterType === 1 || sellRouterType === 2 ? 500 : 0));
+
+        if (!routerBuyAddress || !routerSellAddress || (routerBuyAddress.toLowerCase() === routerSellAddress.toLowerCase() && buyRouterType === sellRouterType && buyFeeTier === sellFeeTier)) {
             renderExecutionResult({
                 success: false,
                 status: "ARBITRAGE_UNAVAILABLE",
@@ -5978,17 +6011,22 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         const minProfitMargin = Number(verifyProfitData?.net_profit_usdt || 0.01);
         const minProfitRaw = ethers.parseUnits(Math.max(0.0001, minProfitMargin).toFixed(tokenInMeta.decimals), tokenInMeta.decimals);
 
-        // Fetch fresh Leg 1 quote from router to calculate minAmountOutLeg1 with user's slippage tolerance
-        const routerBuyContract = new ethers.Contract(routerBuyAddress, CLIENT_ROUTER_V2_ABI, activeSigner);
+        // Fetch fresh Leg 1 quote from V2 router or compute from live V3 Quoter estimate
         const slippageVal = parseFloat(document.getElementById("cfgSlippage")?.value || "0.5");
         const slippageBps = BigInt(Math.max(1, Math.min(5000, Math.round(slippageVal * 100)))); // default 50 bps (0.5%)
 
         let expectedLeg1Out = 0n;
-        try {
-            const amountsOut = await routerBuyContract.getAmountsOut(parsedAmountIn, [tokenInMeta.address, tokenOutMeta.address]);
-            expectedLeg1Out = amountsOut[1];
-        } catch (quoteErr) {
-            console.warn("[MetaMask Trade] getAmountsOut quote failed, using route estimation:", quoteErr);
+        if (buyRouterType === 0) {
+            try {
+                const routerBuyContract = new ethers.Contract(routerBuyAddress, CLIENT_ROUTER_V2_ABI, activeSigner);
+                const amountsOut = await routerBuyContract.getAmountsOut(parsedAmountIn, [tokenInMeta.address, tokenOutMeta.address]);
+                expectedLeg1Out = amountsOut[1];
+            } catch (quoteErr) {
+                console.warn("[MetaMask Trade] getAmountsOut quote failed, using route estimation:", quoteErr);
+                const estOutNum = (tradeAmt / (Number(route.buy_price) || 3000));
+                expectedLeg1Out = ethers.parseUnits(estOutNum.toFixed(tokenOutMeta.decimals), tokenOutMeta.decimals);
+            }
+        } else {
             const estOutNum = (tradeAmt / (Number(route.buy_price) || 3000));
             expectedLeg1Out = ethers.parseUnits(estOutNum.toFixed(tokenOutMeta.decimals), tokenOutMeta.decimals);
         }
@@ -6006,7 +6044,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         // Apply slippage tolerance (e.g. 99.5% of expected output for 0.5% slippage)
         const minAmountOutLeg1 = (expectedLeg1Out * (10000n - slippageBps)) / 10000n;
 
-        const arbParams = [
+        const arbParamsV2 = [
             routerBuyAddress,
             routerSellAddress,
             tokenInMeta.address,
@@ -6016,6 +6054,26 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             minProfitRaw,
             deadline
         ];
+        const arbParamsV3 = [
+            routerBuyAddress,
+            routerSellAddress,
+            quoterBuyAddress,
+            quoterSellAddress,
+            tokenInMeta.address,
+            tokenOutMeta.address,
+            parsedAmountIn,
+            minAmountOutLeg1,
+            minProfitRaw,
+            deadline,
+            buyRouterType,
+            sellRouterType,
+            buyFeeTier,
+            sellFeeTier
+        ];
+        const execFnSig = isV3Exec
+            ? "executeArbitrageV3"
+            : "executeArbitrage((address,address,address,address,uint256,uint256,uint256,uint256))";
+        const execParams = isV3Exec ? arbParamsV3 : arbParamsV2;
 
         // Step 3: Verify and request ERC-20 token approval for DexArbitrage contract (NEVER direct to router)
         showExecModal("Verifying Token Allowance", `Checking ${tokenSymbol} allowance for DexArbitrage contract...`, 2);
@@ -6043,9 +6101,10 @@ async function executeMetaMaskOnChainTrade(options = {}) {
 
         // Step 4: Pre-flight Simulation & Gas Estimation via DexArbitrage contract
         showExecModal("Simulating Atomic Arbitrage", `Simulating atomic ${buyDexName} -> ${sellDexName} swap on ${targetChainInfo.name}...`, 3);
-        let safeGasLimit = 450000n;
+        let safeGasLimit = 520000n;
         try {
-            const estimatedGas = await arbContract.executeArbitrage.estimateGas(arbParams);
+            const targetFn = arbContract[execFnSig] || arbContract.executeArbitrage;
+            const estimatedGas = await targetFn.estimateGas(execParams);
             safeGasLimit = (estimatedGas * 130n) / 100n;
         } catch (simErr) {
             console.error("[MetaMask Trade] Atomic simulation failed:", simErr);
@@ -6063,8 +6122,9 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         showExecModal("Executing Atomic Arbitrage", `Submitting atomic trade of $${tradeAmt.toFixed(4)} ${tokenSymbol} (${buyDexName} -> ${sellDexName})... Confirm in MetaMask.`, 3);
         showToast("Please confirm Atomic Arbitrage transaction in MetaMask...", "info");
 
-        const txResponse = await arbContract.executeArbitrage(
-            arbParams,
+        const sendFn = arbContract[execFnSig] || arbContract.executeArbitrage;
+        const txResponse = await sendFn(
+            execParams,
             { gasLimit: safeGasLimit }
         );
 
