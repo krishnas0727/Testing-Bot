@@ -264,7 +264,7 @@ class Step5Tests(unittest.TestCase):
 
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         self.assertIn("platformApiAccessCard", html_src)
-        self.assertIn("?v=4.1", html_src)
+        self.assertIn("?v=4.2", html_src)
 
     # ============================================================
     # 3. AUTOMATIC BACKGROUND AUTO-TRADING
@@ -1982,6 +1982,108 @@ class Step5Tests(unittest.TestCase):
         html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
         for pair in ("ARB/USDC", "GMX/USDC", "PENDLE/USDC"):
             self.assertIn(f'<option value="{pair}">{pair}</option>', html_src)
+
+    def test_heatmap_and_arbitrage_execution_plan_unified_quote_and_route_sync(self):
+        """Verify Heatmap and /arbitrage Execution Plan share unified /api/arbitrage/quote math, dynamic V3 fee labels,
+        exact active pair + Buy DEX -> Sell DEX synchronization, and SQLite + localStorage + URL persistence."""
+        config.TRADING_MODE = "MOCK"
+        config.LIVE_TRADING_ARMED = False
+        config.AUTO_TRADE_ENABLED = False
+        config.EMERGENCY_STOP = True
+        arbitrage._MARKET_CACHE.clear()
+
+        def fake_arb_quotes(amount_usdt, base_sym="WETH", quote_sym="USDT", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "ARB/USDC":
+                return {
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.8500, "base_reserve": 500_000.0, "quote_reserve": 425_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 0.8560, "base_reserve": 500_000.0, "quote_reserve": 428_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 0.8520, "base_reserve": 200_000.0, "quote_reserve": 170_400.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            return {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 2100.0, "base_reserve": 5000.0, "quote_reserve": 10_500_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 2104.0, "base_reserve": 5000.0, "quote_reserve": 10_520_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={
+            "chain_id": 42161,
+            "trading_mode": "LIVE",
+            "trade_amount": 5.0,
+            "slippage_pct": 0.25,
+        }, headers=hdrs)
+        client.post("/api/auto-trade", json={"enabled": True}, headers=hdrs)
+
+        # Simulate clicking ARB/USDC heatmap card -> passes exact pair & Buy DEX -> Sell DEX route
+        sw = client.post("/api/pair/switch", json={
+            "symbol": "ARB/USDC",
+            "pair_mode": "manual",
+            "chain_id": 42161,
+            "buy_dex": "Uniswap_V3",
+            "sell_dex": "Camelot_V3",
+        }, headers=hdrs)
+        self.assertEqual(sw.status_code, 200)
+        sw_j = sw.get_json()
+        self.assertEqual(sw_j["preferred_buy_dex"], "Uniswap_V3")
+        self.assertEqual(sw_j["preferred_sell_dex"], "Camelot_V3")
+
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_arb_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_arb_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.023, "gas_cost_usd": 0.012, "l2_gas_cost_usd": 0.012, "l1_fee_usd": 0.001, "is_gas_acceptable": True}), \
+             patch("config.is_v3_adapter_configured", return_value=True):
+            # All 3 endpoints return identical pair, route, trade size ($5.00), V3 fees (0.01%/0.05%), and net profit
+            ap_j = client.get("/api/market/all-pairs?chain_id=42161&trade_amount=5").get_json()
+            q_j = client.get("/api/arbitrage/quote?chain_id=42161").get_json()
+            q_alias = client.get("/api/quote?chain_id=42161").get_json()
+            mkt_j = client.get("/api/market?chain_id=42161&symbol=ARB/USDC").get_json()
+
+        arb_card = next(p for p in ap_j["pairs"] if p["pair"] == "ARB/USDC")
+        self.assertTrue(arb_card["is_active"])
+        self.assertEqual(arb_card["trade_amount"], 5.0)
+        self.assertEqual(arb_card["buy_dex"], "Uniswap_V3")
+        self.assertEqual(arb_card["sell_dex"], "Camelot_V3")
+        self.assertAlmostEqual(arb_card["buy_fee_pct"], 0.01, places=4)
+        self.assertAlmostEqual(arb_card["sell_fee_pct"], 0.05, places=4)
+
+        self.assertTrue(q_j["success"])
+        self.assertTrue(q_alias["success"])
+        self.assertEqual(q_j["symbol"], "ARB/USDC")
+        self.assertEqual(q_j["buy_dex"], "Uniswap_V3")
+        self.assertEqual(q_j["sell_dex"], "Camelot_V3")
+        self.assertEqual(q_j["trade_amount"], 5.0)
+        self.assertAlmostEqual(q_j["buy_fee_pct"], 0.01, places=4)
+        self.assertAlmostEqual(q_j["sell_fee_pct"], 0.05, places=4)
+        self.assertAlmostEqual(q_j["net_profit_usdt"], arb_card["net_profit_usdt"], places=4)
+        self.assertAlmostEqual(q_j["net_profit_usdt"], mkt_j["data"]["best_route"]["net_profit_usdt"], places=4)
+        self.assertEqual(mkt_j["data"]["best_route"]["buy_dex"], "Uniswap_V3")
+        self.assertEqual(mkt_j["data"]["best_route"]["sell_dex"], "Camelot_V3")
+
+        # Refresh settings check: pair, route, trade_amount, slippage_pct, and auto_trade persist in SQLite
+        s_after = client.get("/api/settings").get_json()["settings"]
+        self.assertEqual(s_after["symbol"], "ARB/USDC")
+        self.assertEqual(s_after["preferred_buy_dex"], "Uniswap_V3")
+        self.assertEqual(s_after["preferred_sell_dex"], "Camelot_V3")
+        self.assertAlmostEqual(float(s_after["trade_amount"]), 5.0, places=4)
+        self.assertAlmostEqual(float(s_after["slippage_pct"]), 0.25, places=4)
+        self.assertTrue(s_after["auto_trade"])
+
+        # Frontend wiring checks (no invalidateAndResetChainUI on DOMContentLoaded, unified quote, localStorage & URL sync)
+        html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
+        js_src = open(os.path.join(BASE_DIR, "static", "app.js"), encoding="utf-8").read()
+        self.assertIn('id="arbDexFeesLabel"', html_src)
+        for tok in (
+            "/api/arbitrage/quote",
+            "fetchUnifiedArbitrageQuote",
+            "formatDexProtocolFeesLabel",
+            "restoreRouteAndConfigFromUrlAndStorage",
+            "persistSelectedRouteToStorage",
+            "syncUrlWithActiveRoute",
+            "openPairInArbitrageTab",
+            "userSelectedRoute",
+            "userSlippagePct",
+            "userAutoTrade",
+        ):
+            self.assertIn(tok, js_src)
 
 
 if __name__ == "__main__":

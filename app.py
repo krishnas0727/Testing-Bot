@@ -1239,6 +1239,8 @@ def market_api():
                 parsed_amount = None
 
         req_symbol = request.args.get("symbol")
+        req_buy_dex = str(request.args.get("buy_dex") or "").strip()
+        req_sell_dex = str(request.args.get("sell_dex") or "").strip()
         pair_sel = _resolve_pair_selection(target_cid, user_settings, requested_symbol=req_symbol)
         market = analyze_market(
             custom_amount=parsed_amount,
@@ -1248,11 +1250,21 @@ def market_api():
             trading_mode=user_settings.get("trading_mode"),
             scan_all_pairs=pair_sel["scan_all_pairs"],
         )
-        if not req_symbol and pair_sel["pair_mode"] == "manual":
+        if pair_sel["pair_mode"] == "manual":
+            pref_buy = req_buy_dex or (
+                str(user_settings.get("preferred_buy_dex") or "")
+                if (not req_symbol or str(user_settings.get("symbol") or "").strip() == pair_sel["active_symbol"])
+                else ""
+            )
+            pref_sell = req_sell_dex or (
+                str(user_settings.get("preferred_sell_dex") or "")
+                if (not req_symbol or str(user_settings.get("symbol") or "").strip() == pair_sel["active_symbol"])
+                else ""
+            )
             _apply_preferred_route(
                 market,
-                buy_dex=str(user_settings.get("preferred_buy_dex") or ""),
-                sell_dex=str(user_settings.get("preferred_sell_dex") or ""),
+                buy_dex=pref_buy,
+                sell_dex=pref_sell,
                 symbol=pair_sel["active_symbol"],
             )
         if not market:
@@ -3561,9 +3573,133 @@ def pnl_api():
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
+def _build_unified_quote_payload(
+    chain_id: int,
+    trade_amount: float,
+    symbol: Optional[str] = None,
+    buy_dex: str = "",
+    sell_dex: str = "",
+    uid: Optional[int] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Compute a unified trade-size-aware quote payload shared by Heatmap and /arbitrage Execution Plan."""
+    user_settings = user_settings or {}
+    pair_sel = _resolve_pair_selection(chain_id, user_settings, requested_symbol=symbol)
+    eff_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
+    market = analyze_market(
+        custom_amount=trade_amount,
+        chain_id=chain_id,
+        user_id=uid,
+        symbol=pair_sel["analyze_symbol"],
+        trading_mode=eff_mode,
+        scan_all_pairs=pair_sel["scan_all_pairs"],
+    )
+    if not market:
+        return None
+    eff_buy = str(buy_dex or "").strip()
+    eff_sell = str(sell_dex or "").strip()
+    if not (eff_buy and eff_sell) and pair_sel["pair_mode"] == "manual":
+        if not symbol or str(user_settings.get("symbol") or "").strip() == pair_sel["active_symbol"]:
+            eff_buy = str(user_settings.get("preferred_buy_dex") or "").strip()
+            eff_sell = str(user_settings.get("preferred_sell_dex") or "").strip()
+    if eff_buy and eff_sell:
+        _apply_preferred_route(market, buy_dex=eff_buy, sell_dex=eff_sell, symbol=pair_sel["active_symbol"])
+    best = dict(market.get("best_route") or {})
+    default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    buy_fee_pct = float(best.get("buy_fee_pct") if best.get("buy_fee_pct") is not None else default_fee)
+    sell_fee_pct = float(best.get("sell_fee_pct") if best.get("sell_fee_pct") is not None else default_fee)
+    amt_val = float(best.get("amount_in") or trade_amount)
+    dex_fees_val = float(best.get("dex_fees_usdt")) if best.get("dex_fees_usdt") is not None else round(amt_val * ((buy_fee_pct + sell_fee_pct) / 100.0), 4)
+    active_pair = str(best.get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"])
+    return {
+        "success": True,
+        "chain_id": chain_id,
+        "symbol": active_pair,
+        "pair": active_pair,
+        "configured_symbol": pair_sel["active_symbol"],
+        "pair_mode": pair_sel["pair_mode"],
+        "trade_amount": amt_val,
+        "amount_in": amt_val,
+        "buy_dex": best.get("buy_dex", market.get("buy_dex", "")),
+        "sell_dex": best.get("sell_dex", market.get("sell_dex", "")),
+        "buy_price": float(best.get("buy_price", market.get("buy_price", 0.0))),
+        "sell_price": float(best.get("sell_price", market.get("sell_price", 0.0))),
+        "spread_usdt": float(best.get("spread_usdt", market.get("spread", 0.0))),
+        "spread_pct": float(best.get("spread_pct", market.get("spread_pct", 0.0))),
+        "gross_return_usdt": float(best.get("gross_return_usdt", amt_val)),
+        "gross_profit_usdt": float(best.get("gross_profit_usdt", 0.0)),
+        "gas_cost_usdt": float(best.get("gas_cost_usdt", market.get("gas_cost_usdt", 0.0))),
+        "gas_price_gwei": float(best.get("gas_price_gwei", market.get("gas_price_gwei", 0.0))),
+        "dex_fees_usdt": round(dex_fees_val, 4),
+        "buy_fee_pct": round(buy_fee_pct, 4),
+        "sell_fee_pct": round(sell_fee_pct, 4),
+        "buy_fee_tier_bps": int(best.get("buy_fee_tier_bps") or round(buy_fee_pct * 100)),
+        "sell_fee_tier_bps": int(best.get("sell_fee_tier_bps") or round(sell_fee_pct * 100)),
+        "net_profit_usdt": float(best.get("net_profit_usdt", market.get("net_profit", 0.0))),
+        "net_profit_percent": float(best.get("net_profit_percent", market.get("net_profit_percent", 0.0))),
+        "max_price_impact_pct": float(best.get("max_price_impact_pct", market.get("price_impact", 0.0))),
+        "execution_status": str(best.get("execution_status") or "EXECUTABLE"),
+        "is_profitable": bool(best.get("is_profitable", market.get("is_profitable", False))),
+        "is_v3_route": bool(best.get("is_v3_route", False)),
+        "trading_mode": eff_mode,
+        "gas_mode": best.get("gas_mode", market.get("gas_mode", "MOCK_SIMULATION")),
+        "source": best.get("source", market.get("source", "simulated-pool")),
+        "is_simulated": bool(best.get("is_simulated", market.get("is_simulated", True))),
+        "slippage_pct": float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.50))),
+        "best_route": best,
+        "top_opportunities": market.get("top_opportunities") or [],
+        "dex_prices": market.get("dex_prices") or {},
+        "timestamp": utc_now_ms(),
+        "timestamp_utc": utc_now_iso(),
+    }
+
+
+@app.route("/api/quote", methods=["GET", "POST"])
+@app.route("/api/arbitrage/quote", methods=["GET", "POST"])
+def unified_arbitrage_quote_api():
+    """Unified trade-sized quote endpoint used by both Dashboard Heatmap and /arbitrage Execution Plan."""
+    try:
+        uid = _resolve_optional_user_id()
+        user_settings = load_all_bot_settings(user_id=uid) if uid else {}
+        body = request.get_json(silent=True) or {} if request.method == "POST" else {}
+        req_chain = request.args.get("chain_id") or body.get("chain_id")
+        try:
+            active_cid = int(req_chain) if req_chain is not None else int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        except (TypeError, ValueError):
+            active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+        if active_cid not in config.CHAIN_REGISTRY:
+            active_cid = int(getattr(config, "CHAIN_ID", 42161))
+
+        raw_amt = request.args.get("amount") or request.args.get("trade_amount") or body.get("trade_amount") or body.get("amount")
+        try:
+            trade_amount = float(raw_amt) if raw_amt is not None and str(raw_amt).strip() != "" else float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        except (TypeError, ValueError):
+            trade_amount = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        trade_amount = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), min(trade_amount, float(getattr(config, "MAX_TRADE_AMOUNT", 20.0))))
+
+        req_sym = str(request.args.get("symbol") or request.args.get("pair") or body.get("symbol") or body.get("pair") or "").strip() or None
+        req_buy = str(request.args.get("buy_dex") or body.get("buy_dex") or "").strip()
+        req_sell = str(request.args.get("sell_dex") or body.get("sell_dex") or "").strip()
+
+        payload = _build_unified_quote_payload(
+            chain_id=active_cid,
+            trade_amount=trade_amount,
+            symbol=req_sym,
+            buy_dex=req_buy,
+            sell_dex=req_sell,
+            uid=uid,
+            user_settings=user_settings,
+        )
+        if not payload:
+            return jsonify({"success": False, "message": "Unable to calculate live quote across active DEX pools."}), 503
+        return jsonify(payload)
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+
 @app.route("/api/market/all-pairs", methods=["GET"])
 def all_pairs_api():
-    """Scan all liquid pairs on the active blockchain and identify the highest spread."""
+    """Scan all liquid pairs on the active blockchain using exact trade-size evaluation."""
     try:
         uid = _resolve_optional_user_id()
         user_settings = load_all_bot_settings(user_id=uid) if uid else {}
@@ -3584,12 +3720,33 @@ def all_pairs_api():
         pair_sel = _resolve_pair_selection(active_chain_id, user_settings)
         active_pair = pair_sel["active_symbol"]
         pair_mode = pair_sel["pair_mode"]
-        scan_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 10.0))) if user_settings else 100.0
-        scan_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper() if user_settings else None
+        req_amt_raw = request.args.get("trade_amount") or request.args.get("amount")
+        try:
+            scan_amt = (
+                float(req_amt_raw)
+                if req_amt_raw is not None and str(req_amt_raw).strip() != ""
+                else float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+            )
+        except (TypeError, ValueError):
+            scan_amt = float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+        scan_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), scan_amt)
+        scan_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper() if user_settings else str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+        global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+        pref_buy = str(user_settings.get("preferred_buy_dex") or "").strip() if pair_mode == "manual" else ""
+        pref_sell = str(user_settings.get("preferred_sell_dex") or "").strip() if pair_mode == "manual" else ""
+
+        from dex_engine import fetch_all_quotes_multicall3, get_all_dex_quotes
+        from arbitrage import _evaluate_single_pair
+        mc_by_pair = None
+        if "Mock" not in type(get_all_dex_quotes).__name__:
+            try:
+                mc_by_pair = fetch_all_quotes_multicall3(scan_amt, chain_id=active_chain_id, trading_mode=scan_mode, pairs=target_pairs)
+            except Exception:
+                mc_by_pair = None
 
         results = []
         best_overall = None
-        highest_spread_pct = -999.0
+        best_rank_key = None
 
         def _scan_one_pair(pair_str):
             parts = pair_str.split("/")
@@ -3599,33 +3756,57 @@ def all_pairs_api():
             if base_sym not in tokens or quote_sym not in tokens:
                 return None
             try:
-                from dex_engine import get_all_dex_quotes
-                quotes = get_all_dex_quotes(scan_amt, base_sym, quote_sym, chain_id=active_chain_id, trading_mode=scan_mode)
-                if not quotes or len(quotes) < 2:
+                prefetched = mc_by_pair.get(pair_str) if isinstance(mc_by_pair, dict) else None
+                pair_eval = _evaluate_single_pair(
+                    base_sym=base_sym,
+                    quote_sym=quote_sym,
+                    active_symbol=pair_str,
+                    trade_amount=scan_amt,
+                    chain_id_val=active_chain_id,
+                    chain_name_val=chain_info.get("name", "arbitrum"),
+                    chain_label_val=chain_info.get("label", "Arbitrum One"),
+                    mode=scan_mode,
+                    global_mode=global_mode,
+                    pre_fetched_quotes=prefetched,
+                )
+                if not pair_eval or not pair_eval.get("best_route"):
                     return None
-                prices = {k: v["spot_price"] for k, v in quotes.items() if v.get("spot_price", 0) > 0}
-                if len(prices) < 2:
-                    return None
-                min_dex = min(prices, key=prices.get)
-                max_dex = max(prices, key=prices.get)
-                buy_p = prices[min_dex]
-                sell_p = prices[max_dex]
-                spread_val = sell_p - buy_p
-                spread_pct = (spread_val / buy_p) * 100.0 if buy_p > 0 else 0.0
+                if pair_str == active_pair and pref_buy and pref_sell:
+                    _apply_preferred_route(pair_eval, buy_dex=pref_buy, sell_dex=pref_sell, symbol=pair_str)
+                br = pair_eval["best_route"]
+                buy_p = float(br.get("buy_price", 0.0))
+                sell_p = float(br.get("sell_price", 0.0))
+                spread_val = float(br.get("spread_usdt", sell_p - buy_p))
+                spread_pct = float(br.get("spread_pct", (spread_val / buy_p * 100.0) if buy_p > 0 else 0.0))
                 price_dec = 4 if (buy_p < 10.0 and sell_p < 10.0) else 2
+                default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+                buy_fee = float(br.get("buy_fee_pct") if br.get("buy_fee_pct") is not None else default_fee)
+                sell_fee = float(br.get("sell_fee_pct") if br.get("sell_fee_pct") is not None else default_fee)
                 return {
                     "pair": pair_str,
                     "chain_id": active_chain_id,
                     "chain_name": chain_info.get("name", "arbitrum"),
                     "base": base_sym,
                     "quote": quote_sym,
-                    "buy_dex": min_dex,
-                    "sell_dex": max_dex,
+                    "trade_amount": scan_amt,
+                    "buy_dex": br.get("buy_dex", ""),
+                    "sell_dex": br.get("sell_dex", ""),
                     "buy_price": round(buy_p, price_dec),
                     "sell_price": round(sell_p, price_dec),
                     "spread_val": round(spread_val, price_dec),
                     "spread_pct": round(spread_pct, 3 if abs(spread_pct) < 1.0 else 2),
-                    "dex_count": len(prices),
+                    "gross_return_usdt": float(br.get("gross_return_usdt", scan_amt)),
+                    "gas_cost_usdt": float(br.get("gas_cost_usdt", 0.0)),
+                    "dex_fees_usdt": float(br.get("dex_fees_usdt", round(scan_amt * ((buy_fee + sell_fee) / 100.0), 4))),
+                    "buy_fee_pct": round(buy_fee, 4),
+                    "sell_fee_pct": round(sell_fee, 4),
+                    "net_profit_usdt": float(br.get("net_profit_usdt", 0.0)),
+                    "net_profit_percent": float(br.get("net_profit_percent", 0.0)),
+                    "max_price_impact_pct": float(br.get("max_price_impact_pct", 0.0)),
+                    "execution_status": str(br.get("execution_status") or "EXECUTABLE"),
+                    "is_profitable": bool(br.get("is_profitable", False)),
+                    "source": br.get("source", pair_eval.get("source", "simulated-pool")),
+                    "dex_count": len(pair_eval.get("prices") or {}),
                     "is_active": False,
                 }
             except Exception:
@@ -3638,8 +3819,14 @@ def all_pairs_api():
             if not pair_res:
                 continue
             results.append(pair_res)
-            if pair_res["spread_pct"] > highest_spread_pct:
-                highest_spread_pct = pair_res["spread_pct"]
+            rank_k = (
+                pair_res.get("execution_status") == "EXECUTABLE",
+                bool(pair_res.get("is_profitable")),
+                float(pair_res.get("net_profit_usdt", -999.0)),
+                float(pair_res.get("spread_pct", -999.0)),
+            )
+            if best_rank_key is None or rank_k > best_rank_key:
+                best_rank_key = rank_k
                 best_overall = pair_res
 
         for pair_res in results:
@@ -3655,6 +3842,7 @@ def all_pairs_api():
             "chain_label": chain_info.get("label", "Arbitrum One"),
             "active_symbol": active_pair,
             "pair_mode": pair_mode,
+            "trade_amount": scan_amt,
             "pairs": results,
             "best_pair": best_overall,
             "timestamp": time.time() * 1000

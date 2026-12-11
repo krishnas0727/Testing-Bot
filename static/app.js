@@ -655,7 +655,7 @@ const CLIENT_FACTORY_V2_ABI = [
 
 let currentTab = "dashboard";
 const savedCustomAmt = parseFloat(safeStorage.getItem("customTradeAmount"));
-let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCustomAmt : 10;
+let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCustomAmt : 5;
 let latestMarketData = null;
 let liveChart = null;
 let priceSnapshots = [];
@@ -663,11 +663,104 @@ const MAX_SNAPSHOTS = 30;
 
 let currentChainEpoch = 0;
 let currentPairEpoch = 0;
-let currentSelectedChainId = parseInt(safeStorage.getItem("userSelectedChainId") || "8453", 10);
-if (isNaN(currentSelectedChainId) || !SUPPORTED_CHAINS[currentSelectedChainId]) currentSelectedChainId = 8453;
+let currentSelectedChainId = parseInt(safeStorage.getItem("userSelectedChainId") || "42161", 10);
+if (isNaN(currentSelectedChainId) || !SUPPORTED_CHAINS[currentSelectedChainId]) currentSelectedChainId = 42161;
 let currentSelectedSymbol = safeStorage.getItem("userSelectedSymbol") || "";
 let currentPairMode = safeStorage.getItem("userPairMode") || (currentSelectedChainId === 42161 ? "auto" : "manual");
-let currentSelectedRoute = null;
+let currentSelectedRoute = (() => {
+    try {
+        const raw = safeStorage.getItem("userSelectedRoute");
+        const parsed = raw ? JSON.parse(raw) : null;
+        return (parsed && parsed.buy_dex && parsed.sell_dex) ? parsed : null;
+    } catch (e) {
+        return null;
+    }
+})();
+let _urlSyncPendingSwitch = null;
+
+function persistSelectedRouteToStorage(routeObj) {
+    if (routeObj && routeObj.buy_dex && routeObj.sell_dex) {
+        currentSelectedRoute = {
+            token_pair: routeObj.token_pair || currentSelectedSymbol || "",
+            buy_dex: routeObj.buy_dex,
+            sell_dex: routeObj.sell_dex,
+        };
+        safeStorage.setItem("userSelectedRoute", JSON.stringify(currentSelectedRoute));
+    } else {
+        currentSelectedRoute = null;
+        safeStorage.removeItem("userSelectedRoute");
+    }
+}
+
+function getRouteSyncUrl(tabName) {
+    const basePath = tabName === "dashboard" ? "/" : "/" + tabName;
+    if (tabName !== "dashboard" && tabName !== "arbitrage") return basePath;
+    const qs = new URLSearchParams();
+    if (currentPairMode === "manual" && currentSelectedSymbol) {
+        qs.set("pair", currentSelectedSymbol);
+        if (currentSelectedRoute && currentSelectedRoute.buy_dex && currentSelectedRoute.sell_dex &&
+            (!currentSelectedRoute.token_pair || currentSelectedRoute.token_pair === currentSelectedSymbol)) {
+            qs.set("buy_dex", currentSelectedRoute.buy_dex);
+            qs.set("sell_dex", currentSelectedRoute.sell_dex);
+        }
+    }
+    const qStr = qs.toString();
+    return qStr ? `${basePath}?${qStr}` : basePath;
+}
+
+function syncUrlWithActiveRoute(replaceOnly = true) {
+    try {
+        const nextUrl = getRouteSyncUrl(currentTab);
+        if (replaceOnly) {
+            window.history.replaceState({}, "", nextUrl);
+        } else {
+            window.history.pushState({}, "", nextUrl);
+        }
+    } catch (e) { /* Ignore in sandboxed contexts */ }
+}
+
+function restoreRouteAndConfigFromUrlAndStorage() {
+    try {
+        const qp = new URLSearchParams(window.location.search || "");
+        const urlChain = parseInt(qp.get("chain_id") || "", 10);
+        if (!isNaN(urlChain) && SUPPORTED_CHAINS[urlChain]) {
+            currentSelectedChainId = urlChain;
+            safeStorage.setItem("userSelectedChainId", String(urlChain));
+        }
+        const urlAmt = parseFloat(qp.get("amount") || qp.get("trade_amount") || "");
+        if (!isNaN(urlAmt) && urlAmt > 0) {
+            selectedTradeAmount = urlAmt;
+            safeStorage.setItem("customTradeAmount", String(urlAmt));
+        }
+        const urlPair = String(qp.get("pair") || qp.get("symbol") || "").trim();
+        const urlBuy = String(qp.get("buy_dex") || "").trim();
+        const urlSell = String(qp.get("sell_dex") || "").trim();
+        if (urlPair) {
+            if (urlPair.toUpperCase() === "AUTO") {
+                currentPairMode = "auto";
+                safeStorage.setItem("userPairMode", "auto");
+                persistSelectedRouteToStorage(null);
+                _urlSyncPendingSwitch = { symbol: "AUTO", pair_mode: "auto", buy_dex: "", sell_dex: "" };
+            } else {
+                currentPairMode = "manual";
+                currentSelectedSymbol = urlPair;
+                safeStorage.setItem("userPairMode", "manual");
+                safeStorage.setItem("userSelectedSymbol", urlPair);
+                if (urlBuy && urlSell) {
+                    persistSelectedRouteToStorage({ token_pair: urlPair, buy_dex: urlBuy, sell_dex: urlSell });
+                } else {
+                    persistSelectedRouteToStorage(null);
+                }
+                _urlSyncPendingSwitch = {
+                    symbol: urlPair,
+                    pair_mode: "manual",
+                    buy_dex: urlBuy,
+                    sell_dex: urlSell,
+                };
+            }
+        }
+    } catch (e) { /* Ignore malformed query params */ }
+}
 
 function populatePairSelectors(chainId, activeSym, pairMode) {
     const info = SUPPORTED_CHAINS[Number(chainId)] || SUPPORTED_CHAINS[42161] || SUPPORTED_CHAINS[8453];
@@ -825,9 +918,10 @@ function invalidateAndResetChainUI(newChainId) {
     const shortUpper = (chainInfo.short || chainInfo.name).toUpperCase();
     currentPairMode = (chainIdNum === 42161) ? "auto" : "manual";
     currentSelectedSymbol = chainInfo.defaultPair || (chainIdNum === 8453 || chainIdNum === 84532 ? "WETH/USDC" : "WETH/USDT");
-    currentSelectedRoute = null;
+    persistSelectedRouteToStorage(null);
     safeStorage.setItem("userPairMode", currentPairMode);
     safeStorage.setItem("userSelectedSymbol", currentSelectedSymbol);
+    syncUrlWithActiveRoute(true);
     populatePairSelectors(chainIdNum, currentSelectedSymbol, currentPairMode);
     const topOppListEl = document.getElementById("topOpportunitiesList");
     if (topOppListEl) {
@@ -1104,13 +1198,21 @@ function playTerminalSound(type) {
 // ============================================================
 
 document.addEventListener("DOMContentLoaded", () => {
+    restoreRouteAndConfigFromUrlAndStorage();
     initChart();
     initTerminalAudio();
     handleInitialRoute();
     startClock();
-    invalidateAndResetChainUI(currentSelectedChainId);
+    setValue("headerChainSelect", currentSelectedChainId);
+    populatePairSelectors(currentSelectedChainId, currentSelectedSymbol, currentPairMode);
+    populateDexSelectors(
+        currentSelectedChainId,
+        [],
+        currentSelectedRoute?.buy_dex || "",
+        currentSelectedRoute?.sell_dex || ""
+    );
 
-    // Synchronize custom trade input and Execution Plan with selected trade amount
+    // Synchronize custom trade input, slippage, and auto-trade from persisted localStorage
     const customInp = document.getElementById("customTradeInput");
     if (customInp) {
         if (!isNaN(selectedTradeAmount) && selectedTradeAmount > 0) {
@@ -1119,7 +1221,21 @@ document.addEventListener("DOMContentLoaded", () => {
             selectedTradeAmount = parseFloat(customInp.value);
         }
     }
-    updateExecutionPlanForAmount(selectedTradeAmount);
+    const savedSlip = parseFloat(safeStorage.getItem("userSlippagePct"));
+    if (!isNaN(savedSlip) && savedSlip > 0) {
+        const cfgSlip = document.getElementById("cfgSlippage");
+        if (cfgSlip) cfgSlip.value = savedSlip;
+        const lbl = document.getElementById("dashSlippageLabel");
+        if (lbl) lbl.innerText = `${savedSlip}% ${savedSlip <= 0.5 ? "(Safe)" : "(Aggressive)"}`;
+    }
+    const savedAuto = safeStorage.getItem("userAutoTrade");
+    if (savedAuto !== null) {
+        const hdrAuto = document.getElementById("headerAutoTradeToggle");
+        if (hdrAuto) hdrAuto.checked = (savedAuto === "true");
+    }
+    if (typeof fetchUnifiedArbitrageQuote === "function") {
+        fetchUnifiedArbitrageQuote(true);
+    }
 
     initMetaMask();
 
@@ -1127,9 +1243,27 @@ document.addEventListener("DOMContentLoaded", () => {
         .then(() => checkCurrentUserSession())
         .then(async (user) => {
             if (user) {
+                if (_urlSyncPendingSwitch) {
+                    try {
+                        await fetch("/api/pair/switch", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                                symbol: _urlSyncPendingSwitch.symbol,
+                                pair_mode: _urlSyncPendingSwitch.pair_mode,
+                                chain_id: currentSelectedChainId,
+                                buy_dex: _urlSyncPendingSwitch.buy_dex || "",
+                                sell_dex: _urlSyncPendingSwitch.sell_dex || "",
+                            }),
+                        });
+                    } catch (e) { /* non-fatal */ }
+                    _urlSyncPendingSwitch = null;
+                }
                 if (typeof loadSettings === "function") await loadSettings();
                 if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
-                if (typeof fetchMarketData === "function") fetchMarketData();
+                if (typeof fetchMarketData === "function") fetchMarketData(true);
+                if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
+                if (typeof fetchUnifiedArbitrageQuote === "function") fetchUnifiedArbitrageQuote(true);
                 startPolling();
                 loadTrades();
             } else {
@@ -1158,9 +1292,13 @@ function switchTab(event, tabName) {
     if (event) event.preventDefault();
     currentTab = tabName;
 
-    // Update URL without page reload
-    const newPath = tabName === "dashboard" ? "/" : "/" + tabName;
-    window.history.pushState({}, "", newPath);
+    // Update URL without page reload while preserving synced pair/route state
+    try {
+        window.history.pushState({}, "", getRouteSyncUrl(tabName));
+    } catch (e) {
+        const newPath = tabName === "dashboard" ? "/" : "/" + tabName;
+        window.history.pushState({}, "", newPath);
+    }
 
     // Update nav links
     document.querySelectorAll(".sidebar nav a").forEach(el => el.classList.remove("active"));
@@ -1174,7 +1312,7 @@ function switchTab(event, tabName) {
 
     // Update header titles
     const titles = {
-        dashboard: { title: "DEX Arbitrage Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX V2 Real-Time Scanner)" },
+        dashboard: { title: "NEXUS ARB — L2 Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX Real-Time Scanner)" },
         prices: { title: "DEX Pools & Liquidity Reserves", sub: "Live On-Chain Constant-Product Pool Reserves via Web3 JSON-RPC" },
         arbitrage: { title: "DEX-to-DEX Atomic Execution", sub: "Atomic Multi-Hop Arbitrage Execution via DexArbitrage.sol" },
         trades: { title: "On-Chain & Simulated Trade Audit Log", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
@@ -1185,6 +1323,13 @@ function switchTab(event, tabName) {
         document.getElementById("pageSubtitle").innerText = titles[tabName].sub;
     }
 
+    if (tabName === "arbitrage") {
+        if (typeof fetchUnifiedArbitrageQuote === "function") fetchUnifiedArbitrageQuote(true);
+        if (typeof fetchMarketData === "function") fetchMarketData(true);
+    }
+    if (tabName === "dashboard" || tabName === "prices") {
+        if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
+    }
     if (tabName === "trades") {
         loadTrades();
         loadExecutionLogs();
@@ -1558,12 +1703,17 @@ async function fetchMarketData(force = false) {
         const params = new URLSearchParams();
         if (selectedTradeAmount) params.append("amount", selectedTradeAmount);
         if (metamaskAccount) params.append("address", metamaskAccount);
-        // Always pass user's explicitly selected network ID & pair/mode
+        // Always pass user's explicitly selected network ID & pair/mode & pinned route
         params.append("chain_id", thisChainId);
         if (thisPairMode === "auto") {
             params.append("symbol", "AUTO");
         } else if (thisSymbol) {
             params.append("symbol", thisSymbol);
+            if (currentSelectedRoute && currentSelectedRoute.buy_dex && currentSelectedRoute.sell_dex &&
+                (!currentSelectedRoute.token_pair || currentSelectedRoute.token_pair === thisSymbol)) {
+                params.append("buy_dex", currentSelectedRoute.buy_dex);
+                params.append("sell_dex", currentSelectedRoute.sell_dex);
+            }
         }
 
         const qs = params.toString();
@@ -2187,74 +2337,180 @@ function updateDashboardUI(payload) {
         }
     }
 
-    // 7. Arbitrage tab breakdown
-    if (best && best.buy_dex) {
-        setText("arbRouteText", `${best.buy_dex.replace("_", " ")} ➔ ${best.sell_dex.replace("_", " ")}`);
-
-        // Strictly respect user's selectedTradeAmount or custom input
-        const customInp = document.getElementById("customTradeInput");
-        if (customInp && parseFloat(customInp.value) > 0) {
-            selectedTradeAmount = parseFloat(customInp.value);
+    // 7. Arbitrage tab breakdown — keep synced with active best_route or latest unified /api/arbitrage/quote
+    if (best && best.buy_dex && effectivePairMode === "manual") {
+        if (!currentSelectedRoute || !currentSelectedRoute.buy_dex || !currentSelectedRoute.sell_dex) {
+            persistSelectedRouteToStorage({
+                token_pair: best.token_pair || sym,
+                buy_dex: best.buy_dex,
+                sell_dex: best.sell_dex,
+            });
         }
-        const tradeAmtDisplay = selectedTradeAmount || best.amount_in || 10.0;
-        setText("arbAmountIn", `$${Number(tradeAmtDisplay).toFixed(2)} ${quoteSym}`);
+    }
+    const customInp = document.getElementById("customTradeInput");
+    if (customInp && parseFloat(customInp.value) > 0) {
+        selectedTradeAmount = parseFloat(customInp.value);
+    }
+    const tradeAmtDisplay = selectedTradeAmount || best?.amount_in || 5.0;
+    renderExecutionPlanFromRoute(best && best.buy_dex ? best : null, tradeAmtDisplay, payload);
+}
 
-        let grossOut = best.gross_return_usdt;
-        let netProf = best.net_profit_usdt;
-        let gasCost = best.gas_cost_usdt;
-        let netPct = best.net_profit_percent;
+function getActiveQuoteCurrency(routeObj) {
+    const pairStr = String(
+        routeObj?.token_pair
+        || routeObj?.pair
+        || (currentPairMode === "manual" ? currentSelectedSymbol : "")
+        || latestMarketData?.symbol
+        || getSelectedChain()?.defaultPair
+        || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "WETH/USDC" : "WETH/USDT")
+    );
+    return pairStr.includes("/") ? pairStr.split("/")[1].trim() : "USDT";
+}
 
-        const isStale = Boolean(latestMarketData && latestMarketData._lastSuccessTs && (Date.now() - latestMarketData._lastSuccessTs > 30000));
-        const planTag = getExecutionPlanProvenance(best, tradeAmtDisplay, isStale);
-        setText("arbPlanTypeTag", planTag);
+function formatDexProtocolFeesLabel(buyFeePct, sellFeePct, isV3Route = false) {
+    const b = Number(buyFeePct);
+    const s = Number(sellFeePct);
+    if (!Number.isFinite(b) || !Number.isFinite(s)) return "DEX Protocol Fees (0.30% × 2):";
+    const fmt = (v) => (v < 0.1 ? v.toFixed(2) : v.toFixed(2));
+    const v3Tag = isV3Route ? " V3" : "";
+    if (Math.abs(b - s) < 0.0001) {
+        return `DEX Protocol Fees (${fmt(b)}% × 2${v3Tag}):`;
+    }
+    return `DEX Protocol Fees (${fmt(b)}% + ${fmt(s)}%${v3Tag}):`;
+}
 
-        // If backend returned route for a different amount (e.g. default 5 while user chose 15), scale it:
-        if (best.amount_in && Math.abs(best.amount_in - tradeAmtDisplay) > 0.001 && best.amount_in > 0) {
-            const scale = tradeAmtDisplay / best.amount_in;
-            grossOut = tradeAmtDisplay + ((best.gross_profit_usdt || (best.gross_return_usdt - best.amount_in)) * scale);
-            gasCost = Math.min(0.25, Math.max(0.0001, tradeAmtDisplay * 0.0005));
-            netProf = (grossOut - tradeAmtDisplay) - gasCost;
-            netPct = (netProf / tradeAmtDisplay) * 100.0;
-        }
+function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null) {
+    const amt = Number(targetAmount || bestRoute?.amount_in || selectedTradeAmount || 5.0);
+    const quoteSym = getActiveQuoteCurrency(bestRoute);
+    const isStale = Boolean(
+        !marketMeta?.is_unified_quote
+        && latestMarketData
+        && latestMarketData._lastSuccessTs
+        && (Date.now() - latestMarketData._lastSuccessTs > 30000)
+    );
+    const availFlag = marketMeta?.arbitrage_available !== undefined ? marketMeta.arbitrage_available : latestMarketData?.arbitrage_available;
 
-        const isMockGas = (latestMarketData?.trading_mode === "MOCK" || best.trading_mode === "MOCK" || best.gas_mode === "MOCK_SIMULATION");
-        const gasCostSuffix = isMockGas ? "(Simulated MOCK gas)" : "(Incl. L1 calldata)";
+    setText("arbAmountIn", `$${amt.toFixed(2)} ${quoteSym}`);
 
-        setText("arbAmountOut", `$${Number(grossOut || tradeAmtDisplay).toFixed(4)} ${quoteSym}`);
-        setText("arbPriceImpact", `${Number(best.max_price_impact_pct || 0.01).toFixed(2)}%`);
-        setText("arbGasCost", `$${Number(gasCost || 0.005).toFixed(4)} ${quoteSym} ${gasCostSuffix}`);
-        const dexFeesEst = tradeAmtDisplay * 0.006;
-        setText("arbDexFees", `$${dexFeesEst.toFixed(4)} ${quoteSym} (Included in output)`);
-
-        const netProfEl = document.getElementById("arbNetProfit");
-        if (netProfEl) {
-            const sign = (netProf || 0) >= 0 ? "+" : "";
-            netProfEl.innerText = `${sign}$${Number(netProf || 0).toFixed(4)} ${quoteSym} (${sign}${Number(netPct || 0).toFixed(2)}%)`;
-            netProfEl.style.color = (netProf || 0) > 0 ? "var(--profit-color)" : ((netProf || 0) < 0 ? "var(--loss-color)" : "var(--text-muted)");
-        }
-
-        const planBadge = document.getElementById("arbPlanBadge");
-        if (planBadge) {
-            planBadge.innerText = (netProf || 0) > 0 ? "OPTIMAL ROUTE" : "LOW SPREAD";
-            planBadge.className = "badge " + ((netProf || 0) > 0 ? "badge-green" : "badge-yellow");
-        }
-    } else {
-        setText("arbPlanTypeTag", "(Quote Unavailable)");
-        setText("arbRouteText", "Quote unavailable");
+    if (!bestRoute || !bestRoute.buy_dex || !bestRoute.sell_dex || availFlag === false || isStale) {
+        setText("arbPlanTypeTag", isStale ? "(Quote Stale)" : "(Quote Unavailable)");
+        setText("arbRouteText", isStale ? "Quote stale (re-fetching...)" : "Quote unavailable");
         setText("arbAmountOut", "--");
         setText("arbPriceImpact", "--");
         setText("arbGasCost", "--");
+        setText("arbDexFeesLabel", "DEX Protocol Fees:");
         setText("arbDexFees", "--");
         const netProfEl = document.getElementById("arbNetProfit");
         if (netProfEl) {
-            netProfEl.innerText = "Quote unavailable";
+            netProfEl.innerText = isStale ? "Quote stale" : "Quote unavailable";
             netProfEl.style.color = "var(--text-muted)";
         }
         const planBadge = document.getElementById("arbPlanBadge");
         if (planBadge) {
-            planBadge.innerText = "QUOTE UNAVAILABLE";
+            planBadge.innerText = isStale ? "QUOTE STALE" : "QUOTE UNAVAILABLE";
             planBadge.className = "badge badge-yellow";
         }
+        return;
+    }
+
+    const activePair = bestRoute.token_pair || bestRoute.pair || currentSelectedSymbol || "";
+    const pairPrefix = activePair ? `${activePair} • ` : "";
+    setText("arbRouteText", `${pairPrefix}${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`);
+    setText("arbPlanTypeTag", getExecutionPlanProvenance(bestRoute, amt, isStale));
+
+    const buyFeePct = Number(bestRoute.buy_fee_pct !== undefined ? bestRoute.buy_fee_pct : 0.30);
+    const sellFeePct = Number(bestRoute.sell_fee_pct !== undefined ? bestRoute.sell_fee_pct : 0.30);
+    const feeTotalRatio = (buyFeePct + sellFeePct) / 100.0;
+    const isExact = Boolean(bestRoute.amount_in && Math.abs(Number(bestRoute.amount_in) - amt) <= 0.001 && bestRoute.gross_return_usdt !== undefined && bestRoute.net_profit_usdt !== undefined);
+
+    let grossOut, gasCost, netProf, netPct, dexFeesVal;
+    if (isExact) {
+        grossOut = Number(bestRoute.gross_return_usdt);
+        gasCost = Number(bestRoute.gas_cost_usdt ?? 0.012);
+        netProf = Number(bestRoute.net_profit_usdt);
+        netPct = Number(bestRoute.net_profit_percent ?? ((netProf / amt) * 100.0));
+        dexFeesVal = Number(bestRoute.dex_fees_usdt !== undefined ? bestRoute.dex_fees_usdt : (amt * feeTotalRatio));
+    } else {
+        const baseAmt = Number(bestRoute.amount_in || amt);
+        const spreadPct = Number(bestRoute.spread_pct || 0.0);
+        const netSpreadRatio = (spreadPct / 100.0) - feeTotalRatio;
+        grossOut = amt * (1.0 + netSpreadRatio);
+        gasCost = Number(bestRoute.gas_cost_usdt !== undefined ? bestRoute.gas_cost_usdt : (baseAmt > 0 ? Math.min(0.25, Math.max(0.0001, amt * 0.0005)) : 0.012));
+        netProf = (grossOut - amt) - gasCost;
+        netPct = (netProf / amt) * 100.0;
+        dexFeesVal = amt * feeTotalRatio;
+    }
+
+    const modeVal = marketMeta?.trading_mode || latestMarketData?.trading_mode || bestRoute.trading_mode || "MOCK";
+    const isMockGas = (modeVal === "MOCK" || bestRoute.gas_mode === "MOCK_SIMULATION");
+    const gasCostSuffix = isMockGas ? "(Simulated MOCK gas)" : "(Incl. L1 calldata)";
+
+    setText("arbAmountOut", `$${grossOut.toFixed(4)} ${quoteSym}`);
+    setText("arbPriceImpact", `${Number(bestRoute.max_price_impact_pct || 0.01).toFixed(2)}%`);
+    setText("arbGasCost", `$${gasCost.toFixed(4)} ${quoteSym} ${gasCostSuffix}`);
+    setText("arbDexFeesLabel", formatDexProtocolFeesLabel(buyFeePct, sellFeePct, Boolean(bestRoute.is_v3_route || buyFeePct < 0.30 || sellFeePct < 0.30)));
+    setText("arbDexFees", `$${dexFeesVal.toFixed(4)} ${quoteSym} (Included in output)`);
+
+    const netProfEl = document.getElementById("arbNetProfit");
+    if (netProfEl) {
+        const sign = netProf >= 0 ? "+" : "";
+        netProfEl.innerText = `${sign}$${netProf.toFixed(4)} ${quoteSym} (${sign}${netPct.toFixed(2)}%)`;
+        netProfEl.style.color = netProf > 0 ? "var(--profit-color)" : (netProf < 0 ? "var(--loss-color)" : "var(--text-muted)");
+    }
+
+    const planBadge = document.getElementById("arbPlanBadge");
+    if (planBadge) {
+        if (bestRoute.execution_status === "QUOTE_ONLY") {
+            planBadge.innerText = "QUOTE_ONLY";
+            planBadge.className = "badge badge-yellow";
+        } else {
+            planBadge.innerText = netProf >= 0.005 ? "OPTIMAL ROUTE" : "STANDBY (< $0.005)";
+            planBadge.className = "badge " + (netProf >= 0.005 ? "badge-green" : "badge-yellow");
+        }
+    }
+}
+
+let isFetchingUnifiedQuote = false;
+async function fetchUnifiedArbitrageQuote(force = false) {
+    if (isFetchingUnifiedQuote && !force) return null;
+    isFetchingUnifiedQuote = true;
+    const thisEpoch = currentChainEpoch;
+    const thisPairEpoch = currentPairEpoch;
+    const thisChainId = currentSelectedChainId;
+    try {
+        const params = new URLSearchParams();
+        params.set("chain_id", String(thisChainId));
+        params.set("amount", String(selectedTradeAmount || 5.0));
+        if (currentPairMode === "auto") {
+            params.set("symbol", "AUTO");
+        } else if (currentSelectedSymbol) {
+            params.set("symbol", currentSelectedSymbol);
+            if (currentSelectedRoute && currentSelectedRoute.buy_dex && currentSelectedRoute.sell_dex &&
+                (!currentSelectedRoute.token_pair || currentSelectedRoute.token_pair === currentSelectedSymbol)) {
+                params.set("buy_dex", currentSelectedRoute.buy_dex);
+                params.set("sell_dex", currentSelectedRoute.sell_dex);
+            }
+        }
+        const res = await fetch(`/api/arbitrage/quote?${params.toString()}`, { cache: "no-store" });
+        const q = await res.json();
+        if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId || thisPairEpoch !== currentPairEpoch) {
+            return null;
+        }
+        if (!q || !q.success || !q.best_route) return null;
+        latestMarketData = latestMarketData || {};
+        latestMarketData.best_route = q.best_route;
+        latestMarketData.trading_mode = q.trading_mode || latestMarketData.trading_mode;
+        latestMarketData._lastSuccessTs = Date.now();
+        renderExecutionPlanFromRoute(q.best_route, q.trade_amount || selectedTradeAmount, {
+            is_unified_quote: true,
+            arbitrage_available: true,
+            trading_mode: q.trading_mode,
+        });
+        return q;
+    } catch (e) {
+        return null;
+    } finally {
+        isFetchingUnifiedQuote = false;
     }
 }
 
@@ -2297,78 +2553,27 @@ function getExecutionPlanProvenance(bestRoute, targetAmount, isStale) {
 
 function updateExecutionPlanForAmount(amount) {
     if (!amount || amount <= 0) return;
-    const chainConfig = getSelectedChain();
-    const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "USDC" : "USDT");
-    setText("arbAmountIn", `$${Number(amount).toFixed(2)} ${quoteSym}`);
-
-    // If no quote data exists, quote is stale (>30s), or backend reported no route available, fail closed with "Quote unavailable"
     const isStale = Boolean(latestMarketData && latestMarketData._lastSuccessTs && (Date.now() - latestMarketData._lastSuccessTs > 30000));
     const bestRoute = !isStale && latestMarketData && latestMarketData.best_route;
-    if (!bestRoute || !bestRoute.buy_dex || bestRoute.spread_pct === undefined || latestMarketData.arbitrage_available === false) {
-        setText("arbPlanTypeTag", isStale ? "(Quote Stale)" : "(Quote Unavailable)");
-        setText("arbRouteText", isStale ? "Quote stale (re-fetching...)" : "Quote unavailable");
-        setText("arbAmountOut", "--");
-        setText("arbPriceImpact", "--");
-        setText("arbGasCost", "--");
-        setText("arbDexFees", "--");
-        const netProfEl = document.getElementById("arbNetProfit");
-        if (netProfEl) {
-            netProfEl.innerText = isStale ? "Quote stale" : "Quote unavailable";
-            netProfEl.style.color = "var(--text-muted)";
-        }
-        const planBadge = document.getElementById("arbPlanBadge");
-        if (planBadge) {
-            planBadge.innerText = isStale ? "QUOTE STALE" : "QUOTE UNAVAILABLE";
-            planBadge.className = "badge badge-yellow";
-        }
+    renderExecutionPlanFromRoute(bestRoute && bestRoute.buy_dex ? bestRoute : null, amount, latestMarketData);
+}
+
+let _settingsSyncTimer = null;
+function persistUserSettingsPatch(patch, debounceMs = 250) {
+    if (!currentAuthUser || !patch || typeof patch !== "object") return;
+    const send = () => {
+        fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+        }).catch(() => { /* non-fatal background sync */ });
+    };
+    if (debounceMs <= 0) {
+        send();
         return;
     }
-
-    setText("arbRouteText", `${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`);
-
-    const planTag = getExecutionPlanProvenance(bestRoute, amount, isStale);
-    setText("arbPlanTypeTag", planTag);
-
-    const isExact = Boolean(!isStale && bestRoute.amount_in && Math.abs(bestRoute.amount_in - amount) <= 0.001);
-
-    let grossReturn, netProfit, gasCost, netProfitPct;
-
-    if (isExact && bestRoute.gross_return_usdt !== undefined && bestRoute.net_profit_usdt !== undefined) {
-        grossReturn = Number(bestRoute.gross_return_usdt);
-        gasCost = Number(bestRoute.gas_cost_usdt || 0.005);
-        netProfit = Number(bestRoute.net_profit_usdt);
-        netProfitPct = Number(bestRoute.net_profit_percent || 0.0);
-    } else {
-        const spreadPct = Number(bestRoute.spread_pct || 0.0);
-        const netSpreadRatio = (spreadPct - 0.60) / 100.0;
-        grossReturn = amount * (1.0 + netSpreadRatio);
-        const grossProfit = grossReturn - amount;
-        gasCost = Math.min(0.25, Math.max(0.0001, amount * 0.0005));
-        netProfit = grossProfit - gasCost;
-        netProfitPct = (netProfit / amount) * 100.0;
-    }
-
-    const isMockGas = (latestMarketData?.trading_mode === "MOCK" || bestRoute?.trading_mode === "MOCK" || bestRoute?.gas_mode === "MOCK_SIMULATION");
-    const gasCostSuffix = isMockGas ? "(Simulated MOCK gas)" : "(Incl. L1 calldata)";
-
-    setText("arbAmountOut", `$${grossReturn.toFixed(4)} ${quoteSym}`);
-    setText("arbPriceImpact", `${Number(bestRoute.max_price_impact_pct || 0.01).toFixed(2)}%`);
-    setText("arbGasCost", `$${gasCost.toFixed(4)} ${quoteSym} ${gasCostSuffix}`);
-    const dexFees = amount * 0.006;
-    setText("arbDexFees", `$${dexFees.toFixed(4)} ${quoteSym} (Included in output)`);
-
-    const netProfEl = document.getElementById("arbNetProfit");
-    if (netProfEl) {
-        const sign = netProfit >= 0 ? "+" : "";
-        netProfEl.innerText = `${sign}$${netProfit.toFixed(4)} ${quoteSym} (${sign}${netProfitPct.toFixed(2)}%)`;
-        netProfEl.style.color = netProfit > 0 ? "var(--profit-color)" : (netProfit < 0 ? "var(--loss-color)" : "var(--text-muted)");
-    }
-
-    const planBadge = document.getElementById("arbPlanBadge");
-    if (planBadge) {
-        planBadge.innerText = netProfit > 0 ? "OPTIMAL ROUTE" : "LOW SPREAD";
-        planBadge.className = "badge " + (netProfit > 0 ? "badge-green" : "badge-yellow");
-    }
+    if (_settingsSyncTimer) clearTimeout(_settingsSyncTimer);
+    _settingsSyncTimer = setTimeout(send, debounceMs);
 }
 
 function selectTradeSize(amount) {
@@ -2381,14 +2586,18 @@ function selectTradeSize(amount) {
     document.querySelectorAll(".size-pct-pill, .btn-max-safe").forEach(btn => {
         btn.classList.remove("active");
     });
-    const chainConfig = getSelectedChain();
-    const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "USDC" : "USDT");
+    const quoteSym = getActiveQuoteCurrency(latestMarketData?.best_route);
     const inp = document.getElementById("customTradeInput");
     if (inp) inp.value = amount;
+    const cfgAmt = document.getElementById("cfgTradeAmount");
+    if (cfgAmt) cfgAmt.value = amount;
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${Number(amount).toFixed(2)} ${quoteSym}`;
+    persistUserSettingsPatch({ trade_amount: Number(amount) }, 150);
     updateExecutionPlanForAmount(amount);
-    fetchMarketData();
+    fetchUnifiedArbitrageQuote(true);
+    fetchMarketData(true);
+    fetchMultiPairData(true);
 }
 
 function selectMaxSafeSize() {
@@ -2398,8 +2607,7 @@ function selectMaxSafeSize() {
     } else if (latestMarketData && latestMarketData.wallet) {
         available = Number(latestMarketData.wallet.total_stable_usdt || 0);
     }
-    const chainConfig = getSelectedChain();
-    const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "USDC" : "USDT");
+    const quoteSym = getActiveQuoteCurrency(latestMarketData?.best_route);
     if (available <= 0.0) {
         showToast(`Wallet has $0.00 ${quoteSym}. Deposit funds or connect MetaMask.`, "warning");
         return;
@@ -2414,8 +2622,11 @@ function selectMaxSafeSize() {
     if (inp) inp.value = selectedTradeAmount.toFixed(4);
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${selectedTradeAmount.toFixed(4)} ${quoteSym}`;
+    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150);
     updateExecutionPlanForAmount(selectedTradeAmount);
-    fetchMarketData();
+    fetchUnifiedArbitrageQuote(true);
+    fetchMarketData(true);
+    fetchMultiPairData(true);
     playTerminalSound("test");
     showToast(`Set trade size to max safe balance (95%): $${selectedTradeAmount.toFixed(4)} ${quoteSym}`, "success");
 }
@@ -2427,8 +2638,7 @@ function selectSizingPercentage(pct) {
     } else if (latestMarketData && latestMarketData.wallet) {
         available = Number(latestMarketData.wallet.total_stable_usdt || 0);
     }
-    const chainConfig = getSelectedChain();
-    const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "USDC" : "USDT");
+    const quoteSym = getActiveQuoteCurrency(latestMarketData?.best_route);
     if (available <= 0.0) {
         showToast(`Wallet has $0.00 ${quoteSym}. Deposit funds or connect MetaMask.`, "warning");
         return;
@@ -2446,8 +2656,11 @@ function selectSizingPercentage(pct) {
     if (inp) inp.value = selectedTradeAmount.toFixed(4);
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${selectedTradeAmount.toFixed(4)} ${quoteSym} (${pct}%)`;
+    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150);
     updateExecutionPlanForAmount(selectedTradeAmount);
-    fetchMarketData();
+    fetchUnifiedArbitrageQuote(true);
+    fetchMarketData(true);
+    fetchMultiPairData(true);
     playTerminalSound("test");
     showToast(`Set trade size to ${pct}%: $${selectedTradeAmount.toFixed(4)} ${quoteSym}`, "success");
 }
@@ -2465,15 +2678,17 @@ function onCustomAmountChange() {
             const btnVal = parseFloat(btn.innerText.replace("$", ""));
             btn.classList.toggle("active", Math.abs(btnVal - val) < 0.0001);
         });
-        const chainConfig = getSelectedChain();
-        const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "USDC" : "USDT");
+        const quoteSym = getActiveQuoteCurrency(latestMarketData?.best_route);
         const dashLbl = document.getElementById("dashSizingLabel");
         if (dashLbl) dashLbl.innerText = `$${val.toFixed(2)} ${quoteSym}`;
         updateExecutionPlanForAmount(val || selectedTradeAmount);
         if (customAmountDebounceTimer) clearTimeout(customAmountDebounceTimer);
         customAmountDebounceTimer = setTimeout(() => {
-            fetchMarketData();
-        }, 200);
+            if (val > 0) persistUserSettingsPatch({ trade_amount: val }, 0);
+            fetchUnifiedArbitrageQuote(true);
+            fetchMarketData(true);
+            fetchMultiPairData(true);
+        }, 250);
     }
 }
 
@@ -2902,6 +3117,7 @@ function onLiveConfirmProceed() {
 // ============================================================
 
 async function quickToggleAutoTrade(enabled) {
+    safeStorage.setItem("userAutoTrade", String(Boolean(enabled)));
     try {
         const res = await fetch("/api/auto-trade", {
             method: "POST",
@@ -2912,7 +3128,7 @@ async function quickToggleAutoTrade(enabled) {
         AppTime.syncFromPayload(json);
         if (json.success) {
             showToast(`Auto Trade ${enabled ? "Activated" : "Deactivated"}`, enabled ? "success" : "info");
-            if (typeof fetchMarketData === "function") fetchMarketData();
+            if (typeof fetchMarketData === "function") fetchMarketData(true);
             if (enabled) {
                 setTimeout(() => {
                     if (typeof fetchMarketData === "function") fetchMarketData();
@@ -3063,9 +3279,9 @@ async function loadSettings() {
             }
         }
 
-        if (s.chain_id && SUPPORTED_CHAINS[Number(s.chain_id)] && !safeStorage.getItem("userSelectedChainId")) {
+        if (s.chain_id && SUPPORTED_CHAINS[Number(s.chain_id)]) {
             currentSelectedChainId = Number(s.chain_id);
-            invalidateAndResetChainUI(currentSelectedChainId);
+            safeStorage.setItem("userSelectedChainId", String(currentSelectedChainId));
         }
         const serverCid = Number(currentSelectedChainId || s.chain_id || 42161);
         const serverPairMode = s.pair_mode || (serverCid === 42161 ? "auto" : "manual");
@@ -3076,15 +3292,40 @@ async function loadSettings() {
         currentPairMode = serverPairMode;
         safeStorage.setItem("userPairMode", serverPairMode);
         if (s.preferred_buy_dex && s.preferred_sell_dex) {
-            currentSelectedRoute = {
+            persistSelectedRouteToStorage({
                 token_pair: s.symbol || "",
                 buy_dex: s.preferred_buy_dex,
                 sell_dex: s.preferred_sell_dex,
-            };
+            });
         } else {
-            currentSelectedRoute = null;
+            persistSelectedRouteToStorage(null);
+        }
+        if (s.trade_amount && Number(s.trade_amount) > 0) {
+            selectedTradeAmount = Number(s.trade_amount);
+            safeStorage.setItem("customTradeAmount", String(selectedTradeAmount));
+            const customInp = document.getElementById("customTradeInput");
+            if (customInp) customInp.value = selectedTradeAmount;
+        }
+        if (s.slippage_pct !== undefined && Number(s.slippage_pct) > 0) {
+            const sp = Number(s.slippage_pct);
+            safeStorage.setItem("userSlippagePct", String(sp));
+            const slipLbl = document.getElementById("dashSlippageLabel");
+            if (slipLbl) slipLbl.innerText = `${sp}% ${sp <= 0.5 ? "(Safe)" : "(Aggressive)"}`;
+        }
+        if (s.auto_trade !== undefined) {
+            const autoFlag = Boolean(s.auto_trade);
+            safeStorage.setItem("userAutoTrade", String(autoFlag));
+            const hdrAuto = document.getElementById("headerAutoTradeToggle");
+            if (hdrAuto) hdrAuto.checked = autoFlag;
         }
         populatePairSelectors(serverCid, currentSelectedSymbol, currentPairMode);
+        populateDexSelectors(
+            serverCid,
+            [],
+            currentSelectedRoute?.buy_dex || "",
+            currentSelectedRoute?.sell_dex || ""
+        );
+        syncUrlWithActiveRoute(true);
 
         if (s.wallet_address && s.wallet_address.startsWith("0x") && s.wallet_address.length === 42 && !metamaskAccount) {
             const chainHex = "0x" + Number(currentSelectedChainId || s.chain_id || 42161).toString(16);
@@ -4981,7 +5222,7 @@ async function fetchMultiPairData(force = false) {
     const thisChainId = currentSelectedChainId;
 
     try {
-        const res = await fetch(`/api/market/all-pairs?chain_id=${thisChainId}`);
+        const res = await fetch(`/api/market/all-pairs?chain_id=${thisChainId}&trade_amount=${encodeURIComponent(selectedTradeAmount || 5.0)}`);
         const data = await res.json();
 
         // Strict Race Condition & Epoch Guard:
@@ -5029,9 +5270,19 @@ async function fetchMultiPairData(force = false) {
             card.className = "dex-wallet-item";
             card.style.position = "relative";
             card.style.cursor = "pointer";
-            card.style.minHeight = "130px";
+            card.style.minHeight = "146px";
             card.style.borderColor = borderColor;
-            card.onclick = () => quickSwitchPair(p.pair);
+            card.onclick = () => quickSwitchPair(p.pair, p.buy_dex || "", p.sell_dex || "");
+
+            const hasNetP = p.net_profit_usdt !== undefined && p.net_profit_usdt !== null;
+            const netPVal = Number(p.net_profit_usdt || 0);
+            const netSign = netPVal >= 0 ? "+" : "";
+            const feeTagStr = (p.buy_fee_pct !== undefined && p.sell_fee_pct !== undefined)
+                ? `${Number(p.buy_fee_pct).toFixed(2)}%/${Number(p.sell_fee_pct).toFixed(2)}% fee`
+                : "";
+            const netLineHtml = hasNetP
+                ? `<div style="font-size:11px; color:${netPVal >= 0.005 ? "var(--profit-color)" : "var(--text-secondary)"}; font-family:var(--font-mono); margin-bottom:4px;">Est. Net ($${Number(p.trade_amount || selectedTradeAmount || 5).toFixed(2)}): ${netSign}$${netPVal.toFixed(4)} ${feeTagStr ? `· ${feeTagStr}` : ""}</div>`
+                : "";
 
             card.innerHTML = `
                 ${badgeHtml}
@@ -5039,16 +5290,22 @@ async function fetchMultiPairData(force = false) {
                     <span class="token-name" style="font-size:14px; font-weight:700; color:var(--text-bright);">${p.pair}</span>
                     <span style="font-size:10px; color:var(--text-muted); background:rgba(255,255,255,0.06); padding:1px 5px; border-radius:4px;">${chainInfo.short}</span>
                 </div>
-                <div style="margin: 8px 0;">
+                <div style="margin: 8px 0 4px 0;">
                     <div style="font-size:11px; color:var(--text-muted);">Buy: ${p.buy_dex.replace("_", " ")} ($${Number(p.buy_price || 0).toFixed(pDec)})</div>
                     <div style="font-size:11px; color:var(--text-muted);">Sell: ${p.sell_dex.replace("_", " ")} ($${Number(p.sell_price || 0).toFixed(pDec)})</div>
                 </div>
-                <h3 style="font-size:16px; color:${p.spread_val >= 0 ? "var(--profit-color)" : "var(--loss-color)"}; margin-bottom:4px; font-variant-numeric:tabular-nums;">
+                <h3 style="font-size:15px; color:${p.spread_val >= 0 ? "var(--profit-color)" : "var(--loss-color)"}; margin-bottom:2px; font-variant-numeric:tabular-nums;">
                     ${spreadSign}$${Number(p.spread_val || 0).toFixed(pDec)} (${spreadSign}${Number(p.spread_pct || 0).toFixed(2)}%)
                 </h3>
-                <button class="btn btn-secondary" style="width:100%; font-size:11px; padding:4px; margin-top:6px;">
-                    ${isSelectedActive ? "Active (" + p.pair + ")" : "Switch to " + p.pair}
-                </button>
+                ${netLineHtml}
+                <div style="display:flex; gap:6px; margin-top:6px;">
+                    <button type="button" class="btn btn-secondary" style="flex:1; font-size:11px; padding:4px;">
+                        ${isSelectedActive ? "Active (" + p.pair + ")" : "Switch to " + p.pair}
+                    </button>
+                    <button type="button" class="btn btn-primary" onclick="event.stopPropagation(); openPairInArbitrageTab('${p.pair}', '${p.buy_dex || ""}', '${p.sell_dex || ""}')" style="font-size:10px; padding:4px 8px;" title="Open ${p.pair} (${p.buy_dex} -> ${p.sell_dex}) in /arbitrage Execution Plan">
+                        Plan ➔
+                    </button>
+                </div>
             `;
 
             grid.appendChild(card);
@@ -5144,6 +5401,11 @@ async function executeOpportunityRow(pair, buyDex, sellDex) {
     await executeCurrentTrade();
 }
 
+async function openPairInArbitrageTab(pair, buyDex = "", sellDex = "") {
+    await quickSwitchPair(pair, buyDex, sellDex);
+    switchTab(null, "arbitrage");
+}
+
 async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
     const rawPair = String(pair || "").trim();
     if (!rawPair) return;
@@ -5153,20 +5415,26 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
 
     if (isAuto) {
         currentPairMode = "auto";
-        currentSelectedRoute = null;
+        persistSelectedRouteToStorage(null);
         safeStorage.setItem("userPairMode", "auto");
         populatePairSelectors(currentSelectedChainId, currentSelectedSymbol, "auto");
+        syncUrlWithActiveRoute(false);
         showToast("Switching to AUTO best-spread multi-pair scanner...", "info");
     } else {
         currentPairMode = "manual";
         currentSelectedSymbol = rawPair;
-        currentSelectedRoute = (buyDex && sellDex)
-            ? { token_pair: rawPair, buy_dex: buyDex, sell_dex: sellDex }
-            : null;
+        persistSelectedRouteToStorage((buyDex && sellDex) ? { token_pair: rawPair, buy_dex: buyDex, sell_dex: sellDex } : null);
         safeStorage.setItem("userPairMode", "manual");
         safeStorage.setItem("userSelectedSymbol", rawPair);
         populatePairSelectors(currentSelectedChainId, rawPair, "manual");
+        populateDexSelectors(currentSelectedChainId, [], buyDex || "", sellDex || "");
+        syncUrlWithActiveRoute(false);
         showToast(`Switching trading pair to ${rawPair}${buyDex && sellDex ? ` (${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")})` : ""}...`, "info");
+    }
+
+    if (!currentAuthUser) {
+        fetchUnifiedArbitrageQuote(true);
+        return;
     }
 
     try {
@@ -5187,8 +5455,17 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
             if (!isAuto && data.symbol) {
                 currentSelectedSymbol = data.symbol;
                 safeStorage.setItem("userSelectedSymbol", data.symbol);
+                if (data.preferred_buy_dex && data.preferred_sell_dex) {
+                    persistSelectedRouteToStorage({
+                        token_pair: data.symbol,
+                        buy_dex: data.preferred_buy_dex,
+                        sell_dex: data.preferred_sell_dex,
+                    });
+                }
             }
+            syncUrlWithActiveRoute(true);
             showToast(data.message || `Trading pair updated`, "success");
+            fetchUnifiedArbitrageQuote(true);
             fetchMarketData(true);
             fetchMultiPairData(true);
         } else {
@@ -5211,6 +5488,8 @@ function selectSlippagePreset(val, event) {
     if (cfgSlippage) cfgSlippage.value = val;
     const label = document.getElementById("dashSlippageLabel");
     if (label) label.innerText = `${val}% ${val <= 0.5 ? '(Safe)' : '(Aggressive)'}`;
+    safeStorage.setItem("userSlippagePct", String(val));
+    persistUserSettingsPatch({ slippage_pct: Number(val) }, 100);
     showToast(`Slippage tolerance set to ${val}%`, "info");
 }
 

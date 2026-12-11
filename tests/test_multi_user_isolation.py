@@ -556,7 +556,7 @@ class MultiUserIsolationTests(unittest.TestCase):
         with open(os.path.join(base_dir, "templates", "index.html"), "r", encoding="utf-8") as f:
             html_src = f.read()
         self.assertIn('id="authPassword" required minlength="8"', html_src)
-        self.assertIn("?v=4.1", html_src)
+        self.assertIn("?v=4.2", html_src)
 
     def test_mock_trade_allowed_when_user_disables_emergency_stop_while_live_blocked(self):
         """In MOCK mode, per-user emergency_stop controls simulation while global EMERGENCY_STOP=True still blocks LIVE."""
