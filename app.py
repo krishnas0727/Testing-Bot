@@ -1494,7 +1494,7 @@ def verify_profit_api():
 
         # Fresh quote from all DEXes
         from dex_engine import get_all_dex_quotes, estimate_arbitrage_gas_cost_usd
-        from arbitrage import _calculate_net_profit, _resolve_eth_ref_price, is_bluechip_pair, get_max_realistic_spread_pct
+        from arbitrage import _calculate_net_profit, _resolve_eth_ref_price, is_spread_capped_pair, get_max_realistic_spread_pct
 
         vp_mode = str(user_settings.get("trading_mode", getattr(config, "TRADING_MODE", "MOCK"))).upper()
         try:
@@ -1549,7 +1549,7 @@ def verify_profit_api():
             })
 
         max_spread_cap = get_max_realistic_spread_pct()
-        check_unrealistic = bool(vp_mode == "LIVE" and is_bluechip_pair(symbol_str))
+        check_unrealistic = bool(vp_mode == "LIVE" and is_spread_capped_pair(symbol_str))
         unrealistic_skip_reason = ""
 
         for buy_dex, buy_q in quotes.items():
@@ -3808,6 +3808,7 @@ def all_pairs_api():
                     "net_profit_percent": float(br.get("net_profit_percent", 0.0)),
                     "max_price_impact_pct": float(br.get("max_price_impact_pct", 0.0)),
                     "execution_status": str(br.get("execution_status") or "EXECUTABLE"),
+                    "unrealistic_spread_guard": bool(br.get("unrealistic_spread_guard", False)),
                     "is_profitable": bool(br.get("is_profitable", False)),
                     "source": br.get("source", pair_eval.get("source", "simulated-pool")),
                     "dex_count": len(pair_eval.get("prices") or {}),
@@ -3823,7 +3824,7 @@ def all_pairs_api():
             if not pair_res:
                 continue
             results.append(pair_res)
-            is_exec_row = 1 if pair_res.get("execution_status", "EXECUTABLE") == "EXECUTABLE" else 0
+            is_exec_row = 1 if (pair_res.get("execution_status", "EXECUTABLE") == "EXECUTABLE" and not pair_res.get("unrealistic_spread_guard")) else 0
             rank_k = (is_exec_row,) + opp_net_profit_rank_key(pair_res)
             if best_rank_key is None or rank_k > best_rank_key:
                 best_rank_key = rank_k

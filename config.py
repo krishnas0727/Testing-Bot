@@ -295,6 +295,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "PancakeSwap_V3": {
                 "quoter_v2": "0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997",
                 "swap_router": "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
+                "factory": "0x0BFbCF9fa4f9C56B0F40a671Ad40E0805A091865",
                 "fee_tiers": [100, 500, 3000],
                 "uses_deadline": True,
                 "adapter_env": "PANCAKESWAP_V3_ADAPTER_ADDRESS",
@@ -303,6 +304,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Uniswap_V3": {
                 "quoter_v2": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
                 "swap_router": "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
+                "factory": "0x1F98431c8aD98523631AE4a59f267346ea31F984",
                 "fee_tiers": [100, 500, 3000],
                 "uses_deadline": False,
                 "adapter_env": "UNISWAP_V3_ADAPTER_ADDRESS",
@@ -557,6 +559,9 @@ MAX_PRICE_IMPACT_PCT = float(os.getenv("MAX_PRICE_IMPACT_PCT", "1.00"))
 
 # Maximum realistic DEX-to-DEX spread percentage on blue-chip pairs in LIVE mode (5.0%)
 MAX_REALISTIC_SPREAD_PCT = float(os.getenv("MAX_REALISTIC_SPREAD_PCT", "5.0"))
+
+# Maximum acceptable V3 pool fee tier in basis points (3000 = 0.30%, rejects 1.0%/1.5% distorted pools)
+MAX_V3_FEE_TIER_BPS = int(os.getenv("MAX_V3_FEE_TIER_BPS", "3000"))
 
 # Gas price ceiling in Gwei
 MAX_GAS_PRICE_GWEI = float(os.getenv("MAX_GAS_PRICE_GWEI", "50.0"))   # set ~1-5 in .env for Base / L2

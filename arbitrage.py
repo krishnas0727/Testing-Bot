@@ -39,12 +39,19 @@ last_trade_key = None
 _user_last_trade: Dict[int, Tuple[float, Optional[str]]] = {}
 
 _BLUECHIP_TOKENS = frozenset({"WETH", "ETH", "WBTC", "USDC", "USDC.E", "USDT", "DAI", "USDBC"})
+_SPREAD_CAPPED_TOKENS = _BLUECHIP_TOKENS | frozenset({"ARB", "GMX", "PENDLE"})
 
 
 def is_bluechip_pair(symbol: str) -> bool:
     """Return True if every token in a pair/triangular symbol is a blue-chip major asset."""
     parts = [p.strip().upper() for p in str(symbol or "").split("/") if p.strip()]
     return len(parts) >= 2 and all(tok in _BLUECHIP_TOKENS for tok in parts)
+
+
+def is_spread_capped_pair(symbol: str) -> bool:
+    """Return True if a pair/triangular symbol is subject to MAX_REALISTIC_SPREAD_PCT sanity guarding in LIVE mode."""
+    parts = [p.strip().upper() for p in str(symbol or "").split("/") if p.strip()]
+    return len(parts) >= 2 and all(tok in _SPREAD_CAPPED_TOKENS for tok in parts)
 
 
 def get_max_realistic_spread_pct() -> float:
@@ -96,7 +103,7 @@ def select_best_opportunity(opps: List[Dict[str, Any]]) -> Dict[str, Any]:
                 opp for opp in opps
                 if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
                 and not opp.get("unrealistic_spread_guard")
-                and float(opp.get("spread_pct", 0.0)) >= -1.0
+                and float(opp.get("spread_pct", 0.0)) >= -5.0
             ),
             next(
                 (opp for opp in opps if opp.get("unrealistic_spread_guard")),
@@ -633,7 +640,7 @@ def _evaluate_single_pair(
             max_spread_cap = get_max_realistic_spread_pct()
             is_unrealistic_spread = bool(
                 mode == "LIVE"
-                and is_bluechip_pair(active_symbol)
+                and is_spread_capped_pair(active_symbol)
                 and spread_pct > max_spread_cap
             )
 
@@ -740,9 +747,20 @@ def _evaluate_single_pair(
         d1_src = quotes.get(d1, {}).get("source", "simulated-pool")
         d2_src = quotes.get(d2, {}).get("source", "simulated-pool")
         fallback_source = "on-chain-rpc" if (d1_src == "on-chain-rpc" and d2_src == "on-chain-rpc") else "simulated-pool"
+        fallback_exec_status = (
+            "QUOTE_ONLY"
+            if (
+                (quotes.get(d1) or {}).get("execution_status") == "QUOTE_ONLY"
+                or (quotes.get(d2) or {}).get("execution_status") == "QUOTE_ONLY"
+                or (config.is_v3_dex(d1, chain_id=chain_id_val) and not config.is_v3_adapter_configured(d1, chain_id=chain_id_val))
+                or (config.is_v3_dex(d2, chain_id=chain_id_val) and not config.is_v3_adapter_configured(d2, chain_id=chain_id_val))
+            )
+            else "EXECUTABLE"
+        )
         opportunities.append({
             "buy_dex": d1,
             "sell_dex": d2,
+            "execution_status": fallback_exec_status,
             "token_pair": active_symbol,
             "chain_id": chain_id_val,
             "chain_name": chain_name_val,
@@ -924,7 +942,7 @@ def compute_triangular_opportunities(
         max_spread_cap = get_max_realistic_spread_pct()
         is_unrealistic_tri = bool(
             mode == "LIVE"
-            and is_bluechip_pair(token_pair)
+            and is_spread_capped_pair(token_pair)
             and spot_spread_pct > max_spread_cap
         )
         funding_tok = path.split("->")[0].strip() if "->" in path else ("USDC" if "/USDC" in token_pair else "USDT")
@@ -1711,7 +1729,7 @@ def execute_real_trade(
             f"does not exceed {min_v2_sp:.2f}% required to overcome 0.30%/leg V2 fees."
         )
     max_spread_cap = get_max_realistic_spread_pct()
-    if mode == "LIVE" and is_bluechip_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
+    if mode == "LIVE" and is_spread_capped_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
         return _skip(
             f"UNREALISTIC_SPREAD_GUARD: Spread {fresh_spread_pct:.2f}% exceeds {max_spread_cap:.1f}% sanity cap on {symbol_str}."
         )

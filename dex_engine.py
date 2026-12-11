@@ -45,6 +45,9 @@ from dex_contract import (
 SELECTOR_QUOTER_V2_SINGLE = "0xc6a5026a"
 SELECTOR_ALGEBRA_QUOTER_SINGLE = "0x2d9ebd1d"
 SELECTOR_MULTICALL3_AGGREGATE3 = "0x82ad56cb"
+SELECTOR_V3_GET_POOL = "0x1698ee82"
+SELECTOR_ALGEBRA_POOL_BY_PAIR = "0xd9a641e1"
+SELECTOR_V3_POOL_LIQUIDITY = "0x1a686502"
 MULTICALL3_ADDRESS = getattr(config, "MULTICALL3_ADDRESS", "0xcA11bde05977b3631167028862bE2a173976CA11")
 
 
@@ -485,6 +488,7 @@ def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Op
 # ============================================================
 
 _PAIR_ADDRESS_CACHE: Dict[Tuple[int, str, str, str], Tuple[float, Optional[str]]] = {}
+_V3_POOL_ADDR_CACHE: Dict[Tuple[Any, ...], Tuple[float, Optional[str]]] = {}
 _MISSING_PAIR_CACHE: Dict[Tuple[Any, ...], Tuple[float, str]] = {}
 _PAIR_TOKEN0_CACHE: Dict[Tuple[int, str], Tuple[float, str]] = {}
 _IMMUTABLE_CACHE_TTL = 300.0
@@ -1138,6 +1142,246 @@ def _v3_sqrt_price_x96_to_quote_per_base(
     return p_t1_per_t0 if base_is_token0 else (1.0 / p_t1_per_t0)
 
 
+def _encode_v3_factory_pool_call(
+    v3_cfg: Dict[str, Any],
+    token_a: str,
+    token_b: str,
+    fee_tier: int,
+    chain_id: int,
+) -> Tuple[str, Optional[Tuple[Any, ...]], str]:
+    """Build Factory getPool / Algebra poolByPair calldata and canonical cache key."""
+    factory_addr = str(v3_cfg.get("factory") or "").strip()
+    if not config.is_valid_ethereum_address(factory_addr) or not token_a or not token_b:
+        return "", None, ""
+    t0, t1 = sorted((token_a.lower(), token_b.lower()))
+    is_algebra = str(v3_cfg.get("protocol_type") or "").lower() == "algebra"
+    eff_tier = 0 if is_algebra else int(fee_tier)
+    cache_key = (int(chain_id), factory_addr.lower(), t0, t1, eff_tier)
+    if is_algebra:
+        calldata = SELECTOR_ALGEBRA_POOL_BY_PAIR + pad_address(t0) + pad_address(t1)
+    else:
+        calldata = SELECTOR_V3_GET_POOL + pad_address(t0) + pad_address(t1) + pad_uint256(eff_tier)
+    return factory_addr, cache_key, calldata
+
+
+def _check_v3_pool_liquidity(
+    v3_cfg: Dict[str, Any],
+    token_a: str,
+    token_b: str,
+    fee_tier: int,
+    chain_id: Optional[int],
+    now: float,
+) -> Tuple[bool, str]:
+    """Verify V3/Algebra pool exists and has liquidity() > 0 when factory replies with ABI data."""
+    cid, _ = _resolve_chain_context(chain_id)
+    factory_addr, cache_k, calldata = _encode_v3_factory_pool_call(v3_cfg, token_a, token_b, fee_tier, cid)
+    if not factory_addr or cache_k is None:
+        return True, ""
+
+    pool_addr: Optional[str] = None
+    have_cached = False
+    if cache_k in _V3_POOL_ADDR_CACHE:
+        ts_p, cached_p = _V3_POOL_ADDR_CACHE[cache_k]
+        if cached_p is None and (now - ts_p < _MISSING_PAIR_CACHE_TTL):
+            return False, "V3 factory pool=None"
+        if cached_p and (now - ts_p < _IMMUTABLE_CACHE_TTL):
+            pool_addr = cached_p
+            have_cached = True
+
+    if not have_cached:
+        try:
+            res_hex = eth_call(factory_addr, calldata, chain_id=chain_id)
+        except Exception:
+            return True, ""
+        if not res_hex or res_hex == "0x" or len(res_hex) < 66:
+            return True, ""
+        decoded = decode_address(res_hex)
+        if decoded == "0x0000000000000000000000000000000000000000":
+            _V3_POOL_ADDR_CACHE[cache_k] = (now, None)
+            return False, "V3 factory pool=None"
+        _V3_POOL_ADDR_CACHE[cache_k] = (now, decoded)
+        pool_addr = decoded
+
+    if not pool_addr:
+        return False, "V3 factory pool=None"
+    try:
+        liq_hex = eth_call(pool_addr, SELECTOR_V3_POOL_LIQUIDITY, chain_id=chain_id)
+    except Exception:
+        return True, ""
+    if not liq_hex or liq_hex == "0x" or len(liq_hex) < 66:
+        return True, ""
+    try:
+        liq_val = int(liq_hex[2:66], 16)
+    except ValueError:
+        return True, ""
+    if liq_val <= 0:
+        return False, f"zero active V3 pool liquidity ({pool_addr[:10]}...)"
+    return True, ""
+
+
+def _validate_v3_forward_candidate(
+    dec: Optional[Dict[str, Any]],
+    tier: int,
+    probe_quote: float,
+    base_addr: str,
+    quote_addr: str,
+    base_dec: int,
+    quote_dec: int,
+    is_stable_pair: bool,
+    max_quoter_gas: int,
+    max_ticks_crossed: int,
+) -> Tuple[bool, str, float, int]:
+    """Validate QuoterV2 forward quote for fee cap, decimal scaling, gas, ticks, and sqrtPriceX96After."""
+    if not dec:
+        return False, "empty/invalid QuoterV2 response", 0.0, int(tier)
+    eff_tier = int(dec.get("fee_bps") or tier)
+    max_v3_fee_bps = int(getattr(config, "MAX_V3_FEE_TIER_BPS", 3000))
+    if eff_tier <= 0 or eff_tier > max_v3_fee_bps:
+        return False, f"excessive V3 fee tier={eff_tier}bps (> {max_v3_fee_bps}bps)", 0.0, eff_tier
+    out_raw = dec["amount_out_raw"]
+    out_human = float(from_raw_units(out_raw, base_dec))
+    if out_raw <= 0 or out_human <= 0:
+        return False, "zero output", 0.0, eff_tier
+    gas_est = dec.get("gas_estimate")
+    ticks_crossed = dec.get("ticks_crossed")
+    sqrt_after = dec.get("sqrt_price_x96_after")
+    if gas_est is not None and (gas_est <= 0 or gas_est > max_quoter_gas):
+        return False, f"excessive gasEstimate={gas_est}", 0.0, eff_tier
+    if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
+        return False, f"thin pool initializedTicksCrossed={ticks_crossed}", 0.0, eff_tier
+    tier_fee_frac = eff_tier / 1_000_000.0
+    cand_spot = (probe_quote / out_human) * max(1e-9, 1.0 - tier_fee_frac)
+    if is_stable_pair and not (0.85 <= cand_spot <= 1.15):
+        return False, f"distorted stable peg spot={cand_spot:.4f}", 0.0, eff_tier
+    if sqrt_after is not None:
+        if sqrt_after <= 0:
+            return False, "zero sqrtPriceX96After", 0.0, eff_tier
+        post_spot = _v3_sqrt_price_x96_to_quote_per_base(
+            sqrt_after, base_addr, quote_addr, base_dec, quote_dec
+        )
+        if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
+            return False, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}", 0.0, eff_tier
+    return True, "", out_human, eff_tier
+
+
+def _validate_v3_reverse_candidate(
+    rev_dec: Optional[Dict[str, Any]],
+    probe_quote: float,
+    quote_dec: int,
+    max_quoter_gas: int,
+    max_ticks_crossed: int,
+) -> Tuple[bool, str, Optional[float]]:
+    """Fail closed when V3 reverse Quoter reverts, crosses excessive ticks, or shows >10% round-trip loss."""
+    if not rev_dec:
+        return False, "reverse QuoterV2 reverted/empty", None
+    rev_gas = rev_dec.get("gas_estimate")
+    rev_ticks = rev_dec.get("ticks_crossed")
+    if rev_gas is not None and (rev_gas <= 0 or rev_gas > max_quoter_gas):
+        return False, f"reverse gasEstimate={rev_gas}", None
+    if rev_ticks is not None and rev_ticks > max_ticks_crossed:
+        return False, f"reverse ticks_crossed={rev_ticks}", None
+    rev_val = float(from_raw_units(rev_dec["amount_out_raw"], quote_dec))
+    rr = rev_val / probe_quote if probe_quote > 0 else 0.0
+    if not (0.90 <= rr <= 1.05):
+        return False, f"illiquid round-trip ratio={rr:.4f}", None
+    return True, "", rev_val
+
+
+def _build_v3_quote_payload(
+    dex_name: str,
+    best_base_out: float,
+    best_fee: int,
+    best_rev_quote_out: Optional[float],
+    probe_quote: float,
+    is_stable_pair: bool,
+    quoter_v2: str,
+    swap_router: str,
+    adapter_addr: str,
+    via_multicall3: bool = False,
+) -> Dict[str, Any]:
+    """Construct normalized V3 quote payload shared by single-call and Multicall3 paths."""
+    fee_pct = round(best_fee / 10_000.0, 4)
+    fee_fraction = best_fee / 1_000_000.0
+    buy_effective_price = probe_quote / best_base_out
+    spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
+    sell_effective_price = (
+        best_rev_quote_out / best_base_out
+        if (best_rev_quote_out is not None and best_rev_quote_out > 0)
+        else spot_price * (1.0 - fee_fraction)
+    )
+    virtual_quote_res = 8_000_000.0 if is_stable_pair else 10_000_000.0
+    if best_rev_quote_out is not None and best_rev_quote_out > 0:
+        expected_no_slip = probe_quote * ((1.0 - fee_fraction) ** 2)
+        extra_slip = max(0.0, (expected_no_slip - best_rev_quote_out) / max(expected_no_slip, 1e-12))
+        if extra_slip > 0.002:
+            virtual_quote_res = min(virtual_quote_res, max(probe_quote, probe_quote / extra_slip))
+    virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
+    buy_impact = calculate_price_impact(probe_quote, best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
+    sell_impact = calculate_price_impact(best_base_out, best_base_out * sell_effective_price, spot_price)
+    payload: Dict[str, Any] = {
+        "dex": dex_name,
+        "spot_price": spot_price,
+        "buy_price": buy_effective_price,
+        "sell_price": sell_effective_price,
+        "base_reserve": virtual_base_res,
+        "quote_reserve": virtual_quote_res,
+        "buy_price_impact_pct": round(buy_impact, 3),
+        "sell_price_impact_pct": round(sell_impact, 3),
+        "fee_pct": fee_pct,
+        "fee_tier_bps": best_fee,
+        "is_v3": True,
+        "quoter_v2": quoter_v2,
+        "swap_router": swap_router,
+        "router": adapter_addr or swap_router,
+        "v3_adapter_configured": bool(adapter_addr),
+        "execution_status": "EXECUTABLE" if adapter_addr else "QUOTE_ONLY",
+        "source": "on-chain-rpc",
+        "received_at": time.time(),
+    }
+    if via_multicall3:
+        payload["via_multicall3"] = True
+    return payload
+
+
+def _filter_sane_live_pair_quotes(
+    quotes: Dict[str, Dict[str, Any]],
+    trading_mode: Optional[str] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Drop obvious live-mode DEX quote outliers that deviate beyond MAX_REALISTIC_SPREAD_PCT from reference DEXs."""
+    if _is_mock_mode(trading_mode) or not quotes or len(quotes) < 2:
+        return quotes
+    rpc_prices = [
+        (name, q) for name, q in quotes.items()
+        if q.get("source") == "on-chain-rpc" and float(q.get("spot_price") or 0.0) > 0
+    ]
+    if len(rpc_prices) < 2:
+        return quotes
+
+    exec_prices = sorted(
+        float(q["spot_price"]) for _, q in rpc_prices if q.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+    )
+    all_prices = sorted(float(q["spot_price"]) for _, q in rpc_prices)
+    ref_list = exec_prices if exec_prices else all_prices
+    ref_price = ref_list[len(ref_list) // 2]
+    if ref_price <= 0:
+        return quotes
+
+    max_dev_frac = max(0.01, float(getattr(config, "MAX_REALISTIC_SPREAD_PCT", 5.0)) / 100.0)
+    filtered: Dict[str, Dict[str, Any]] = {}
+    for name, q in quotes.items():
+        if q.get("source") != "on-chain-rpc":
+            filtered[name] = q
+            continue
+        sp = float(q.get("spot_price") or 0.0)
+        rel_dev = abs(sp - ref_price) / ref_price if sp > 0 else 1.0
+        is_qo = q.get("execution_status") == "QUOTE_ONLY"
+        # Drop QUOTE_ONLY quotes deviating beyond cap (>5%), or any outlier deviating >2x cap when >=3 venues exist
+        if (is_qo and rel_dev > max_dev_frac) or (len(rpc_prices) >= 3 and rel_dev > max_dev_frac * 2.0):
+            continue
+        filtered[name] = q
+    return filtered or quotes
+
+
 def fetch_v3_quote(
     dex_name: str,
     amount_usdt: float,
@@ -1199,43 +1443,31 @@ def fetch_v3_quote(
                 if miss_k in _MISSING_PAIR_CACHE and (now - _MISSING_PAIR_CACHE[miss_k][0] < _MISSING_PAIR_CACHE_TTL):
                     continue
                 try:
+                    liq_ok, liq_reason = _check_v3_pool_liquidity(v3_cfg, quote_addr, base_addr, tier, chain_id, now)
+                    if not liq_ok:
+                        any_call_answered = True
+                        failed_tiers.append((miss_k, liq_reason))
+                        continue
                     calldata = _encode_v3_quote_call(v3_cfg, quote_addr, base_addr, amount_in_raw, tier)
                     res = eth_call(quoter_v2, calldata, chain_id=chain_id)
                     dec = _decode_v3_quote_call(v3_cfg, res)
-                    if not dec:
-                        failed_tiers.append((miss_k, "empty/invalid QuoterV2 response"))
+                    if dec:
+                        any_call_answered = True
+                    ok_fwd, fwd_reason, out_human, eff_tier = _validate_v3_forward_candidate(
+                        dec=dec,
+                        tier=tier,
+                        probe_quote=probe_quote,
+                        base_addr=base_addr,
+                        quote_addr=quote_addr,
+                        base_dec=base_dec,
+                        quote_dec=quote_dec,
+                        is_stable_pair=is_stable_pair,
+                        max_quoter_gas=max_quoter_gas,
+                        max_ticks_crossed=max_ticks_crossed,
+                    )
+                    if not ok_fwd:
+                        failed_tiers.append((miss_k, fwd_reason))
                         continue
-                    any_call_answered = True
-                    eff_tier = int(dec.get("fee_bps") or tier)
-                    out_raw = dec["amount_out_raw"]
-                    out_human = float(from_raw_units(out_raw, base_dec))
-                    if out_raw <= 0 or out_human <= 0:
-                        failed_tiers.append((miss_k, "zero output"))
-                        continue
-                    gas_est = dec.get("gas_estimate")
-                    ticks_crossed = dec.get("ticks_crossed")
-                    sqrt_after = dec.get("sqrt_price_x96_after")
-                    if gas_est is not None and (gas_est <= 0 or gas_est > max_quoter_gas):
-                        failed_tiers.append((miss_k, f"excessive gasEstimate={gas_est}"))
-                        continue
-                    if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
-                        failed_tiers.append((miss_k, f"thin pool initializedTicksCrossed={ticks_crossed}"))
-                        continue
-                    tier_fee_frac = eff_tier / 1_000_000.0
-                    cand_spot = (probe_quote / out_human) * max(1e-9, 1.0 - tier_fee_frac)
-                    if is_stable_pair and not (0.85 <= cand_spot <= 1.15):
-                        failed_tiers.append((miss_k, f"distorted stable peg spot={cand_spot:.4f}"))
-                        continue
-                    if sqrt_after is not None:
-                        if sqrt_after <= 0:
-                            failed_tiers.append((miss_k, "zero sqrtPriceX96After"))
-                            continue
-                        post_spot = _v3_sqrt_price_x96_to_quote_per_base(
-                            sqrt_after, base_addr, quote_addr, base_dec, quote_dec
-                        )
-                        if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
-                            failed_tiers.append((miss_k, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
-                            continue
                     candidates.append((out_human, eff_tier, miss_k))
                 except Exception as exc:
                     failed_tiers.append((miss_k, str(exc)))
@@ -1243,34 +1475,27 @@ def fetch_v3_quote(
             # Validate candidate tiers prioritizing highest output & low-fee V3 tiers (100/500 bps)
             candidates.sort(key=_v3_candidate_sort_key, reverse=True)
             for out_human, tier, miss_k in candidates:
-                tier_ok = True
+                tier_ok = False
                 rev_quote_out = None
+                rev_reason = "reverse QuoterV2 reverted/empty"
                 try:
                     rev_raw = to_raw_units(out_human, base_dec)
                     if rev_raw > 0:
                         rev_cd = _encode_v3_quote_call(v3_cfg, base_addr, quote_addr, rev_raw, tier)
                         rev_res = eth_call(quoter_v2, rev_cd, chain_id=chain_id)
                         rev_dec = _decode_v3_quote_call(v3_cfg, rev_res)
-                        if rev_dec:
-                            rev_gas = rev_dec.get("gas_estimate")
-                            rev_ticks = rev_dec.get("ticks_crossed")
-                            if rev_gas is not None and (rev_gas <= 0 or rev_gas > max_quoter_gas):
-                                tier_ok = False
-                                failed_tiers.append((miss_k, f"reverse gasEstimate={rev_gas}"))
-                            elif rev_ticks is not None and rev_ticks > max_ticks_crossed:
-                                tier_ok = False
-                                failed_tiers.append((miss_k, f"reverse ticks_crossed={rev_ticks}"))
-                            else:
-                                rev_out_val = float(from_raw_units(rev_dec["amount_out_raw"], quote_dec))
-                                round_trip_ratio = rev_out_val / probe_quote if probe_quote > 0 else 0.0
-                                if not (0.90 <= round_trip_ratio <= 1.05):
-                                    tier_ok = False
-                                    failed_tiers.append((miss_k, f"illiquid round-trip ratio={round_trip_ratio:.4f}"))
-                                else:
-                                    rev_quote_out = rev_out_val
-                except Exception:
-                    pass
-                if tier_ok:
+                        tier_ok, rev_reason, rev_quote_out = _validate_v3_reverse_candidate(
+                            rev_dec=rev_dec,
+                            probe_quote=probe_quote,
+                            quote_dec=quote_dec,
+                            max_quoter_gas=max_quoter_gas,
+                            max_ticks_crossed=max_ticks_crossed,
+                        )
+                except Exception as exc:
+                    rev_reason = str(exc)
+                if not tier_ok:
+                    failed_tiers.append((miss_k, rev_reason))
+                else:
                     best_base_out = out_human
                     best_fee = tier
                     best_rev_quote_out = rev_quote_out
@@ -1281,26 +1506,18 @@ def fetch_v3_quote(
                     _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {base_sym}/{quote_sym}")
 
     if best_base_out > 0 and best_fee is not None:
-        fee_pct = round(best_fee / 10_000.0, 4)
-        fee_fraction = best_fee / 1_000_000.0
-        buy_effective_price = probe_quote / best_base_out
-        spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
-        sell_effective_price = (
-            best_rev_quote_out / best_base_out
-            if (best_rev_quote_out is not None and best_rev_quote_out > 0)
-            else spot_price * (1.0 - fee_fraction)
+        return _build_v3_quote_payload(
+            dex_name=dex_name,
+            best_base_out=best_base_out,
+            best_fee=best_fee,
+            best_rev_quote_out=best_rev_quote_out,
+            probe_quote=probe_quote,
+            is_stable_pair=is_stable_pair,
+            quoter_v2=quoter_v2,
+            swap_router=swap_router,
+            adapter_addr=adapter_addr,
+            via_multicall3=False,
         )
-
-        virtual_quote_res = 8_000_000.0 if is_stable_pair else 10_000_000.0
-        if best_rev_quote_out is not None and best_rev_quote_out > 0:
-            expected_no_slip = probe_quote * ((1.0 - fee_fraction) ** 2)
-            extra_slip = max(0.0, (expected_no_slip - best_rev_quote_out) / max(expected_no_slip, 1e-12))
-            if extra_slip > 0.002:
-                virtual_quote_res = min(virtual_quote_res, max(probe_quote, probe_quote / extra_slip))
-        virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
-        source = "on-chain-rpc"
-        buy_impact = calculate_price_impact(probe_quote, best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
-        sell_impact = calculate_price_impact(best_base_out, best_base_out * sell_effective_price, spot_price)
     elif not is_mock:
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
@@ -1663,40 +1880,23 @@ def fetch_all_quotes_multicall3(
             v3_k = (pair_str, dex_name)
             v3_failed_tiers.setdefault(v3_k, [])
             dec = _decode_v3_quote_call(vm["v3_cfg"], ret_hex) if ok else None
-            if not dec:
-                v3_failed_tiers[v3_k].append((mk, "empty/reverted QuoterV2 response"))
+            if dec:
+                v3_answered.add(v3_k)
+            ok_fwd, fwd_reason, out_human, eff_tier = _validate_v3_forward_candidate(
+                dec=dec,
+                tier=tier,
+                probe_quote=pm["probe_amt"],
+                base_addr=pm["base_addr"],
+                quote_addr=pm["quote_addr"],
+                base_dec=pm["base_dec"],
+                quote_dec=pm["quote_dec"],
+                is_stable_pair=pm["is_stable"],
+                max_quoter_gas=max_quoter_gas,
+                max_ticks_crossed=max_ticks_crossed,
+            )
+            if not ok_fwd:
+                v3_failed_tiers[v3_k].append((mk, fwd_reason))
                 continue
-            v3_answered.add(v3_k)
-            eff_tier = int(dec.get("fee_bps") or tier)
-            out_raw = dec["amount_out_raw"]
-            out_human = float(from_raw_units(out_raw, pm["base_dec"]))
-            if out_raw <= 0 or out_human <= 0:
-                v3_failed_tiers[v3_k].append((mk, "zero output"))
-                continue
-            gas_est = dec.get("gas_estimate")
-            ticks_crossed = dec.get("ticks_crossed")
-            sqrt_after = dec.get("sqrt_price_x96_after")
-            if gas_est is not None and (gas_est <= 0 or gas_est > max_quoter_gas):
-                v3_failed_tiers[v3_k].append((mk, f"excessive gasEstimate={gas_est}"))
-                continue
-            if ticks_crossed is not None and ticks_crossed > max_ticks_crossed:
-                v3_failed_tiers[v3_k].append((mk, f"thin pool initializedTicksCrossed={ticks_crossed}"))
-                continue
-            tier_fee_frac = eff_tier / 1_000_000.0
-            cand_spot = (pm["probe_amt"] / out_human) * max(1e-9, 1.0 - tier_fee_frac)
-            if pm["is_stable"] and not (0.85 <= cand_spot <= 1.15):
-                v3_failed_tiers[v3_k].append((mk, f"distorted stable peg spot={cand_spot:.4f}"))
-                continue
-            if sqrt_after is not None:
-                if sqrt_after <= 0:
-                    v3_failed_tiers[v3_k].append((mk, "zero sqrtPriceX96After"))
-                    continue
-                post_spot = _v3_sqrt_price_x96_to_quote_per_base(
-                    sqrt_after, pm["base_addr"], pm["quote_addr"], pm["base_dec"], pm["quote_dec"]
-                )
-                if post_spot <= 0 or (cand_spot > 0 and abs(post_spot - cand_spot) / cand_spot > 0.05):
-                    v3_failed_tiers[v3_k].append((mk, f"sqrtPriceX96After mismatch post={post_spot:.4f} vs spot={cand_spot:.4f}"))
-                    continue
             v3_candidates.setdefault(v3_k, []).append((out_human, eff_tier, mk))
 
     # Pass 2: assemble V2 quotes from getReserves + router getAmountsOut
@@ -1764,30 +1964,117 @@ def fetch_all_quotes_multicall3(
             "received_at": time.time(),
         }
 
-    # Pass 3: Batch reverse verification for top V3 candidates in ONE tiny aggregate3 call
+    # Pass 2.5: Batch V3 pool existence & active liquidity() verification in Multicall3
+    if v3_candidates:
+        v3_fac_calls: List[Tuple[str, bool, str]] = []
+        v3_fac_keys: List[Tuple[Any, ...]] = []
+        seen_fac_k = set()
+        cand_pool_key_map: Dict[Tuple[str, str, int], Optional[Tuple[Any, ...]]] = {}
+        for (pair_str, dex_name), cand_list in v3_candidates.items():
+            pm = pair_meta[pair_str]
+            vm = v3_meta_map[(pair_str, dex_name)]
+            for _, tier, _ in cand_list:
+                f_addr, ck, f_cd = _encode_v3_factory_pool_call(vm["v3_cfg"], pm["quote_addr"], pm["base_addr"], tier, cid)
+                cand_pool_key_map[(pair_str, dex_name, tier)] = ck
+                if not f_addr or ck is None or ck in seen_fac_k:
+                    continue
+                seen_fac_k.add(ck)
+                if ck in _V3_POOL_ADDR_CACHE:
+                    ts_p, cached_p = _V3_POOL_ADDR_CACHE[ck]
+                    if (cached_p is None and (now - ts_p < _MISSING_PAIR_CACHE_TTL)) or (cached_p and (now - ts_p < _IMMUTABLE_CACHE_TTL)):
+                        continue
+                v3_fac_calls.append((f_addr, True, f_cd))
+                v3_fac_keys.append(ck)
+
+        if v3_fac_calls:
+            try:
+                fac_raw = eth_call(mc_addr, encode_multicall3_aggregate3(v3_fac_calls), chain_id=chain_id)
+                fac_dec = decode_multicall3_aggregate3(fac_raw)
+                if fac_dec and len(fac_dec) == len(v3_fac_calls):
+                    for ck, (ok_f, ret_f) in zip(v3_fac_keys, fac_dec):
+                        if ok_f and ret_f and ret_f != "0x" and len(ret_f) >= 66:
+                            p_v3 = decode_address(ret_f)
+                            if p_v3 == "0x0000000000000000000000000000000000000000":
+                                _V3_POOL_ADDR_CACHE[ck] = (now, None)
+                            else:
+                                _V3_POOL_ADDR_CACHE[ck] = (now, p_v3)
+            except Exception:
+                pass
+
+        # Collect unique resolved non-zero V3 pool addresses to check liquidity() > 0 in one batch
+        liq_calls: List[Tuple[str, bool, str]] = []
+        liq_pools: List[str] = []
+        seen_pools_liq = set()
+        for ck in cand_pool_key_map.values():
+            if ck and ck in _V3_POOL_ADDR_CACHE:
+                _, p_v3 = _V3_POOL_ADDR_CACHE[ck]
+                if p_v3 and p_v3.lower() not in seen_pools_liq:
+                    seen_pools_liq.add(p_v3.lower())
+                    liq_calls.append((p_v3, True, SELECTOR_V3_POOL_LIQUIDITY))
+                    liq_pools.append(p_v3.lower())
+
+        pool_zero_liq: set = set()
+        if liq_calls:
+            try:
+                liq_raw = eth_call(mc_addr, encode_multicall3_aggregate3(liq_calls), chain_id=chain_id)
+                liq_dec = decode_multicall3_aggregate3(liq_raw)
+                if liq_dec and len(liq_dec) == len(liq_calls):
+                    for p_low, (ok_l, ret_l) in zip(liq_pools, liq_dec):
+                        if ok_l and ret_l and ret_l != "0x" and len(ret_l) >= 66:
+                            try:
+                                if int(ret_l[2:66], 16) <= 0:
+                                    pool_zero_liq.add(p_low)
+                            except ValueError:
+                                pass
+            except Exception:
+                pass
+
+        for v3_k in list(v3_candidates.keys()):
+            pair_str, dex_name = v3_k
+            kept = []
+            for out_human, tier, mk in v3_candidates[v3_k]:
+                ck = cand_pool_key_map.get((pair_str, dex_name, tier))
+                if ck and ck in _V3_POOL_ADDR_CACHE:
+                    _, p_v3 = _V3_POOL_ADDR_CACHE[ck]
+                    if p_v3 is None:
+                        v3_failed_tiers[v3_k].append((mk, "V3 factory pool=None"))
+                        continue
+                    if p_v3.lower() in pool_zero_liq:
+                        v3_failed_tiers[v3_k].append((mk, f"zero active V3 pool liquidity ({p_v3[:10]}...)"))
+                        continue
+                kept.append((out_human, tier, mk))
+            if kept:
+                v3_candidates[v3_k] = kept
+            else:
+                del v3_candidates[v3_k]
+                if v3_k in v3_answered:
+                    for mk, why in v3_failed_tiers.get(v3_k, []):
+                        _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
+
+    # Pass 3: Batch reverse verification for top V3 candidates (up to 2 per DEX/pair) in ONE tiny aggregate3 call
     v3_rev_calls: List[Tuple[str, bool, str]] = []
-    v3_rev_tags: List[Tuple[str, str, float, int, Tuple[Any, ...]]] = []
+    v3_rev_tags: List[Tuple[str, str, int]] = []
     for (pair_str, dex_name), cand_list in v3_candidates.items():
         if not cand_list:
             continue
         cand_list.sort(key=_v3_candidate_sort_key, reverse=True)
-        top_out_human, top_tier, top_mk = cand_list[0]
         pm = pair_meta[pair_str]
         vm = v3_meta_map[(pair_str, dex_name)]
-        rev_raw = to_raw_units(top_out_human, pm["base_dec"])
-        if rev_raw > 0:
-            v3_rev_calls.append((vm["quoter_v2"], True, _encode_v3_quote_call(vm["v3_cfg"], pm["base_addr"], pm["quote_addr"], rev_raw, top_tier)))
-            v3_rev_tags.append((pair_str, dex_name, top_out_human, top_tier, top_mk))
+        for out_human, tier, _ in cand_list[:2]:
+            rev_raw = to_raw_units(out_human, pm["base_dec"])
+            if rev_raw > 0:
+                v3_rev_calls.append((vm["quoter_v2"], True, _encode_v3_quote_call(vm["v3_cfg"], pm["base_addr"], pm["quote_addr"], rev_raw, tier)))
+                v3_rev_tags.append((pair_str, dex_name, tier))
 
-    rev_map: Dict[Tuple[str, str], Tuple[bool, Optional[Dict[str, Any]]]] = {}
+    rev_map: Dict[Tuple[str, str, int], Tuple[bool, Optional[Dict[str, Any]]]] = {}
     if v3_rev_calls:
         try:
             rev_raw_mc = eth_call(mc_addr, encode_multicall3_aggregate3(v3_rev_calls), chain_id=chain_id)
             rev_dec_mc = decode_multicall3_aggregate3(rev_raw_mc)
             if rev_dec_mc and len(rev_dec_mc) == len(v3_rev_calls):
-                for (pair_str, dex_name, _, _, _), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
+                for (pair_str, dex_name, tier), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
                     vm = v3_meta_map[(pair_str, dex_name)]
-                    rev_map[(pair_str, dex_name)] = (ok, _decode_v3_quote_call(vm["v3_cfg"], rhex) if ok else None)
+                    rev_map[(pair_str, dex_name, tier)] = (ok, _decode_v3_quote_call(vm["v3_cfg"], rhex) if ok else None)
         except Exception:
             pass
 
@@ -1796,28 +2083,21 @@ def fetch_all_quotes_multicall3(
         vm = v3_meta_map[(pair_str, dex_name)]
         chosen = None
         for idx, (out_human, tier, mk) in enumerate(cand_list):
-            rev_quote_out = None
-            tier_ok = True
-            if idx == 0 and (pair_str, dex_name) in rev_map:
-                ok_rev, rev_dec = rev_map[(pair_str, dex_name)]
-                if rev_dec:
-                    rev_gas = rev_dec.get("gas_estimate")
-                    rev_ticks = rev_dec.get("ticks_crossed")
-                    if rev_gas is not None and (rev_gas <= 0 or rev_gas > max_quoter_gas):
-                        tier_ok = False
-                        v3_failed_tiers[(pair_str, dex_name)].append((mk, f"reverse gasEstimate={rev_gas}"))
-                    elif rev_ticks is not None and rev_ticks > max_ticks_crossed:
-                        tier_ok = False
-                        v3_failed_tiers[(pair_str, dex_name)].append((mk, f"reverse ticks_crossed={rev_ticks}"))
-                    else:
-                        rev_val = float(from_raw_units(rev_dec["amount_out_raw"], pm["quote_dec"]))
-                        rr = rev_val / pm["probe_amt"] if pm["probe_amt"] > 0 else 0.0
-                        if not (0.90 <= rr <= 1.05):
-                            tier_ok = False
-                            v3_failed_tiers[(pair_str, dex_name)].append((mk, f"illiquid round-trip ratio={rr:.4f}"))
-                        else:
-                            rev_quote_out = rev_val
-            if tier_ok:
+            if (pair_str, dex_name, tier) not in rev_map:
+                if idx == 0:
+                    v3_failed_tiers[(pair_str, dex_name)].append((mk, "reverse QuoterV2 missing"))
+                continue
+            ok_rev, rev_dec = rev_map[(pair_str, dex_name, tier)]
+            tier_ok, rev_reason, rev_quote_out = _validate_v3_reverse_candidate(
+                rev_dec=rev_dec if ok_rev else None,
+                probe_quote=pm["probe_amt"],
+                quote_dec=pm["quote_dec"],
+                max_quoter_gas=max_quoter_gas,
+                max_ticks_crossed=max_ticks_crossed,
+            )
+            if not tier_ok:
+                v3_failed_tiers[(pair_str, dex_name)].append((mk, rev_reason))
+            else:
                 chosen = (out_human, tier, rev_quote_out)
                 break
 
@@ -1827,46 +2107,22 @@ def fetch_all_quotes_multicall3(
 
         if chosen:
             best_base_out, best_fee, best_rev_quote_out = chosen
-            fee_pct = round(best_fee / 10_000.0, 4)
-            fee_fraction = best_fee / 1_000_000.0
-            buy_effective_price = pm["probe_amt"] / best_base_out
-            spot_price = buy_effective_price * max(1e-9, 1.0 - fee_fraction)
-            sell_effective_price = (
-                best_rev_quote_out / best_base_out
-                if (best_rev_quote_out is not None and best_rev_quote_out > 0)
-                else spot_price * (1.0 - fee_fraction)
+            out_by_pair[pair_str][dex_name] = _build_v3_quote_payload(
+                dex_name=dex_name,
+                best_base_out=best_base_out,
+                best_fee=best_fee,
+                best_rev_quote_out=best_rev_quote_out,
+                probe_quote=pm["probe_amt"],
+                is_stable_pair=pm["is_stable"],
+                quoter_v2=vm["quoter_v2"],
+                swap_router=vm["swap_router"],
+                adapter_addr=vm["adapter_addr"],
+                via_multicall3=True,
             )
-            virtual_quote_res = 8_000_000.0 if pm["is_stable"] else 10_000_000.0
-            if best_rev_quote_out is not None and best_rev_quote_out > 0:
-                expected_no_slip = pm["probe_amt"] * ((1.0 - fee_fraction) ** 2)
-                extra_slip = max(0.0, (expected_no_slip - best_rev_quote_out) / max(expected_no_slip, 1e-12))
-                if extra_slip > 0.002:
-                    virtual_quote_res = min(virtual_quote_res, max(pm["probe_amt"], pm["probe_amt"] / extra_slip))
-            virtual_base_res = virtual_quote_res / spot_price if spot_price > 0 else 1.0
-            buy_impact = calculate_price_impact(pm["probe_amt"], best_base_out, 1.0 / spot_price if spot_price > 0 else 0.0)
-            sell_impact = calculate_price_impact(best_base_out, best_base_out * sell_effective_price, spot_price)
-            adapter_addr = vm["adapter_addr"]
-            out_by_pair[pair_str][dex_name] = {
-                "dex": dex_name,
-                "spot_price": spot_price,
-                "buy_price": buy_effective_price,
-                "sell_price": sell_effective_price,
-                "base_reserve": virtual_base_res,
-                "quote_reserve": virtual_quote_res,
-                "buy_price_impact_pct": round(buy_impact, 3),
-                "sell_price_impact_pct": round(sell_impact, 3),
-                "fee_pct": fee_pct,
-                "fee_tier_bps": best_fee,
-                "is_v3": True,
-                "quoter_v2": vm["quoter_v2"],
-                "swap_router": vm["swap_router"],
-                "router": adapter_addr or vm["swap_router"],
-                "v3_adapter_configured": bool(adapter_addr),
-                "execution_status": "EXECUTABLE" if adapter_addr else "QUOTE_ONLY",
-                "source": "on-chain-rpc",
-                "via_multicall3": True,
-                "received_at": time.time(),
-            }
+
+    for pair_str in list(out_by_pair.keys()):
+        if out_by_pair[pair_str]:
+            out_by_pair[pair_str] = _filter_sane_live_pair_quotes(out_by_pair[pair_str], trading_mode=trading_mode)
 
     if pairs is None:
         return out_by_pair.get(target_pairs[0]) or None
@@ -1883,7 +2139,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
         trading_mode=trading_mode,
     )
     if isinstance(mc_quotes, dict) and len(mc_quotes) > 0:
-        return mc_quotes
+        return _filter_sane_live_pair_quotes(mc_quotes, trading_mode=trading_mode)
 
     quotes = {}
     _, chain_info = _resolve_chain_context(chain_id)
@@ -1918,7 +2174,7 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
             if not _is_expected_skip_error(exc):
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
 
-    return quotes
+    return _filter_sane_live_pair_quotes(quotes, trading_mode=trading_mode)
 
 
 # ============================================================

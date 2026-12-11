@@ -1480,6 +1480,11 @@ class Step5Tests(unittest.TestCase):
                 if fee_tier == 500:
                     return _pack_quoter_v2(4_997_500, sqrt_1to1, 1, 105_000)
                 return "0x"
+            if t_in == usdc_addr and t_out == usdt_addr:
+                sqrt_1to1 = int(math.sqrt(1.0) * (1 << 96))
+                if fee_tier == 500:
+                    return _pack_quoter_v2(4_995_000, sqrt_1to1, 1, 105_000)
+                return "0x"
             return "0x"
 
         with patch("dex_engine.eth_call", side_effect=_fake_quoter_weth_and_stable):
@@ -2167,6 +2172,138 @@ class Step5Tests(unittest.TestCase):
             self.assertEqual(q2["sell_dex"], "Uniswap_V3")
             self.assertEqual(s2["pair_mode"], "auto")
             self.assertEqual(s2["symbol"], "GMX/USDC")
+
+
+    def test_v3_liquidity_fee_cap_pendle_usdc_sanity_and_auto_best_executable_fallback(self):
+        """V3 pools with liquidity()==0, fee>3000bps, or reverted reverse quotes are rejected; PENDLE/USDC +865% triggers guard; Auto-Best selects valid EXECUTABLE pairs."""
+        import dex_engine
+        import arbitrage
+
+        arb = config.CHAIN_REGISTRY[42161]
+        pendle_addr = arb["tokens"]["PENDLE"]["address"].lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        cam_pool = "0x" + "b5" * 20
+        uni_pool = "0x" + "c6" * 20
+        cam_factory = arb["v3_protocols"]["Camelot_V3"]["factory"].lower()
+        uni_factory = arb["v3_protocols"]["Uniswap_V3"]["factory"].lower()
+        cam_quoter = arb["v3_protocols"]["Camelot_V3"]["quoter_v2"].lower()
+        uni_quoter = arb["v3_protocols"]["Uniswap_V3"]["quoter_v2"].lower()
+
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._V3_POOL_ADDR_CACHE.clear()
+
+        def _pad_addr(a: str) -> str:
+            return "0x" + a.lower().replace("0x", "").zfill(64)
+
+        def _fake_pendle_eth_call(to_addr, calldata, block="latest", chain_id=None):
+            t = str(to_addr or "").lower()
+            cd = str(calldata or "").lower()
+            if t == cam_factory and cd.startswith(dex_engine.SELECTOR_ALGEBRA_POOL_BY_PAIR):
+                return _pad_addr(cam_pool)
+            if t == uni_factory and cd.startswith(dex_engine.SELECTOR_V3_GET_POOL):
+                fee_hex = int(cd[-64:], 16)
+                return _pad_addr(uni_pool) if fee_hex == 3000 else ("0x" + "0" * 64)
+            if t == cam_pool and cd.startswith(dex_engine.SELECTOR_V3_POOL_LIQUIDITY):
+                # Reproduces live Arbitrum zero-liquidity Camelot PENDLE/USDC pool
+                return "0x" + "0" * 64
+            if t == uni_pool and cd.startswith(dex_engine.SELECTOR_V3_POOL_LIQUIDITY):
+                return "0x" + hex(36_007_192_078_600_136)[2:].zfill(64)
+            if t == cam_quoter:
+                # Even if Camelot quoter were reached, 1.5% (15000 bps) + empty reverse quote must fail
+                tok_in = "0x" + cd[10:74][-40:]
+                if tok_in == usdc_addr:
+                    return "0x" + hex(int(0.5512 * 1e18))[2:].zfill(64) + hex(15000)[2:].zfill(64)
+                return "0x"
+            if t == uni_quoter:
+                import math
+                # PENDLE (0x0c88..., 18 dec) < USDC (0xaf88..., 6 dec) => price = 0.908 USDC/PENDLE
+                sqrt_pendle = int(math.sqrt(0.908 * (10 ** (6 - 18))) * (1 << 96))
+                tok_in = "0x" + cd[10:74][-40:]
+                if tok_in == usdc_addr:
+                    return "0x" + hex(int((5.0 / 0.908) * 1e18))[2:].zfill(64) + hex(sqrt_pendle)[2:].zfill(64) + hex(1)[2:].zfill(64) + hex(110_000)[2:].zfill(64)
+                return "0x" + hex(int(4.97 * 1e6))[2:].zfill(64) + hex(sqrt_pendle)[2:].zfill(64) + hex(1)[2:].zfill(64) + hex(110_000)[2:].zfill(64)
+            return "0x"
+
+        # 1. Camelot V3 zero-liquidity / 15000 bps / empty-reverse pool is rejected, while Uniswap V3 succeeds
+        with patch("dex_engine.eth_call", side_effect=_fake_pendle_eth_call):
+            with self.assertRaises(RuntimeError):
+                dex_engine.fetch_v3_quote("Camelot_V3", 5.0, "PENDLE", "USDC", chain_id=42161, trading_mode="LIVE")
+            q_uni = dex_engine.fetch_v3_quote("Uniswap_V3", 5.0, "PENDLE", "USDC", chain_id=42161, trading_mode="LIVE")
+        self.assertAlmostEqual(q_uni["spot_price"], 0.908, delta=0.05)
+        self.assertEqual(q_uni["fee_tier_bps"], 3000)
+
+        # Also reject excessive >3000 bps V3 fee tier & empty reverse quote even if factory wasn't queried
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._V3_POOL_ADDR_CACHE.clear()
+        def _fake_high_fee_quoter(to_addr, calldata, block="latest", chain_id=None):
+            t = str(to_addr or "").lower()
+            cd = str(calldata or "").lower()
+            if t == cam_quoter:
+                tok_in = "0x" + cd[10:74][-40:]
+                if tok_in == usdc_addr:
+                    return "0x" + hex(int(0.5512 * 1e18))[2:].zfill(64) + hex(15000)[2:].zfill(64)
+                return "0x"
+            return "0x"
+        with patch("dex_engine.eth_call", side_effect=_fake_high_fee_quoter):
+            with self.assertRaises(RuntimeError):
+                dex_engine.fetch_v3_quote("Camelot_V3", 5.0, "PENDLE", "USDC", chain_id=42161, trading_mode="LIVE")
+
+        # 2. Cross-DEX live outlier filter rejects distorted QUOTE_ONLY +865% quote against healthy EXECUTABLE reference
+        filtered_pendle = dex_engine._filter_sane_live_pair_quotes(
+            {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.908, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 8.935, "execution_status": "QUOTE_ONLY", "source": "on-chain-rpc"},
+            },
+            trading_mode="LIVE",
+        )
+        self.assertIn("Uniswap_V3", filtered_pendle)
+        self.assertNotIn("Camelot_V3", filtered_pendle)
+
+        # 3. Spread cap applies to PENDLE/USDC, ARB/USDC, GMX/USDC & Auto-Best skips QUOTE_ONLY/UNREALISTIC routes
+        self.assertTrue(arbitrage.is_spread_capped_pair("PENDLE/USDC"))
+        self.assertTrue(arbitrage.is_spread_capped_pair("ARB/USDC"))
+        self.assertTrue(arbitrage.is_spread_capped_pair("GMX/USDC"))
+
+        def fake_mixed_auto_quotes(amount_usdt, base_sym="WETH", quote_sym="USDC", chain_id=None, trading_mode=None):
+            pair = f"{base_sym}/{quote_sym}"
+            if pair == "PENDLE/USDC":
+                return {
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 0.908, "base_reserve": 500_000.0, "quote_reserve": 454_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": True, "execution_status": "QUOTE_ONLY", "source": "on-chain-rpc"},
+                    "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 8.935, "base_reserve": 500_000.0, "quote_reserve": 4_467_500.0, "fee_pct": 1.50, "fee_tier_bps": 15000, "is_v3": True, "execution_status": "QUOTE_ONLY", "source": "on-chain-rpc"},
+                }
+            if pair == "WETH/USDC":
+                return {
+                    "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 2100.0, "base_reserve": 2000.0, "quote_reserve": 4_200_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 2124.0, "base_reserve": 2000.0, "quote_reserve": 4_248_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            return {
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1.0000, "base_reserve": 1_000_000.0, "quote_reserve": 1_000_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1.0005, "base_reserve": 1_000_000.0, "quote_reserve": 1_000_500.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+
+        client, hdrs = self._login_client(self.uid1, "alice_step5")
+        client.post("/api/settings", json={"chain_id": 42161, "trading_mode": "LIVE", "trade_amount": 5.0}, headers=hdrs)
+        client.post("/api/pair/switch", json={"symbol": "AUTO", "chain_id": 42161}, headers=hdrs)
+        arbitrage._MARKET_CACHE.clear()
+        with patch("arbitrage.get_all_dex_quotes", side_effect=fake_mixed_auto_quotes), \
+             patch("dex_engine.get_all_dex_quotes", side_effect=fake_mixed_auto_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value={"gas_price_gwei": 0.023, "gas_cost_usd": 0.012, "l2_gas_cost_usd": 0.012, "l1_fee_usd": 0.001, "is_gas_acceptable": True}), \
+             patch("config.is_v3_adapter_configured", return_value=False):
+            pendle_eval = arbitrage._evaluate_single_pair(
+                "PENDLE", "USDC", "PENDLE/USDC", 5.0, 42161, "arbitrum", "Arbitrum One", "LIVE", "LIVE"
+            )
+            self.assertTrue(pendle_eval["best_route"]["unrealistic_spread_guard"])
+            self.assertFalse(pendle_eval["is_profitable"])
+            self.assertEqual(pendle_eval["best_route"]["execution_status"], "QUOTE_ONLY")
+
+            mkt_auto = client.get("/api/market?chain_id=42161&symbol=AUTO").get_json()
+            ap_auto = client.get("/api/market/all-pairs?chain_id=42161&trade_amount=5").get_json()
+            self.assertEqual(mkt_auto["symbol"], "WETH/USDC")
+            self.assertEqual(mkt_auto["data"]["best_route"]["execution_status"], "EXECUTABLE")
+            self.assertEqual(mkt_auto["data"]["best_route"]["buy_dex"], "Uniswap_V2")
+            self.assertEqual(mkt_auto["data"]["best_route"]["sell_dex"], "SushiSwap_V2")
+            self.assertEqual(ap_auto["active_symbol"], "WETH/USDC")
+            self.assertEqual(ap_auto["best_pair"]["execution_status"], "EXECUTABLE")
 
 
 if __name__ == "__main__":

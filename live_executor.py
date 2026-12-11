@@ -738,10 +738,10 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                              f"On-chain router quote: {quoted_profit:+.4f} {quote_sym} before gas, need >= "
                              f"{min_profit_raw / 10 ** dec:.4f} (gas + margin). Spread gone / too thin. Nothing sent, no gas spent.", t)
 
-            # Unrealistic >5% blue-chip spread check right at execution re-quote
-            from arbitrage import is_bluechip_pair, get_max_realistic_spread_pct
+            # Unrealistic >5% spread cap right at execution re-quote
+            from arbitrage import is_spread_capped_pair, get_max_realistic_spread_pct
             pair_name_chk = f"{base_sym}/{quote_sym}"
-            if mode == "LIVE" and is_bluechip_pair(pair_name_chk) and amount_in_raw > 0:
+            if mode == "LIVE" and is_spread_capped_pair(pair_name_chk) and amount_in_raw > 0:
                 live_spread_pct = ((int(leg2_raw) - int(amount_in_raw)) / float(amount_in_raw)) * 100.0
                 if live_spread_pct > get_max_realistic_spread_pct():
                     return _fail(
