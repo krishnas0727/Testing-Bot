@@ -44,6 +44,9 @@ def get_connection():
     target_db = getattr(config, "DATABASE_NAME", DATABASE_NAME)
     conn = sqlite3.connect(target_db, timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     fk_status = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     if fk_status != 1:
@@ -59,6 +62,7 @@ def create_database():
     run_migration_v1(target_db)
     run_migration_v2(target_db)
     run_migration_v3(target_db)
+    ensure_spread_logs_table()
 
 
 def scrub_legacy_private_keys() -> int:
@@ -1456,6 +1460,321 @@ def authenticate_api_key(raw_key: str) -> Optional[Dict[str, Any]]:
             "key_prefix": row["key_prefix"],
             "scopes": scopes_list,
         }
+    finally:
+        conn.close()
+
+
+# ============================================================
+# 24/7 MAX SPREAD LOGS (86,400 ROLLING 1-SECOND SNAPSHOTS IN IST)
+# ============================================================
+
+MAX_SPREAD_LOGS_24H = 86400
+_SPREAD_LOGS_MAX_AGE_SEC = 86400
+
+
+def _get_ist_tz():
+    from datetime import timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo("Asia/Kolkata")
+    except Exception:
+        return timezone(timedelta(hours=5, minutes=30))
+
+
+def format_ist_timestamp(epoch_sec: Optional[float] = None) -> str:
+    """Format epoch seconds (or current UTC instant) in Indian Standard Time: YYYY-MM-DD HH:MM:SS IST."""
+    import time as _time
+    ts = float(epoch_sec if epoch_sec is not None else _time.time())
+    dt_ist = datetime.fromtimestamp(ts, tz=_get_ist_tz())
+    return dt_ist.strftime("%Y-%m-%d %H:%M:%S IST")
+
+
+def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
+    """Idempotently ensure the persistent 24/7 max-spread logs table (IST schema) and indexes exist."""
+    own_conn = conn is None
+    c = get_connection() if own_conn else conn
+    try:
+        cur = c.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS spread_logs_24h (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_ist TEXT NOT NULL,
+                epoch_sec INTEGER NOT NULL,
+                pair TEXT NOT NULL,
+                buy_dex TEXT NOT NULL,
+                sell_dex TEXT NOT NULL,
+                buy_price REAL NOT NULL,
+                sell_price REAL NOT NULL,
+                max_spread_pct REAL NOT NULL,
+                required_spread_pct REAL NOT NULL,
+                est_net_usdt REAL NOT NULL
+            )
+        """)
+        cols = {str(r["name"]) for r in cur.execute("PRAGMA table_info(spread_logs_24h)").fetchall()}
+        if "timestamp_ist" not in cols or "epoch_sec" not in cols or "timestamp_utc" in cols:
+            cur.execute("DROP TABLE IF EXISTS spread_logs_24h_new")
+            cur.execute("""
+                CREATE TABLE spread_logs_24h_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_ist TEXT NOT NULL,
+                    epoch_sec INTEGER NOT NULL,
+                    pair TEXT NOT NULL,
+                    buy_dex TEXT NOT NULL,
+                    sell_dex TEXT NOT NULL,
+                    buy_price REAL NOT NULL,
+                    sell_price REAL NOT NULL,
+                    max_spread_pct REAL NOT NULL,
+                    required_spread_pct REAL NOT NULL,
+                    est_net_usdt REAL NOT NULL
+                )
+            """)
+            old_rows = cur.execute("SELECT * FROM spread_logs_24h ORDER BY id ASC").fetchall()
+            for r in old_rows:
+                rd = dict(r)
+                ep = int(rd.get("epoch_sec") or int(float(rd.get("created_at_epoch") or 0)))
+                ts_ist = str(rd.get("timestamp_ist") or format_ist_timestamp(ep if ep > 0 else None))
+                cur.execute(
+                    """
+                    INSERT INTO spread_logs_24h_new (
+                        timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                        buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ts_ist,
+                        ep,
+                        str(rd.get("pair") or ""),
+                        str(rd.get("buy_dex") or ""),
+                        str(rd.get("sell_dex") or ""),
+                        float(rd.get("buy_price") or 0.0),
+                        float(rd.get("sell_price") or 0.0),
+                        float(rd.get("max_spread_pct") or 0.0),
+                        float(rd.get("required_spread_pct") or 0.0),
+                        float(rd.get("est_net_usdt") or 0.0),
+                    ),
+                )
+            cur.execute("DROP TABLE spread_logs_24h")
+            cur.execute("ALTER TABLE spread_logs_24h_new RENAME TO spread_logs_24h")
+
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_epoch_sec ON spread_logs_24h(epoch_sec)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_pair_id ON spread_logs_24h(pair, id DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ts_ist ON spread_logs_24h(timestamp_ist)")
+        if own_conn:
+            c.commit()
+    finally:
+        if own_conn:
+            c.close()
+
+
+def format_ist_date(epoch_sec: Optional[float] = None) -> str:
+    """Return current or epoch date string in IST: YYYY-MM-DD."""
+    import time as _time
+    ts = float(epoch_sec if epoch_sec is not None else _time.time())
+    return datetime.fromtimestamp(ts, tz=_get_ist_tz()).strftime("%Y-%m-%d")
+
+
+def record_spread_log_24h(
+    entry: Dict[str, Any],
+    *,
+    max_rows: Optional[int] = None,
+    max_age_sec: Optional[int] = None,
+) -> int:
+    """Persist one 1-second max-spread pair snapshot permanently in SQLite (IST timestamp, no pruning)."""
+    import time as _time
+
+    now_ep = int(entry.get("epoch_sec") if entry.get("epoch_sec") is not None else float(entry.get("created_at_epoch") or _time.time()))
+    ts_ist = str(entry.get("timestamp_ist") or format_ist_timestamp(now_ep))
+
+    conn = get_connection()
+    try:
+        ensure_spread_logs_table(conn)
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO spread_logs_24h (
+                timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ts_ist,
+                now_ep,
+                str(entry.get("pair") or ""),
+                str(entry.get("buy_dex") or ""),
+                str(entry.get("sell_dex") or ""),
+                float(entry.get("buy_price") or 0.0),
+                float(entry.get("sell_price") or 0.0),
+                float(entry.get("max_spread_pct") or 0.0),
+                float(entry.get("required_spread_pct") or 0.0),
+                float(entry.get("est_net_usdt") or 0.0),
+            ),
+        )
+        new_id = int(cur.lastrowid or 0)
+        conn.commit()
+        return new_id
+    finally:
+        conn.close()
+
+
+def get_spread_logs_24h(
+    limit: int = 200,
+    offset: int = 0,
+    pair: str = "ALL",
+) -> Dict[str, Any]:
+    """Return paginated permanent max-spread logs in IST, today's IST count, total count, and peak summary."""
+    lim = max(1, min(500, int(limit or 200)))
+    off = max(0, int(offset or 0))
+    pair_norm = str(pair or "ALL").strip()
+    filter_pair = bool(pair_norm and pair_norm.upper() != "ALL")
+    today_ist = format_ist_date()
+    today_prefix = f"{today_ist} %"
+
+    conn = get_connection()
+    try:
+        ensure_spread_logs_table(conn)
+        cur = conn.cursor()
+
+        cur.execute("SELECT COUNT(*) FROM spread_logs_24h")
+        total_count = int((cur.fetchone() or [0])[0] or 0)
+
+        cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE timestamp_ist LIKE ?", (today_prefix,))
+        today_count = int((cur.fetchone() or [0])[0] or 0)
+
+        if filter_pair:
+            cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE pair = ?", (pair_norm,))
+            filtered_count = int((cur.fetchone() or [0])[0] or 0)
+            cur.execute(
+                """
+                SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                FROM spread_logs_24h
+                WHERE pair = ?
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (pair_norm, lim, off),
+            )
+        else:
+            filtered_count = total_count
+            cur.execute(
+                """
+                SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                FROM spread_logs_24h
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (lim, off),
+            )
+
+        rows = [
+            {
+                "id": int(r["id"]),
+                "timestamp_ist": str(r["timestamp_ist"]),
+                "epoch_sec": int(r["epoch_sec"]),
+                "pair": str(r["pair"]),
+                "buy_dex": str(r["buy_dex"]),
+                "sell_dex": str(r["sell_dex"]),
+                "buy_price": float(r["buy_price"]),
+                "sell_price": float(r["sell_price"]),
+                "max_spread_pct": float(r["max_spread_pct"]),
+                "required_spread_pct": float(r["required_spread_pct"]),
+                "est_net_usdt": float(r["est_net_usdt"]),
+            }
+            for r in cur.fetchall()
+        ]
+
+        if filter_pair:
+            cur.execute(
+                """
+                SELECT pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
+                FROM spread_logs_24h
+                WHERE pair = ?
+                ORDER BY max_spread_pct DESC, id DESC
+                LIMIT 1
+                """,
+                (pair_norm,),
+            )
+        else:
+            cur.execute(
+                """
+                SELECT pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
+                FROM spread_logs_24h
+                ORDER BY max_spread_pct DESC, id DESC
+                LIMIT 1
+                """
+            )
+        peak_row = cur.fetchone()
+
+        return {
+            "logs": rows,
+            "total_count": total_count,
+            "today_count": today_count,
+            "today_ist_date": today_ist,
+            "filtered_count": filtered_count,
+            "max_rows": MAX_SPREAD_LOGS_24H,
+            "limit": lim,
+            "offset": off,
+            "pair": pair_norm if filter_pair else "ALL",
+            "peak_spread_pct": round(float(peak_row["max_spread_pct"]), 4) if peak_row else 0.0,
+            "peak_pair": str(peak_row["pair"]) if peak_row else "--",
+            "peak_buy_dex": str(peak_row["buy_dex"]) if peak_row else "",
+            "peak_sell_dex": str(peak_row["sell_dex"]) if peak_row else "",
+            "peak_required_spread_pct": round(float(peak_row["required_spread_pct"]), 4) if peak_row else 0.0,
+            "peak_est_net_usdt": round(float(peak_row["est_net_usdt"]), 4) if peak_row else 0.0,
+            "peak_timestamp_ist": str(peak_row["timestamp_ist"]) if peak_row else "",
+        }
+    finally:
+        conn.close()
+
+
+def query_spread_logs_for_export(
+    date_ist: Optional[str] = None,
+    pair: str = "ALL",
+) -> List[Dict[str, Any]]:
+    """Query all permanent spread log records ordered chronologically for CSV export."""
+    pair_norm = str(pair or "ALL").strip()
+    filter_pair = bool(pair_norm and pair_norm.upper() != "ALL")
+    date_norm = str(date_ist or "").strip()
+    filter_date = bool(date_norm and date_norm.lower() != "all")
+
+    clauses = []
+    params: List[Any] = []
+    if filter_date:
+        clauses.append("timestamp_ist LIKE ?")
+        params.append(f"{date_norm} %")
+    if filter_pair:
+        clauses.append("pair = ?")
+        params.append(pair_norm)
+
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    sql = (
+        "SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex, "
+        "buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt "
+        f"FROM spread_logs_24h {where_sql} ORDER BY id ASC"
+    )
+
+    conn = get_connection()
+    try:
+        ensure_spread_logs_table(conn)
+        cur = conn.cursor()
+        cur.execute(sql, tuple(params))
+        return [
+            {
+                "id": int(r["id"]),
+                "timestamp_ist": str(r["timestamp_ist"]),
+                "epoch_sec": int(r["epoch_sec"]),
+                "pair": str(r["pair"]),
+                "buy_dex": str(r["buy_dex"]),
+                "sell_dex": str(r["sell_dex"]),
+                "buy_price": float(r["buy_price"]),
+                "sell_price": float(r["sell_price"]),
+                "max_spread_pct": float(r["max_spread_pct"]),
+                "required_spread_pct": float(r["required_spread_pct"]),
+                "est_net_usdt": float(r["est_net_usdt"]),
+            }
+            for r in cur.fetchall()
+        ]
     finally:
         conn.close()
 

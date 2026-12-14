@@ -6,10 +6,15 @@ calculates dynamic on-chain gas costs in USD, and executes atomic smart contract
 """
 import time
 import math
+import threading
 from typing import Dict, Any, List, Optional, Tuple
 
 _MARKET_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _MARKET_CACHE_TTL = 0.55
+_IN_MEMORY_PAIR_QUOTES: Dict[Tuple[int, str], Dict[str, Dict[str, Any]]] = {}
+_EVENT_QUOTE_LOCK = threading.Lock()
+_EVENT_EXEC_LOCK = threading.Lock()
+_LAST_EVENT_EXEC_TS: Dict[Tuple[int, str], float] = {}
 
 import config
 from database import (
@@ -455,6 +460,11 @@ def _evaluate_single_pair(
             return None
 
     quotes_map = quotes if isinstance(quotes, dict) else {}
+    if quotes_map:
+        with _EVENT_QUOTE_LOCK:
+            existing_pair_q = dict(_IN_MEMORY_PAIR_QUOTES.get((chain_id_val, active_symbol)) or {})
+            existing_pair_q.update({k: dict(v) for k, v in quotes_map.items() if isinstance(v, dict)})
+            _IN_MEMORY_PAIR_QUOTES[(chain_id_val, active_symbol)] = existing_pair_q
     if len(quotes_map) < 2:
         reason_msg = router_reason if not is_routers_valid else f"No executable DEX route found for {active_symbol}."
         chain_routers_map = config.CHAIN_REGISTRY.get(chain_id_val, {}).get("routers", {})
@@ -2037,4 +2047,260 @@ def execute_real_trade(
             }, user_id=user_id)
 
     return result
+
+
+# ============================================================
+# EVENT-DRIVEN IN-MEMORY SPREAD CHECK & DISPATCH (MILLISECOND HOT PATH)
+# ============================================================
+
+def invalidate_market_cache(chain_id: Optional[int] = None, pair_str: Optional[str] = None) -> int:
+    """Evict stale _MARKET_CACHE entries immediately when an on-chain V3 Swap event arrives."""
+    removed = 0
+    cid_prefix = f"{int(chain_id)}_" if chain_id is not None else ""
+    for k in list(_MARKET_CACHE.keys()):
+        if cid_prefix and not k.startswith(cid_prefix):
+            continue
+        if pair_str and ("MULTI" not in k) and (pair_str not in k):
+            continue
+        _MARKET_CACHE.pop(k, None)
+        removed += 1
+    return removed
+
+
+def seed_in_memory_pair_quotes(
+    chain_id: int,
+    pair_str: str,
+    quotes_map: Dict[str, Dict[str, Any]],
+) -> None:
+    """Seed or merge per-DEX quotes into the in-memory book used by event-driven checks."""
+    if not pair_str or not isinstance(quotes_map, dict):
+        return
+    with _EVENT_QUOTE_LOCK:
+        cur = dict(_IN_MEMORY_PAIR_QUOTES.get((int(chain_id), str(pair_str))) or {})
+        cur.update({k: dict(v) for k, v in quotes_map.items() if isinstance(v, dict)})
+        _IN_MEMORY_PAIR_QUOTES[(int(chain_id), str(pair_str))] = cur
+
+
+def evaluate_swap_event_in_memory(
+    swap_event: Dict[str, Any],
+    trade_amount: Optional[float] = None,
+    trading_mode: str = "LIVE",
+    user_settings: Optional[Dict[str, Any]] = None,
+    base_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Immediately evaluate cross-DEX arbitrage spread in memory upon a V3 Swap event (0 RPC poll wait)."""
+    t_start = time.perf_counter()
+    if not isinstance(swap_event, dict):
+        return {"triggered": False, "reason": "INVALID_EVENT", "latency_ms": 0.0}
+
+    cid = int(swap_event.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    pair_str = str(swap_event.get("pair") or "").strip()
+    dex_name = str(swap_event.get("dex") or "").strip()
+    if not pair_str or "/" not in pair_str:
+        return {"triggered": False, "reason": "MISSING_PAIR", "latency_ms": 0.0}
+
+    invalidate_market_cache(chain_id=cid)
+    base_sym, quote_sym = pair_str.split("/", 1)
+    u_cfg = user_settings or {}
+    eff_amt = float(
+        trade_amount
+        if trade_amount is not None
+        else u_cfg.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))
+    )
+    eff_amt = max(eff_amt, float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)))
+    eff_amt = min(eff_amt, _resolve_user_max_trade_amount(u_cfg))
+
+    with _EVENT_QUOTE_LOCK:
+        merged_quotes: Dict[str, Dict[str, Any]] = dict(_IN_MEMORY_PAIR_QUOTES.get((cid, pair_str)) or {})
+    if isinstance(base_quotes, dict):
+        for k, v in base_quotes.items():
+            if isinstance(v, dict):
+                merged_quotes[k] = dict(v)
+
+    try:
+        from dex_engine import get_live_v3_swap_quotes
+        for k, v in get_live_v3_swap_quotes(pair_str, chain_id=cid).items():
+            if isinstance(v, dict):
+                merged_quotes[k] = dict(v)
+    except Exception:
+        pass
+
+    ev_quote = swap_event.get("quote")
+    if isinstance(ev_quote, dict) and dex_name:
+        merged_quotes[dex_name] = dict(ev_quote)
+
+    seed_in_memory_pair_quotes(cid, pair_str, merged_quotes)
+
+    if len(merged_quotes) < 2:
+        latency_ms = round((time.perf_counter() - t_start) * 1000.0, 3)
+        return {
+            "triggered": True,
+            "pair": pair_str,
+            "dex": dex_name,
+            "chain_id": cid,
+            "executable": False,
+            "reason": "INSUFFICIENT_QUOTES",
+            "quote_count": len(merged_quotes),
+            "latency_ms": latency_ms,
+            "best_route": None,
+        }
+
+    chain_entry = config.CHAIN_REGISTRY.get(cid, {})
+    is_valid, r_reason, _ = config.validate_chain_dex_routers(cid)
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    mode = str(trading_mode or global_mode).upper()
+    eth_ref = _resolve_eth_ref_price(cid) if "WETH" not in pair_str.upper() else None
+
+    eval_res = _evaluate_single_pair(
+        base_sym=base_sym.strip(),
+        quote_sym=quote_sym.strip(),
+        active_symbol=pair_str,
+        trade_amount=eff_amt,
+        chain_id_val=cid,
+        chain_name_val=chain_entry.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum")),
+        chain_label_val=chain_entry.get("label", "Arbitrum One"),
+        mode=mode,
+        global_mode=global_mode,
+        router_reason=r_reason,
+        is_routers_valid=is_valid,
+        eth_ref_price=eth_ref,
+        max_trade_amount=_resolve_user_max_trade_amount(u_cfg),
+        pre_fetched_quotes=merged_quotes,
+        user_settings=u_cfg,
+    )
+
+    best_route = (eval_res or {}).get("best_route") or {}
+    net_profit = float(best_route.get("net_profit_usdt", 0.0)) if best_route else 0.0
+    max_impact = float(best_route.get("max_price_impact_pct", 0.0)) if best_route else 0.0
+    min_net_req = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)) if mode in ("LIVE", "TESTNET") else float(getattr(config, "MIN_PROFIT_USDT", 0.005))
+    max_impact_cap = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
+
+    meets_profit = bool(best_route) and bool(best_route.get("is_profitable")) and (net_profit >= min_net_req)
+    meets_impact = bool(best_route) and (max_impact <= max_impact_cap)
+    is_exec = (
+        bool(eval_res)
+        and meets_profit
+        and meets_impact
+        and not bool(best_route.get("unrealistic_spread_guard"))
+        and best_route.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+    )
+
+    ev_perf = swap_event.get("received_perf_ms")
+    total_latency_ms = (
+        round((time.perf_counter() * 1000.0) - float(ev_perf), 3)
+        if ev_perf
+        else round((time.perf_counter() - t_start) * 1000.0, 3)
+    )
+    return {
+        "triggered": True,
+        "pair": pair_str,
+        "dex": dex_name,
+        "chain_id": cid,
+        "executable": is_exec,
+        "meets_min_profit": meets_profit,
+        "meets_price_impact": meets_impact,
+        "net_profit_usdt": net_profit,
+        "max_price_impact_pct": max_impact,
+        "min_net_profit_required": min_net_req,
+        "max_price_impact_allowed": max_impact_cap,
+        "best_route": best_route or None,
+        "market_data": eval_res,
+        "latency_ms": max(0.0, total_latency_ms),
+    }
+
+
+def trigger_event_driven_arbitrage_check(
+    swap_event: Dict[str, Any],
+    auto_execute: bool = False,
+    user_id: int = 0,
+    trade_amount: Optional[float] = None,
+    trading_mode: str = "LIVE",
+    user_settings: Optional[Dict[str, Any]] = None,
+    base_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
+    min_pga_cooldown_sec: float = 0.125,
+) -> Dict[str, Any]:
+    """Handle an incoming WS Swap event: evaluate spread in-memory and optionally dispatch execution."""
+    check = evaluate_swap_event_in_memory(
+        swap_event,
+        trade_amount=trade_amount,
+        trading_mode=trading_mode,
+        user_settings=user_settings,
+        base_quotes=base_quotes,
+    )
+    if not check.get("triggered"):
+        return {**check, "executed": False}
+
+    best = check.get("best_route") or {}
+    if not best:
+        return {**check, "executed": False, "reason": check.get("reason", "NO_ROUTE")}
+    if best.get("unrealistic_spread_guard"):
+        return {**check, "executed": False, "reason": "UNREALISTIC_SPREAD_GUARD"}
+    if not check.get("meets_price_impact"):
+        return {**check, "executed": False, "reason": "PRICE_IMPACT_EXCEEDED"}
+    if not check.get("meets_min_profit"):
+        return {**check, "executed": False, "reason": "BELOW_LIVE_MIN_NET_PROFIT_USDT"}
+    if best.get("execution_status") == "QUOTE_ONLY":
+        return {**check, "executed": False, "reason": "QUOTE_ONLY"}
+
+    if not auto_execute:
+        return {**check, "executed": False, "reason": "EVALUATION_ONLY"}
+
+    u_cfg = user_settings or {}
+    if isinstance(user_id, int) and user_id > 0:
+        if bool(u_cfg.get("emergency_stop", True)):
+            return {**check, "executed": False, "reason": "EMERGENCY_STOP"}
+    elif getattr(config, "EMERGENCY_STOP", True):
+        return {**check, "executed": False, "reason": "EMERGENCY_STOP"}
+
+    cid = int(check["chain_id"])
+    pair_str = str(check["pair"])
+    with _EVENT_EXEC_LOCK:
+        now = time.monotonic()
+        last_ts = _LAST_EVENT_EXEC_TS.get((cid, pair_str), 0.0)
+        if min_pga_cooldown_sec > 0 and (now - last_ts) < min_pga_cooldown_sec:
+            return {**check, "executed": False, "reason": "PGA_CADENCE_COOLDOWN"}
+        _LAST_EVENT_EXEC_TS[(cid, pair_str)] = now
+
+    exec_res = execute_real_trade(
+        check["market_data"],
+        custom_amount=trade_amount,
+        is_manual=False,
+        user_id=user_id,
+    )
+    return {
+        **check,
+        "executed": bool(exec_res.get("success")),
+        "execution_result": exec_res,
+        "reason": exec_res.get("status", "DISPATCHED"),
+    }
+
+
+def start_event_driven_scanner(
+    chain_id: int = 42161,
+    auto_execute: bool = False,
+    user_id: int = 0,
+    trade_amount: Optional[float] = None,
+    trading_mode: str = "LIVE",
+    user_settings: Optional[Dict[str, Any]] = None,
+):
+    """Start the Arbitrum WS V3 Swap listener wired directly to trigger_event_driven_arbitrage_check."""
+    from dex_engine import start_arbitrum_swap_listener
+
+    def _on_swap(ev: Dict[str, Any]) -> None:
+        trigger_event_driven_arbitrage_check(
+            ev,
+            auto_execute=auto_execute,
+            user_id=user_id,
+            trade_amount=trade_amount,
+            trading_mode=trading_mode,
+            user_settings=user_settings,
+        )
+
+    return start_arbitrum_swap_listener(chain_id=chain_id, on_swap=_on_swap)
+
+
+def stop_event_driven_scanner(timeout: float = 2.0) -> None:
+    """Stop the event-driven Arbitrum WS V3 Swap listener cleanly."""
+    from dex_engine import stop_arbitrum_swap_listener
+    stop_arbitrum_swap_listener(timeout=timeout)
 

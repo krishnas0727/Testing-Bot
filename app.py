@@ -4,9 +4,11 @@ Connects the user interface to decentralized exchanges (Uniswap V2, SushiSwap V2
 via Web3 JSON-RPC. Completely eliminates all centralized exchange code, APIs,
 and credentials. Supports MOCK, TESTNET, and LIVE trading modes.
 """
+import csv
 import functools
 import hashlib
 import hmac
+import io
 import math
 import os
 import re
@@ -71,7 +73,7 @@ def load_and_sanitize_dotenv(dotenv_path: Optional[str] = None):
 
 load_and_sanitize_dotenv()
 
-from flask import Flask, jsonify, render_template, request, g
+from flask import Flask, Response, jsonify, render_template, request, g
 
 from auth import (
     authenticate_user,
@@ -1196,6 +1198,7 @@ def auth_me_api():
 @app.route("/prices")
 @app.route("/arbitrage")
 @app.route("/trades")
+@app.route("/spread-logs")
 @app.route("/settings")
 def index_page():
     return render_template("index.html")
@@ -3869,6 +3872,395 @@ _LIVE_SPREADS_CACHE_LOCK = threading.Lock()
 _LIVE_SPREADS_CACHE_TTL_SEC = 4.0
 
 
+def _compute_live_spread_rows(
+    target_cid: int = 42161,
+    scan_amt: float = 5.0,
+    uid: Optional[int] = None,
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], float]:
+    """Evaluate all 6 core Arbitrum pairs and return (rows, best_row, live_min_profit)."""
+    import arbitrage as _arbitrage_mod
+    analyze_fn = _arbitrage_mod.analyze_market if _arbitrage_mod.analyze_market is not analyze_market else analyze_market
+    live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+    default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+
+    def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
+        try:
+            mkt = analyze_fn(
+                custom_amount=scan_amt,
+                chain_id=target_cid,
+                user_id=uid,
+                symbol=pair_str,
+                trading_mode="LIVE",
+                scan_all_pairs=False,
+            )
+        except Exception:
+            mkt = None
+
+        mkt = mkt if isinstance(mkt, dict) else {}
+        br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
+        buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
+        sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
+        route_str = f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A"
+
+        spread_raw = br.get("spread_pct") if br.get("spread_pct") is not None else mkt.get("spread_pct", 0.0)
+        net_raw = br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else mkt.get("net_profit", 0.0)
+        spread_pct = float(spread_raw or 0.0)
+        net_profit_usdt = float(net_raw or 0.0)
+
+        gas_cost_usdt = float(br.get("gas_cost_usdt") if br.get("gas_cost_usdt") is not None else (mkt.get("gas_cost_usdt") or 0.0105))
+        if br.get("dex_fees_usdt") is not None:
+            dex_fees_usdt = float(br.get("dex_fees_usdt"))
+        else:
+            b_fee = br.get("buy_fee_pct")
+            s_fee = br.get("sell_fee_pct")
+            if b_fee is not None or s_fee is not None:
+                b_f = float(b_fee if b_fee is not None else default_fee_pct)
+                s_f = float(s_fee if s_fee is not None else default_fee_pct)
+                dex_fees_usdt = scan_amt * ((b_f + s_f) / 100.0)
+            else:
+                is_v3_pair = config.is_v3_dex(buy_dex, chain_id=target_cid) and config.is_v3_dex(sell_dex, chain_id=target_cid)
+                dex_fees_usdt = scan_amt * (0.0002 if is_v3_pair else 0.006)
+
+        break_even_pct = round(((dex_fees_usdt + gas_cost_usdt + live_min_profit) / max(scan_amt, 1e-6)) * 100.0, 4)
+        spread_gap_pct = round(spread_pct - break_even_pct, 4)
+        is_guarded = bool(br.get("unrealistic_spread_guard", False))
+        exec_status = str(br.get("execution_status") or "EXECUTABLE")
+
+        buy_price_raw = br.get("buy_price") if br.get("buy_price") is not None else mkt.get("buy_price")
+        sell_price_raw = br.get("sell_price") if br.get("sell_price") is not None else mkt.get("sell_price")
+        if (buy_price_raw is None or sell_price_raw is None) and isinstance(mkt.get("prices"), dict):
+            px_map = mkt["prices"]
+            if buy_price_raw is None and buy_dex in px_map:
+                buy_price_raw = px_map.get(buy_dex)
+            if sell_price_raw is None and sell_dex in px_map:
+                sell_price_raw = px_map.get(sell_dex)
+        buy_price_val = float(buy_price_raw or 0.0)
+        sell_price_val = float(sell_price_raw or 0.0)
+        price_dec = 4 if ((buy_price_val > 0 and buy_price_val < 10.0) or (sell_price_val > 0 and sell_price_val < 10.0) or pair_str == "USDC/USDT") else 2
+
+        if not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit:
+            row_status = "EXECUTE READY"
+        elif spread_pct >= break_even_pct and net_profit_usdt <= 0.0:
+            row_status = "ILLIQUID"
+        elif not is_guarded and net_profit_usdt > -0.05 and (spread_gap_pct >= -0.10 or spread_pct >= 0.20):
+            row_status = "NEAR"
+        else:
+            row_status = "WAITING"
+
+        return {
+            "pair": pair_str,
+            "route": route_str,
+            "buy_dex": buy_dex,
+            "sell_dex": sell_dex,
+            "buy_price": round(buy_price_val, price_dec),
+            "sell_price": round(sell_price_val, price_dec),
+            "price_decimals": price_dec,
+            "spread_pct": round(spread_pct, 4),
+            "break_even_pct": break_even_pct,
+            "spread_gap_pct": spread_gap_pct,
+            "net_profit_usdt": round(net_profit_usdt, 4),
+            "status": row_status,
+            "execution_status": exec_status,
+            "unrealistic_spread_guard": is_guarded,
+            "gas_cost_usdt": round(gas_cost_usdt, 4),
+            "dex_fees_usdt": round(dex_fees_usdt, 4),
+            "is_best": False,
+        }
+
+    with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
+        rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
+
+    best_row = None
+    if rows:
+        def _best_pair_rank_key(r: Dict[str, Any]) -> Tuple[int, int, int, float, float]:
+            st = str(r.get("status") or "WAITING")
+            valid_route = 1 if (not r.get("unrealistic_spread_guard") and r.get("route") != "N/A") else 0
+            spread_val = float(r.get("spread_pct") or 0.0)
+            be_val = float(r.get("break_even_pct") or 0.0)
+            net_val = float(r.get("net_profit_usdt") or 0.0)
+            exec_ok = (r.get("execution_status") == "EXECUTABLE")
+            is_liquid = 1 if (valid_route and st != "ILLIQUID" and net_val > -0.05) else 0
+            is_tier1 = 1 if (is_liquid and exec_ok and st == "EXECUTE READY" and spread_val >= be_val and net_val >= live_min_profit) else 0
+            if is_tier1:
+                return (2, 1, 1, net_val, spread_val)
+            if is_liquid:
+                gap_to_be = be_val - spread_val
+                is_near = 1 if (st == "NEAR" or gap_to_be <= 0.10) else 0
+                return (1, is_near, valid_route, -gap_to_be, spread_val)
+            return (0, valid_route, 0, spread_val, net_val)
+
+        best_row = max(rows, key=_best_pair_rank_key)
+    update_latest_live_quotes(rows, chain_id=target_cid, trade_amount=scan_amt)
+    return rows, best_row, live_min_profit
+
+
+LATEST_LIVE_QUOTES_LOCK = threading.Lock()
+LATEST_LIVE_QUOTES: Dict[str, Any] = {
+    "chain_id": 42161,
+    "trade_amount": 5.0,
+    "rows": [],
+    "max_row": None,
+    "updated_at_epoch": 0.0,
+}
+
+
+def clear_latest_live_quotes() -> None:
+    """Reset in-memory live quote cache used by the 1-second spread logger."""
+    with LATEST_LIVE_QUOTES_LOCK:
+        LATEST_LIVE_QUOTES.update({
+            "chain_id": 42161,
+            "trade_amount": 5.0,
+            "rows": [],
+            "max_row": None,
+            "updated_at_epoch": 0.0,
+        })
+
+
+def update_latest_live_quotes(
+    rows: List[Dict[str, Any]],
+    chain_id: int = 42161,
+    trade_amount: float = 5.0,
+) -> Optional[Dict[str, Any]]:
+    """Update thread-safe LATEST_LIVE_QUOTES snapshot with max-spread pair from latest async scan."""
+    valid_rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("route") != "N/A" and not r.get("unrealistic_spread_guard")]
+    if not valid_rows:
+        valid_rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("route") != "N/A"]
+    max_row = (
+        max(
+            valid_rows,
+            key=lambda r: (
+                float(r.get("spread_pct") or 0.0),
+                float(r.get("net_profit_usdt") or -999.0),
+            ),
+        )
+        if valid_rows
+        else None
+    )
+    with LATEST_LIVE_QUOTES_LOCK:
+        LATEST_LIVE_QUOTES["chain_id"] = int(chain_id)
+        LATEST_LIVE_QUOTES["trade_amount"] = float(trade_amount)
+        if rows:
+            LATEST_LIVE_QUOTES["rows"] = [dict(r) for r in rows if isinstance(r, dict)]
+        if max_row is not None:
+            LATEST_LIVE_QUOTES["max_row"] = dict(max_row)
+            LATEST_LIVE_QUOTES["updated_at_epoch"] = time.time()
+    return dict(max_row) if max_row else None
+
+
+_SPREAD_LOGS_CSV_LOCK = threading.Lock()
+SPREAD_LOG_CSV_FIELDS = (
+    "id",
+    "timestamp_ist",
+    "epoch_sec",
+    "pair",
+    "buy_dex",
+    "sell_dex",
+    "buy_price",
+    "sell_price",
+    "max_spread_pct",
+    "required_spread_pct",
+    "est_net_usdt",
+)
+
+
+def get_spread_logs_dir() -> str:
+    """Return directory path for permanent daily IST CSV spread logs."""
+    custom_dir = getattr(config, "SPREAD_LOGS_DIR", "")
+    if isinstance(custom_dir, str) and custom_dir.strip():
+        return custom_dir.strip()
+    base_dir = getattr(config, "BASE_DIR", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_dir, "logs")
+
+
+def append_spread_log_csv(entry: Dict[str, Any], logs_dir: Optional[str] = None) -> str:
+    """Append one 1-second IST spread log row to logs/spread_logs_YYYY-MM-DD.csv and flush."""
+    ts_ist = str(entry.get("timestamp_ist") or "")
+    if len(ts_ist) >= 10 and ts_ist[4] == "-" and ts_ist[7] == "-":
+        ist_date = ts_ist[:10]
+    else:
+        ist_date = database.format_ist_date(entry.get("epoch_sec"))
+
+    target_dir = logs_dir or get_spread_logs_dir()
+    os.makedirs(target_dir, exist_ok=True)
+    csv_path = os.path.join(target_dir, f"spread_logs_{ist_date}.csv")
+
+    row_vals = [
+        int(entry.get("id") or 0),
+        ts_ist,
+        int(entry.get("epoch_sec") or 0),
+        str(entry.get("pair") or ""),
+        str(entry.get("buy_dex") or ""),
+        str(entry.get("sell_dex") or ""),
+        float(entry.get("buy_price") or 0.0),
+        float(entry.get("sell_price") or 0.0),
+        float(entry.get("max_spread_pct") or 0.0),
+        float(entry.get("required_spread_pct") or 0.0),
+        float(entry.get("est_net_usdt") or 0.0),
+    ]
+    with _SPREAD_LOGS_CSV_LOCK:
+        need_header = (not os.path.exists(csv_path)) or (os.path.getsize(csv_path) == 0)
+        with open(csv_path, "a", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            if need_header:
+                writer.writerow(list(SPREAD_LOG_CSV_FIELDS))
+            writer.writerow(row_vals)
+            fh.flush()
+    return csv_path
+
+
+def write_spread_log_tick_from_memory(tick_epoch: Optional[int] = None) -> Dict[str, Any]:
+    """Perform an instant (<2ms) in-memory read of LATEST_LIVE_QUOTES and save permanently to SQLite + CSV."""
+    epoch_sec = int(tick_epoch if tick_epoch is not None else time.time())
+    ts_ist = database.format_ist_timestamp(epoch_sec)
+
+    with LATEST_LIVE_QUOTES_LOCK:
+        max_row = dict(LATEST_LIVE_QUOTES["max_row"]) if isinstance(LATEST_LIVE_QUOTES.get("max_row"), dict) else None
+
+    if max_row:
+        entry = {
+            "timestamp_ist": ts_ist,
+            "epoch_sec": epoch_sec,
+            "pair": str(max_row.get("pair") or "WARMING_UP"),
+            "buy_dex": str(max_row.get("buy_dex") or ""),
+            "sell_dex": str(max_row.get("sell_dex") or ""),
+            "buy_price": float(max_row.get("buy_price") or 0.0),
+            "sell_price": float(max_row.get("sell_price") or 0.0),
+            "max_spread_pct": float(max_row.get("spread_pct") or 0.0),
+            "required_spread_pct": float(max_row.get("break_even_pct") or 0.0),
+            "est_net_usdt": float(max_row.get("net_profit_usdt") or 0.0),
+        }
+    else:
+        entry = {
+            "timestamp_ist": ts_ist,
+            "epoch_sec": epoch_sec,
+            "pair": "WARMING_UP",
+            "buy_dex": "WARMING_UP",
+            "sell_dex": "WARMING_UP",
+            "buy_price": 0.0,
+            "sell_price": 0.0,
+            "max_spread_pct": 0.0,
+            "required_spread_pct": 0.0,
+            "est_net_usdt": 0.0,
+        }
+
+    row_id = database.record_spread_log_24h(entry)
+    saved = {"id": row_id, **entry}
+    try:
+        saved["csv_path"] = append_spread_log_csv(saved)
+    except Exception:
+        pass
+    return saved
+
+
+def collect_max_spread_log_tick(
+    chain_id: int = 42161,
+    trade_amount: float = 5.0,
+    tick_epoch: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Refresh LATEST_LIVE_QUOTES across all 6 core Arbitrum pairs and record max-spread tick in IST."""
+    rows, _, _ = _compute_live_spread_rows(target_cid=chain_id, scan_amt=trade_amount, uid=None)
+    if not any(isinstance(r, dict) and r.get("route") != "N/A" for r in (rows or [])):
+        return None
+    return write_spread_log_tick_from_memory(tick_epoch=tick_epoch)
+
+
+_spread_collector_thread: Optional[threading.Thread] = None
+_quote_refresh_thread: Optional[threading.Thread] = None
+_spread_collector_lock = threading.Lock()
+_stop_spread_collector_event = threading.Event()
+
+
+def start_background_quote_refresher(
+    chain_id: int = 42161,
+    trade_amount: float = 5.0,
+    interval_sec: float = 2.0,
+) -> bool:
+    """Run RPC/Multicall3 quote fetching asynchronously so it never blocks the 1-second SQLite logger."""
+    global _quote_refresh_thread
+    with _spread_collector_lock:
+        if _quote_refresh_thread is not None and _quote_refresh_thread.is_alive():
+            return False
+
+        def _refresh_loop() -> None:
+            while not _stop_spread_collector_event.is_set():
+                try:
+                    _compute_live_spread_rows(target_cid=chain_id, scan_amt=trade_amount, uid=None)
+                except Exception:
+                    pass
+                if _stop_spread_collector_event.wait(max(0.5, float(interval_sec))):
+                    break
+
+        qt = threading.Thread(target=_refresh_loop, daemon=True, name="AsyncQuoteRefreshWorker")
+        _quote_refresh_thread = qt
+        qt.start()
+        return True
+
+
+def stop_background_quote_refresher(timeout: float = 2.0) -> bool:
+    """Stop the async quote refresh worker cleanly."""
+    global _quote_refresh_thread
+    _stop_spread_collector_event.set()
+    with _spread_collector_lock:
+        qt = _quote_refresh_thread
+    if qt is not None and qt.is_alive():
+        qt.join(timeout=timeout)
+    with _spread_collector_lock:
+        _quote_refresh_thread = None
+    return True
+
+
+def start_background_spread_collector(with_quote_refresh: bool = True) -> bool:
+    """Start wall-clock aligned 1.0s SQLite spread logger (reads LATEST_LIVE_QUOTES with zero RPC blocking)."""
+    global _spread_collector_thread
+    with _spread_collector_lock:
+        if _spread_collector_thread is not None and _spread_collector_thread.is_alive():
+            return False
+        _stop_spread_collector_event.clear()
+
+        def _collector_loop() -> None:
+            next_sec = float(math.floor(time.time()) + 1)
+            while not _stop_spread_collector_event.is_set():
+                delay = max(0.0, next_sec - time.time())
+                if delay > 0 and _stop_spread_collector_event.wait(delay):
+                    break
+                if _stop_spread_collector_event.is_set():
+                    break
+                tick_ep = int(round(next_sec))
+                try:
+                    write_spread_log_tick_from_memory(tick_epoch=tick_ep)
+                except Exception:
+                    pass
+                next_sec += 1.0
+                if (time.time() - next_sec) > 5.0:
+                    next_sec = float(math.floor(time.time()) + 1)
+
+        t = threading.Thread(target=_collector_loop, daemon=True, name="SpreadLogs24hCollector")
+        _spread_collector_thread = t
+        t.start()
+
+    if with_quote_refresh:
+        start_background_quote_refresher()
+    return True
+
+
+def stop_background_spread_collector(timeout: float = 2.0) -> bool:
+    """Stop both the 1-second SQLite spread logger and async quote refresh thread cleanly."""
+    global _spread_collector_thread
+    _stop_spread_collector_event.set()
+    with _spread_collector_lock:
+        t = _spread_collector_thread
+    if t is not None and t.is_alive():
+        t.join(timeout=timeout)
+    stop_background_quote_refresher(timeout=timeout)
+    with _spread_collector_lock:
+        _spread_collector_thread = None
+    return True
+
+
+if "pytest" not in sys.modules:
+    start_background_spread_collector()
+
+
 @app.route("/api/live-spreads", methods=["GET"])
 def live_spreads_api():
     """Lightweight cached multi-pair spread comparison for Arbitrum One (chain_id=42161)."""
@@ -3898,105 +4290,11 @@ def live_spreads_api():
                 payload["cached"] = True
                 return jsonify(payload)
 
-        import arbitrage as _arbitrage_mod
-        analyze_fn = _arbitrage_mod.analyze_market if _arbitrage_mod.analyze_market is not analyze_market else analyze_market
-        live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", getattr(config, "MIN_PROFIT_USDT", 0.005)))
-        default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
-
-        def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
-            try:
-                mkt = analyze_fn(
-                    custom_amount=scan_amt,
-                    chain_id=target_cid,
-                    user_id=uid,
-                    symbol=pair_str,
-                    trading_mode="LIVE",
-                    scan_all_pairs=False,
-                )
-            except Exception:
-                mkt = None
-
-            mkt = mkt if isinstance(mkt, dict) else {}
-            br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
-            buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
-            sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
-            route_str = f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A"
-
-            spread_raw = br.get("spread_pct") if br.get("spread_pct") is not None else mkt.get("spread_pct", 0.0)
-            net_raw = br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else mkt.get("net_profit", 0.0)
-            spread_pct = float(spread_raw or 0.0)
-            net_profit_usdt = float(net_raw or 0.0)
-
-            gas_cost_usdt = float(br.get("gas_cost_usdt") if br.get("gas_cost_usdt") is not None else (mkt.get("gas_cost_usdt") or 0.0105))
-            if br.get("dex_fees_usdt") is not None:
-                dex_fees_usdt = float(br.get("dex_fees_usdt"))
-            else:
-                b_fee = br.get("buy_fee_pct")
-                s_fee = br.get("sell_fee_pct")
-                if b_fee is not None or s_fee is not None:
-                    b_f = float(b_fee if b_fee is not None else default_fee_pct)
-                    s_f = float(s_fee if s_fee is not None else default_fee_pct)
-                    dex_fees_usdt = scan_amt * ((b_f + s_f) / 100.0)
-                else:
-                    is_v3_pair = config.is_v3_dex(buy_dex, chain_id=target_cid) and config.is_v3_dex(sell_dex, chain_id=target_cid)
-                    dex_fees_usdt = scan_amt * (0.0002 if is_v3_pair else 0.006)
-
-            break_even_pct = round(((dex_fees_usdt + gas_cost_usdt) / max(scan_amt, 1e-6)) * 100.0, 4)
-            is_guarded = bool(br.get("unrealistic_spread_guard", False))
-            exec_status = str(br.get("execution_status") or "EXECUTABLE")
-
-            buy_price_raw = br.get("buy_price") if br.get("buy_price") is not None else mkt.get("buy_price")
-            sell_price_raw = br.get("sell_price") if br.get("sell_price") is not None else mkt.get("sell_price")
-            if (buy_price_raw is None or sell_price_raw is None) and isinstance(mkt.get("prices"), dict):
-                px_map = mkt["prices"]
-                if buy_price_raw is None and buy_dex in px_map:
-                    buy_price_raw = px_map.get(buy_dex)
-                if sell_price_raw is None and sell_dex in px_map:
-                    sell_price_raw = px_map.get(sell_dex)
-            buy_price_val = float(buy_price_raw or 0.0)
-            sell_price_val = float(sell_price_raw or 0.0)
-            price_dec = 4 if ((buy_price_val > 0 and buy_price_val < 10.0) or (sell_price_val > 0 and sell_price_val < 10.0) or pair_str == "USDC/USDT") else 2
-
-            if not is_guarded and exec_status == "EXECUTABLE" and net_profit_usdt >= live_min_profit:
-                row_status = "EXECUTE READY"
-            elif not is_guarded and spread_pct >= 0.20:
-                row_status = "NEAR"
-            else:
-                row_status = "WAITING"
-
-            return {
-                "pair": pair_str,
-                "route": route_str,
-                "buy_dex": buy_dex,
-                "sell_dex": sell_dex,
-                "buy_price": round(buy_price_val, price_dec),
-                "sell_price": round(sell_price_val, price_dec),
-                "price_decimals": price_dec,
-                "spread_pct": round(spread_pct, 4),
-                "net_profit_usdt": round(net_profit_usdt, 4),
-                "break_even_pct": break_even_pct,
-                "status": row_status,
-                "execution_status": exec_status,
-                "unrealistic_spread_guard": is_guarded,
-                "gas_cost_usdt": round(gas_cost_usdt, 4),
-                "dex_fees_usdt": round(dex_fees_usdt, 4),
-                "is_best": False,
-            }
-
-        with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
-            rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
-
-        best_row = None
-        if rows:
-            best_row = max(
-                rows,
-                key=lambda r: (
-                    1 if (not r.get("unrealistic_spread_guard") and r.get("execution_status") == "EXECUTABLE") else 0,
-                    1 if r.get("route") != "N/A" else 0,
-                    float(r.get("net_profit_usdt") or 0.0),
-                    float(r.get("spread_pct") or 0.0),
-                ),
-            )
+        rows, best_row, live_min_profit = _compute_live_spread_rows(
+            target_cid=target_cid,
+            scan_amt=scan_amt,
+            uid=uid,
+        )
         best_pair_name = best_row["pair"] if best_row else _LIVE_SPREADS_PAIRS[0]
         for r in rows:
             r["is_best"] = (r["pair"] == best_pair_name)
@@ -4021,6 +4319,72 @@ def live_spreads_api():
                 "payload": payload,
             }
         return jsonify(payload)
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+
+@app.route("/api/spread-logs", methods=["GET"])
+def spread_logs_api():
+    """Return paginated permanent max-spread logs in IST, today's IST count, and peak summary."""
+    try:
+        raw_limit = request.args.get("limit", "200")
+        raw_offset = request.args.get("offset", "0")
+        pair_filter = str(request.args.get("pair", "ALL") or "ALL").strip()
+        try:
+            limit_val = max(1, min(500, int(raw_limit)))
+        except (TypeError, ValueError):
+            limit_val = 200
+        try:
+            offset_val = max(0, int(raw_offset))
+        except (TypeError, ValueError):
+            offset_val = 0
+
+        res = database.get_spread_logs_24h(limit=limit_val, offset=offset_val, pair=pair_filter)
+        today_cnt = int(res.get("today_count", res["total_count"]))
+        return jsonify({
+            "success": True,
+            **res,
+            "today_label": f"{today_cnt:,} / {res['max_rows']:,} (1 log/sec)",
+            "capacity_label": f"{today_cnt:,} / {res['max_rows']:,} (1 log/sec)",
+            "total_permanent_records": res["total_count"],
+        })
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+
+@app.route("/api/spread-logs/export.csv", methods=["GET"])
+def spread_logs_export_csv_api():
+    """Stream permanent IST max-spread logs as a downloadable CSV file."""
+    try:
+        date_param = str(request.args.get("date", "all") or "all").strip()
+        pair_param = str(request.args.get("pair", "ALL") or "ALL").strip()
+        if date_param.lower() != "all" and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_param):
+            return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
+
+        rows = database.query_spread_logs_for_export(date_ist=date_param, pair=pair_param)
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(list(SPREAD_LOG_CSV_FIELDS))
+        for r in rows:
+            writer.writerow([
+                r["id"],
+                r["timestamp_ist"],
+                r["epoch_sec"],
+                r["pair"],
+                r["buy_dex"],
+                r["sell_dex"],
+                r["buy_price"],
+                r["sell_price"],
+                r["max_spread_pct"],
+                r["required_spread_pct"],
+                r["est_net_usdt"],
+            ])
+
+        return Response(
+            buf.getvalue(),
+            mimetype="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=spread_logs_IST.csv"},
+        )
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 

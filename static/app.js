@@ -1290,7 +1290,7 @@ document.addEventListener("click", (e) => {
 
 function handleInitialRoute() {
     const path = window.location.pathname.replace("/", "") || "dashboard";
-    const validTabs = ["dashboard", "prices", "arbitrage", "trades", "settings"];
+    const validTabs = ["dashboard", "prices", "arbitrage", "trades", "spread-logs", "settings"];
     const target = validTabs.includes(path) ? path : "dashboard";
     switchTab(null, target);
 }
@@ -1323,6 +1323,7 @@ function switchTab(event, tabName) {
         prices: { title: "DEX Pools & Liquidity Reserves", sub: "Live On-Chain Constant-Product Pool Reserves via Web3 JSON-RPC" },
         arbitrage: { title: "DEX-to-DEX Atomic Execution", sub: "Atomic Multi-Hop Arbitrage Execution via DexArbitrage.sol" },
         trades: { title: "On-Chain & Simulated Trade Audit Log", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
+        "spread-logs": { title: "24/7 Max Spread Logs", sub: "Rolling 86,400 One-Second Peak Spread Snapshots Across Arbitrum V3 Pairs" },
         settings: { title: "Web3 & Protocol Settings", sub: "Blockchain JSON-RPC Endpoints, Non-Custodial Wallet, and Execution Controls" },
     };
     if (titles[tabName]) {
@@ -1343,6 +1344,11 @@ function switchTab(event, tabName) {
     if (tabName === "trades") {
         loadTrades();
         loadExecutionLogs();
+    }
+    if (tabName === "spread-logs" && typeof startSpreadLogsPolling === "function") {
+        startSpreadLogsPolling();
+    } else if (typeof stopSpreadLogsPolling === "function") {
+        stopSpreadLogsPolling();
     }
     if (tabName === "settings") loadSettings();
 }
@@ -1619,10 +1625,17 @@ function renderLiveSpreadsTable() {
         const spreadNum = Number(row.spread_pct || 0);
         const netNum = Number(row.net_profit_usdt || 0);
         const beNum = Number(row.break_even_pct || 0);
+        const gapNum = (row.spread_gap_pct !== undefined && row.spread_gap_pct !== null)
+            ? Number(row.spread_gap_pct)
+            : (spreadNum - beNum);
         const statusStr = String(row.status || "WAITING");
-        const isGreen = statusStr === "EXECUTE READY" || spreadNum >= 0.33 || netNum >= 0.005;
-        const isAmber = !isGreen && (statusStr === "NEAR" || spreadNum >= 0.20);
+        const liveMinProfit = 0.005;
+        const isIlliquid = statusStr === "ILLIQUID" || (spreadNum >= beNum && netNum <= 0);
+        const displayStatus = isIlliquid ? "ILLIQUID" : statusStr;
+        const isGreen = !isIlliquid && statusStr === "EXECUTE READY" && spreadNum >= beNum && netNum >= liveMinProfit;
+        const isAmber = !isGreen && (isIlliquid || statusStr === "NEAR" || (netNum > -0.05 && gapNum >= -0.10));
         const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
+        const gapColor = isIlliquid ? "#f59e0b" : (gapNum >= 0 ? "#10b981" : (gapNum >= -0.10 ? "#f59e0b" : "#64748b"));
         const netColor = netNum >= 0.005 ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
         const badgeStyle = isGreen
             ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
@@ -1632,6 +1645,8 @@ function renderLiveSpreadsTable() {
         const netSign = netNum >= 0 ? "+" : "-";
         const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
         const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
+        const reqFormatted = `${beNum.toFixed(4)}%`;
+        const gapFormatted = `${gapNum >= 0 ? "+" : ""}${gapNum.toFixed(4)}%`;
 
         const isHighlighted = (pairEsc === highlightedPair);
         const rowStyle = isHighlighted
@@ -1641,14 +1656,20 @@ function renderLiveSpreadsTable() {
             ? ' <span class="badge badge-green" style="font-size:9px; margin-left:6px; padding:1px 6px;">AUTO-BEST</span>'
             : (isHighlighted ? ' <span class="badge badge-blue" style="font-size:9px; margin-left:6px; padding:1px 6px;">ACTIVE</span>' : "");
 
-        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
+        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Required: ${reqFormatted}, Gap: ${gapFormatted})">
             <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}${bestRowPill}</td>
-            <td class="num" style="color:#cbd5e1;">${buyPStr}</td>
-            <td class="num" style="color:#cbd5e1;">${sellPStr}</td>
             <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
-            <td class="num" style="font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
-            <td class="num" style="font-weight:700; color:${netColor};">${netFormatted}</td>
-            <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
+            <td class="num" style="font-family:var(--font-mono); color:#cbd5e1; line-height:1.35;">
+                <div><span style="color:#64748b; font-size:10px;">B:</span> ${buyPStr}</div>
+                <div><span style="color:#64748b; font-size:10px;">S:</span> ${sellPStr}</div>
+            </td>
+            <td class="num" style="font-weight:700; font-family:var(--font-mono); color:${spreadColor};">${spreadFormatted}</td>
+            <td class="num" style="font-family:var(--font-mono); line-height:1.35;">
+                <div style="font-weight:700; color:#cbd5e1;">${reqFormatted}</div>
+                <div style="font-size:10px; color:${gapColor};">Gap ${gapFormatted}</div>
+            </td>
+            <td class="num" style="font-weight:700; font-family:var(--font-mono); color:${netColor};">${netFormatted}</td>
+            <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${displayStatus}</span></td>
         </tr>`;
     }).join("");
 }
@@ -1729,6 +1750,9 @@ async function fetchLiveSpreads(force = false) {
             if (switched && typeof fetchUnifiedArbitrageQuote === "function") {
                 fetchUnifiedArbitrageQuote(true);
             }
+            if (switched && currentAuthUser && typeof fetchMarketData === "function") {
+                fetchMarketData(true);
+            }
         }
 
         syncActivePairIndicators();
@@ -1769,6 +1793,166 @@ function startPolling() {
     }
     if (!_liveSpreadsAgeTimer) {
         _liveSpreadsAgeTimer = setInterval(updateLiveSpreadsAgeLabel, 1000);
+    }
+}
+
+// ============================================================
+// 24/7 MAX SPREAD LOGS TAB (86,400 ROLLING SNAPSHOTS)
+// ============================================================
+const _SPREAD_LOGS_PAGE_SIZE = 100;
+let _spreadLogsOffset = 0;
+let _spreadLogsPair = "ALL";
+let _spreadLogsTotalFiltered = 0;
+let _spreadLogsPollingTimer = null;
+let _isFetchingSpreadLogs = false;
+
+function startSpreadLogsPolling() {
+    fetchSpreadLogs(true);
+    if (!_spreadLogsPollingTimer) {
+        _spreadLogsPollingTimer = setInterval(() => {
+            if (currentTab === "spread-logs") {
+                fetchSpreadLogs(false);
+            }
+        }, 2000);
+    }
+}
+
+function stopSpreadLogsPolling() {
+    if (_spreadLogsPollingTimer) {
+        clearInterval(_spreadLogsPollingTimer);
+        _spreadLogsPollingTimer = null;
+    }
+}
+
+function onSpreadLogsPairChange(pairVal) {
+    _spreadLogsPair = String(pairVal || "ALL").trim() || "ALL";
+    _spreadLogsOffset = 0;
+    fetchSpreadLogs(true);
+}
+
+function prevSpreadLogsPage() {
+    if (_spreadLogsOffset <= 0) return;
+    _spreadLogsOffset = Math.max(0, _spreadLogsOffset - _SPREAD_LOGS_PAGE_SIZE);
+    fetchSpreadLogs(true);
+}
+
+function nextSpreadLogsPage() {
+    if (_spreadLogsOffset + _SPREAD_LOGS_PAGE_SIZE >= _spreadLogsTotalFiltered) return;
+    _spreadLogsOffset += _SPREAD_LOGS_PAGE_SIZE;
+    fetchSpreadLogs(true);
+}
+
+function downloadSpreadLogsCsv() {
+    const pairParam = encodeURIComponent(_spreadLogsPair || "ALL");
+    const url = `/api/spread-logs/export.csv?date=all&pair=${pairParam}`;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "spread_logs_IST.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+}
+
+function renderSpreadLogsSummaryAndRows(data) {
+    const countEl = document.getElementById("spreadLogsCountBadge");
+    const totalPermEl = document.getElementById("spreadLogsTotalPermanent");
+    const peakSpreadEl = document.getElementById("spreadLogsPeakSpread");
+    const peakPairEl = document.getElementById("spreadLogsPeakPair");
+    const pageInfoEl = document.getElementById("spreadLogsPageInfo");
+    const prevBtn = document.getElementById("spreadLogsPrevBtn");
+    const nextBtn = document.getElementById("spreadLogsNextBtn");
+    const tbody = document.getElementById("spreadLogsTableBody");
+
+    const totalCount = Number(data.total_permanent_records !== undefined ? data.total_permanent_records : (data.total_count || 0));
+    const todayCount = Number(data.today_count !== undefined ? data.today_count : totalCount);
+    const maxRows = Number(data.max_rows || 86400);
+    const filteredCount = Number(data.filtered_count || 0);
+    _spreadLogsTotalFiltered = filteredCount;
+
+    if (countEl) {
+        countEl.innerText = data.today_label
+            ? String(data.today_label)
+            : `${todayCount.toLocaleString("en-US")} / ${maxRows.toLocaleString("en-US")} (1 log/sec)`;
+    }
+    if (totalPermEl) {
+        totalPermEl.innerText = totalCount.toLocaleString("en-US");
+    }
+    const peakSpread = Number(data.peak_spread_pct || 0);
+    if (peakSpreadEl) {
+        peakSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
+        peakSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8");
+    }
+    if (peakPairEl) {
+        peakPairEl.innerText = String(data.peak_pair || "--");
+    }
+
+    const logs = Array.isArray(data.logs) ? data.logs : [];
+    const startIdx = logs.length > 0 ? (_spreadLogsOffset + 1) : 0;
+    const endIdx = _spreadLogsOffset + logs.length;
+    if (pageInfoEl) {
+        pageInfoEl.innerText = `Showing ${startIdx}–${endIdx} of ${filteredCount.toLocaleString("en-US")} entries`;
+    }
+    if (prevBtn) prevBtn.disabled = (_spreadLogsOffset <= 0);
+    if (nextBtn) nextBtn.disabled = ((_spreadLogsOffset + logs.length) >= filteredCount);
+
+    if (!tbody) return;
+    if (logs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">No spread log snapshots recorded yet. Collector samples every 1 second.</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = logs.map(item => {
+        const tsEsc = String(item.timestamp_ist || item.timestamp_utc || "--").replace(/</g, "&lt;");
+        const pairEsc = String(item.pair || "--").replace(/</g, "&lt;");
+        const buyDex = String(item.buy_dex || "").replace(/</g, "&lt;");
+        const sellDex = String(item.sell_dex || "").replace(/</g, "&lt;");
+        const routeStr = (buyDex && sellDex) ? `${buyDex} -> ${sellDex}` : "N/A";
+        const buyP = Number(item.buy_price || 0);
+        const sellP = Number(item.sell_price || 0);
+        const pDec = ((buyP > 0 && buyP < 10) || pairEsc === "USDC/USDT") ? 4 : 2;
+        const buyPStr = buyP > 0 ? `$${buyP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
+        const sellPStr = sellP > 0 ? `$${sellP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
+        const maxSp = Number(item.max_spread_pct || 0);
+        const reqSp = Number(item.required_spread_pct || 0);
+        const estNet = Number(item.est_net_usdt || 0);
+        const isLogGreen = maxSp >= reqSp && estNet >= 0.005;
+        const isLogAmber = !isLogGreen && ((maxSp >= reqSp && estNet <= 0) || (estNet > -0.05 && (maxSp - reqSp) >= -0.10));
+        const spColor = isLogGreen ? "#10b981" : (isLogAmber ? "#f59e0b" : "#94a3b8");
+        const netColor = estNet >= 0.005 ? "#10b981" : (estNet > 0 ? "#34d399" : "#f87171");
+        const netSign = estNet >= 0 ? "+" : "-";
+        return `<tr>
+            <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${tsEsc}</td>
+            <td style="font-family:var(--font-mono); font-weight:700; color:#f8fafc;">${pairEsc}</td>
+            <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${routeStr}</td>
+            <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${buyPStr}</td>
+            <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${sellPStr}</td>
+            <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${spColor};">${maxSp >= 0 ? "+" : ""}${maxSp.toFixed(4)}%</td>
+            <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${reqSp.toFixed(4)}%</td>
+            <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${netColor};">${netSign}$${Math.abs(estNet).toFixed(4)}</td>
+        </tr>`;
+    }).join("");
+}
+
+async function fetchSpreadLogs(force = false) {
+    const tbody = document.getElementById("spreadLogsTableBody");
+    if (!tbody) return;
+    if (_isFetchingSpreadLogs && !force) return;
+    _isFetchingSpreadLogs = true;
+    try {
+        const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}`;
+        const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+        const data = await res.json();
+        if (!res.ok || !data || !data.success) {
+            const msg = (data && data.message) ? String(data.message).replace(/</g, "&lt;") : `HTTP ${res.status}`;
+            tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`;
+            return;
+        }
+        renderSpreadLogsSummaryAndRows(data);
+    } catch (err) {
+        const msg = (err && err.message) ? String(err.message).replace(/</g, "&lt;") : "Request failed";
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`;
+    } finally {
+        _isFetchingSpreadLogs = false;
     }
 }
 

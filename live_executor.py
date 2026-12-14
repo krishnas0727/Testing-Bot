@@ -150,10 +150,15 @@ _allowance_cache: Dict[tuple, tuple] = {}
 
 
 def reset_hot_wallet_caches() -> None:
-    """Clear in-memory hot-wallet nonce, gas fee, and allowance caches."""
+    """Clear in-memory hot-wallet nonce, gas fee, allowance, and dex_engine hot-path caches."""
     _nonce_cache.clear()
     _gas_fee_cache.clear()
     _allowance_cache.clear()
+    try:
+        import dex_engine
+        dex_engine.reset_hot_path_tx_cache()
+    except Exception:
+        pass
 
 
 def _await_receipt_fast(w3, tx_hash, timeout: float, poll_latency: float) -> Optional[Any]:
@@ -803,7 +808,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             f_gas = _pool.submit(lambda: arb.functions.executeArbitrage(params).estimate_gas({"from": acct.address}))
             f_nonce = None if use_cached_nonce else _pool.submit(lambda: w3.eth.get_transaction_count(acct.address, "pending"))
             f_block = None if use_cached_fee else _pool.submit(lambda: w3.eth.get_block("latest"))
-            f_tip = None if use_cached_fee else _pool.submit(_safe_tip, w3)
+            f_tip = None if (use_cached_fee or cid == 42161) else _pool.submit(_safe_tip, w3)
             f_wbal = _pool.submit(lambda: erc.functions.balanceOf(acct.address).call())
             f_cbal = _pool.submit(lambda: erc.functions.balanceOf(contract_addr).call())
             f_alw = None if use_cached_alw else _pool.submit(lambda: erc.functions.allowance(acct.address, contract_addr).call())
@@ -867,17 +872,24 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 return _fail("GAS_ESTIMATION_FAILED", f"eth_estimateGas reverted -> tx would fail. Nothing sent. Detail: {exc}", t)
             t["gas_sim"] = _now_ms() - t1
 
-            # ---- fees (cached or refreshed) -------------------------------------------------
+            # ---- fees (cached or refreshed; Arbitrum One uses configurable ARBITRUM_PRIORITY_FEE_GWEI) -------
+            import dex_engine as _dex_eng
+            hp_cache = _dex_eng.get_hot_path_tx_cache()
             if use_cached_fee:
                 _, base_fee, tip, max_fee = cached_fee_entry
             else:
                 block = f_block.result()
                 base_fee = int(block.get("baseFeePerGas", 0))
-                tip = int(f_tip.result())
-                max_tip = int(float(_cfg("LIVE_MAX_PRIORITY_GWEI", 0.05)) * 1e9)
-                tip = max(1, min(tip, max_tip))
+                if cid == 42161:
+                    tip = int(config.get_arbitrum_priority_fee_wei(cid))
+                else:
+                    tip = int(f_tip.result()) if f_tip is not None else _safe_tip(w3)
+                    max_tip = int(float(_cfg("LIVE_MAX_PRIORITY_GWEI", 0.05)) * 1e9)
+                    tip = max(1, min(tip, max_tip))
                 max_fee = int(base_fee * 2 + tip)
                 _gas_fee_cache[fee_k] = (now_cache_ts, base_fee, tip, max_fee)
+                if base_fee > 0:
+                    hp_cache.prime_base_fee(cid, base_fee)
 
             gwei = max_fee / 1e9
             max_gas_gwei = config.get_max_gas_price_gwei(user_settings)
@@ -929,14 +941,32 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             t["sign"] = _now_ms() - t2
             t["decision_to_ready"] = _now_ms() - t0
 
-            # ---- broadcast -------------------------------------------------------------------
+            # ---- broadcast (with automatic nonce-error reconciliation) -----------------------
             t3 = _now_ms()
             try:
                 tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
             except Exception as send_exc:
                 _nonce_cache.pop(nonce_k, None)
-                raise send_exc
+                if _dex_eng.is_nonce_error(send_exc):
+                    reconciled_nonce = hp_cache.reconcile_nonce_on_error(
+                        acct.address,
+                        chain_id=cid,
+                        fetch_fn=lambda a, _c: int(w3.eth.get_transaction_count(a, "pending")),
+                    )
+                    if reconciled_nonce is not None and int(reconciled_nonce) != tx_nonce:
+                        tx_nonce = int(reconciled_nonce)
+                        tx = arb.functions.executeArbitrage(params).build_transaction({
+                            "from": acct.address, "nonce": tx_nonce, "chainId": cid,
+                            "gas": gas_limit, "maxFeePerGas": max_fee, "maxPriorityFeePerGas": tip, "type": 2,
+                        })
+                        signed = acct.sign_transaction(tx)
+                        tx_hash = w3.eth.send_raw_transaction(signed.raw_transaction)
+                    else:
+                        raise send_exc
+                else:
+                    raise send_exc
             _nonce_cache[nonce_k] = (time.time(), tx_nonce + 1)
+            hp_cache.prime_nonce(acct.address, cid, tx_nonce + 1)
             t["broadcast"] = _now_ms() - t3
             t_sent_total = _now_ms() - t0
             sent_wall = time.time() * 1000.0

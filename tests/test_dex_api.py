@@ -1,4 +1,7 @@
 import json
+import os
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -571,10 +574,16 @@ class DEXApiTests(unittest.TestCase):
                     self.assertIn("spread_pct", row)
                     self.assertIn("net_profit_usdt", row)
                     self.assertIn("break_even_pct", row)
+                    self.assertIn("spread_gap_pct", row)
                     self.assertIn("status", row)
                     self.assertIn("->", row["route"])
                     self.assertGreater(row["buy_price"], 0.0)
                     self.assertGreater(row["sell_price"], 0.0)
+                    self.assertAlmostEqual(
+                        row["spread_gap_pct"],
+                        round(row["spread_pct"] - row["break_even_pct"], 4),
+                        places=4,
+                    )
 
                 self.assertEqual(rows["ARB/USDC"]["status"], "EXECUTE READY")
                 self.assertEqual(rows["USDC/USDT"]["status"], "EXECUTE READY")
@@ -608,8 +617,16 @@ class DEXApiTests(unittest.TestCase):
             self.assertIn("dashActivePairBadge", html_body)
             self.assertIn("liveSpreadChart", html_body)
             self.assertEqual(html_body.count("<canvas"), 1)
-            self.assertIn("Buy Price", html_body)
-            self.assertIn("Sell Price", html_body)
+            self.assertIn("Buy / Sell Price", html_body)
+            self.assertIn("Current Spread %", html_body)
+            self.assertIn("Required Spread %", html_body)
+            self.assertIn("nav-spread-logs", html_body)
+            self.assertIn("tab-spread-logs", html_body)
+            self.assertIn("spreadLogsTableBody", html_body)
+            self.assertIn("spreadLogsTotalPermanent", html_body)
+            self.assertIn("btnDownloadSpreadLogsCsv", html_body)
+            self.assertIn("Time (IST)", html_body)
+            self.assertIn("0 / 86,400 (1 log/sec)", html_body)
             self.assertNotIn("ticker-bar", html_body)
             self.assertNotIn("multiPairGrid", html_body)
             self.assertNotIn("dynamicPoolsGrid", html_body)
@@ -625,8 +642,182 @@ class DEXApiTests(unittest.TestCase):
             self.assertIn("Profit Target Threshold (0.33%)", js_body)
             self.assertIn("syncActivePairIndicators", js_body)
             self.assertIn("AUTO-BEST", js_body)
+            self.assertIn("fetchSpreadLogs", js_body)
         finally:
             app_mod._LIVE_SPREADS_CACHE.clear()
+
+    def test_spread_logs_24h_collector_cap_and_api(self):
+        """Verify permanent 1s IST retention in SQLite, daily CSV file creation, /api/spread-logs, and export.csv."""
+        import app as app_mod
+        import database
+
+        self.assertEqual(database.MAX_SPREAD_LOGS_24H, 86400)
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "spread_logs_test.db")), \
+             patch.object(config, "SPREAD_LOGS_DIR", os.path.join(tmpdir, "logs"), create=True):
+            database.create_database()
+            database.ensure_spread_logs_table()
+
+            # 1. Sample 1-second tick -> saved permanently in SQLite AND daily logs/spread_logs_YYYY-MM-DD.csv
+            sample_map = {
+                "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 0.2500, "sell_price": 0.2516, "spread_pct": 0.62, "net_profit_usdt": 0.018, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+                "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 3000.0, "sell_price": 3003.0, "spread_pct": 0.10, "net_profit_usdt": -0.005, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+                "WETH/USDT": {"buy_dex": "PancakeSwap_V3", "sell_dex": "Camelot_V3", "buy_price": 3001.0, "sell_price": 3002.0, "spread_pct": 0.03, "net_profit_usdt": -0.008, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+                "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0000, "sell_price": 1.0010, "spread_pct": 0.10, "net_profit_usdt": -0.004, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+                "GMX/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 25.00, "sell_price": 25.02, "spread_pct": 0.08, "net_profit_usdt": -0.006, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+                "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.507, "spread_pct": 0.20, "net_profit_usdt": 0.0005, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            }
+            with patch("arbitrage.analyze_market", side_effect=lambda **kw: {"token_pair": kw["symbol"], "best_route": dict(sample_map[kw["symbol"]], token_pair=kw["symbol"])}):
+                tick = app_mod.collect_max_spread_log_tick(chain_id=42161, trade_amount=5.0)
+            self.assertIsNotNone(tick)
+            self.assertEqual(tick["pair"], "ARB/USDC")
+            self.assertAlmostEqual(tick["max_spread_pct"], 0.62, places=4)
+            self.assertRegex(tick["timestamp_ist"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} IST$")
+            ist_day = tick["timestamp_ist"][:10]
+            daily_csv = os.path.join(tmpdir, "logs", f"spread_logs_{ist_day}.csv")
+            self.assertTrue(os.path.isfile(daily_csv))
+            csv_lines = open(daily_csv, encoding="utf-8").read().strip().splitlines()
+            self.assertEqual(len(csv_lines), 2)
+            self.assertIn("timestamp_ist", csv_lines[0])
+            self.assertIn("ARB/USDC", csv_lines[1])
+
+            # 2. Insert historical (2020-01-01) + 7 today rows -> ALL 9 rows retained permanently (zero pruning)
+            now_ep = int(time.time())
+            database.record_spread_log_24h({
+                "timestamp_ist": "2020-01-01 00:00:00 IST",
+                "epoch_sec": now_ep - 90000,
+                "pair": "WETH/USDC", "buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3",
+                "buy_price": 2000.0, "sell_price": 2020.0, "max_spread_pct": 1.0,
+                "required_spread_pct": 0.31, "est_net_usdt": 0.04,
+            })
+            for idx in range(7):
+                database.record_spread_log_24h({
+                    "epoch_sec": now_ep + idx,
+                    "pair": "WETH/USDC" if idx % 2 == 0 else "USDC/USDT",
+                    "buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3",
+                    "buy_price": 3000.0 + idx, "sell_price": 3006.0 + idx,
+                    "max_spread_pct": 0.20 + idx * 0.05,
+                    "required_spread_pct": 0.31,
+                    "est_net_usdt": -0.002 + idx * 0.002,
+                })
+
+            res_all = self.client.get("/api/spread-logs?limit=2&offset=0&pair=ALL")
+            self.assertEqual(res_all.status_code, 200)
+            d_all = res_all.get_json()
+            self.assertTrue(d_all["success"])
+            self.assertEqual(d_all["total_count"], 9)
+            self.assertEqual(d_all["total_permanent_records"], 9)
+            self.assertEqual(d_all["today_count"], 8)
+            self.assertEqual(d_all["today_label"], "8 / 86,400 (1 log/sec)")
+            self.assertEqual(len(d_all["logs"]), 2)
+            self.assertEqual(d_all["peak_pair"], "WETH/USDC")
+            self.assertAlmostEqual(d_all["peak_spread_pct"], 1.0, places=4)
+
+            # Pair filter + pagination
+            res_pair = self.client.get("/api/spread-logs?limit=10&offset=0&pair=USDC/USDT")
+            self.assertEqual(res_pair.status_code, 200)
+            d_pair = res_pair.get_json()
+            self.assertEqual(d_pair["pair"], "USDC/USDT")
+            self.assertTrue(all(r["pair"] == "USDC/USDT" for r in d_pair["logs"]))
+
+            # 3. Verify GET /api/spread-logs/export.csv (all + date filter + validation)
+            exp_all = self.client.get("/api/spread-logs/export.csv?date=all")
+            self.assertEqual(exp_all.status_code, 200)
+            self.assertEqual(exp_all.headers.get("Content-Disposition"), "attachment; filename=spread_logs_IST.csv")
+            exp_lines = exp_all.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(exp_lines), 10)  # 1 header + 9 permanent rows
+            self.assertTrue(exp_lines[0].startswith("id,timestamp_ist,epoch_sec,pair"))
+
+            exp_old = self.client.get("/api/spread-logs/export.csv?date=2020-01-01")
+            self.assertEqual(exp_old.status_code, 200)
+            exp_old_lines = exp_old.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(exp_old_lines), 2)
+            self.assertIn("2020-01-01 00:00:00 IST", exp_old_lines[1])
+
+            exp_bad = self.client.get("/api/spread-logs/export.csv?date=invalid-date")
+            self.assertEqual(exp_bad.status_code, 400)
+
+    def test_auto_best_pair_three_tier_near_selection_priority(self):
+        """Verify Auto-Best picks Tier 1 EXECUTE READY, else Tier 2 NEAR/closest break-even, else highest spread."""
+        import app as app_mod
+
+        app_mod._LIVE_SPREADS_CACHE.clear()
+        # No pair is EXECUTE READY; ARB/USDC has higher net (-$0.003 vs -$0.004) but larger gap to BE,
+        # while WETH/USDC is NEAR with smaller gap to break-even (0.31 - 0.26 = 0.05%).
+        near_map = {
+            "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 0.25, "sell_price": 0.2504, "spread_pct": 0.16, "net_profit_usdt": -0.003, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3007.8, "spread_pct": 0.26, "net_profit_usdt": -0.004, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 3000.0, "sell_price": 3000.6, "spread_pct": 0.02, "net_profit_usdt": -0.009, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0000, "sell_price": 1.0003, "spread_pct": 0.03, "net_profit_usdt": -0.002, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "buy_price": 7.00, "sell_price": 7.1652, "spread_pct": 2.36, "net_profit_usdt": -0.6924, "dex_fees_usdt": 0.0155, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.507, "spread_pct": 0.21, "net_profit_usdt": -0.007, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+        }
+        try:
+            with patch("arbitrage.analyze_market", side_effect=lambda **kw: {"token_pair": kw["symbol"], "best_route": dict(near_map[kw["symbol"]], token_pair=kw["symbol"])}):
+                res = self.client.get("/api/live-spreads")
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            rows_by_pair = {r["pair"]: r for r in data["rows"]}
+            self.assertEqual(rows_by_pair["GMX/USDC"]["status"], "ILLIQUID")
+            self.assertEqual(data["best_pair"], "WETH/USDC")
+            self.assertEqual(data["best_route"]["status"], "NEAR")
+            js_body = self.client.get("/static/app.js").get_data(as_text=True)
+            self.assertIn("isIlliquid", js_body)
+            self.assertIn('"ILLIQUID"', js_body)
+        finally:
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
+    def test_one_second_logger_decoupled_from_slow_rpc_records_consecutive_ticks(self):
+        """Start the 1s SQLite logger for >4s alongside a slow (3s) quote refresher and assert exact +1s IST ticks."""
+        import app as app_mod
+        import database
+
+        def _slow_analyze(**kwargs):
+            sym = kwargs.get("symbol")
+            time.sleep(2.5)  # Simulate slow multi-second RPC fetch
+            return {
+                "token_pair": sym,
+                "best_route": {
+                    "token_pair": sym,
+                    "buy_dex": "Uniswap_V3",
+                    "sell_dex": "PancakeSwap_V3",
+                    "buy_price": 0.2500,
+                    "sell_price": 0.2512,
+                    "spread_pct": 0.48 if sym == "ARB/USDC" else 0.05,
+                    "net_profit_usdt": 0.011 if sym == "ARB/USDC" else -0.008,
+                    "dex_fees_usdt": 0.001,
+                    "gas_cost_usdt": 0.0095,
+                    "execution_status": "EXECUTABLE",
+                },
+            }
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "spread_ticks_test.db")), \
+             patch.object(config, "SPREAD_LOGS_DIR", os.path.join(tmpdir, "logs"), create=True):
+            database.create_database()
+            database.ensure_spread_logs_table()
+            app_mod.clear_latest_live_quotes()
+            try:
+                with patch("arbitrage.analyze_market", side_effect=_slow_analyze):
+                    started = app_mod.start_background_spread_collector(with_quote_refresh=True)
+                    self.assertTrue(started)
+                    time.sleep(4.35)
+                    app_mod.stop_background_spread_collector(timeout=3.5)
+
+                res = database.get_spread_logs_24h(limit=50, offset=0, pair="ALL")
+                logs = list(reversed(res["logs"]))  # chronological order
+                self.assertGreaterEqual(len(logs), 4)
+                epochs = [int(r["epoch_sec"]) for r in logs]
+                diffs = [epochs[i + 1] - epochs[i] for i in range(len(epochs) - 1)]
+                self.assertEqual(diffs, [1] * len(diffs))
+                # Cold-start second writes WARMING_UP placeholder, then live max pair once async refresh lands
+                self.assertEqual(logs[0]["pair"], "WARMING_UP")
+                self.assertTrue(any(r["pair"] == "ARB/USDC" for r in logs))
+                for r in logs:
+                    self.assertRegex(r["timestamp_ist"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} IST$")
+            finally:
+                app_mod.stop_background_spread_collector(timeout=2.0)
+                app_mod.clear_latest_live_quotes()
 
 
 if __name__ == "__main__":

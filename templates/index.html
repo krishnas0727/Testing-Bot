@@ -74,6 +74,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
             <span>On-Chain Audit Log</span>
         </a>
+        <a href="/spread-logs" id="nav-spread-logs" class="nav-link" onclick="switchTab(event, 'spread-logs')">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
+            <span>24/7 Spread Logs</span>
+        </a>
         <a href="#treasury" id="nav-treasury" class="nav-link" onclick="event.preventDefault(); showTreasuryModal()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11M8 14v4M12 14v4M16 14v4"/></svg>
             <span>Treasury & Withdraw</span>
@@ -315,10 +319,10 @@
                     <thead>
                         <tr>
                             <th>Pair</th>
-                            <th class="num">Buy Price</th>
-                            <th class="num">Sell Price</th>
                             <th>Best V3 Route</th>
-                            <th class="num">Spread %</th>
+                            <th class="num" title="Buy Price / Sell Price">Buy / Sell Price</th>
+                            <th class="num">Current Spread %</th>
+                            <th class="num">Required Spread %</th>
                             <th class="num">Est. Net ($5)</th>
                             <th class="num">Status</th>
                         </tr>
@@ -813,6 +817,81 @@
     </div>
 
     <!-- =====================================================
+         TAB 4B: 24/7 MAX SPREAD LOGS (86,400 ROLLING)
+    ===================================================== -->
+    <div id="tab-spread-logs" class="tab-content">
+        <div class="panel">
+            <div class="panel-header" style="margin-bottom:14px; gap:10px; flex-wrap:wrap;">
+                <div>
+                    <h2>24/7 Max Spread Logs <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">PERMANENT IST ARCHIVE</span></h2>
+                    <p>Permanent 1-second peak cross-DEX spread snapshots saved in SQLite &amp; daily <code style="font-family:var(--font-mono);">logs/spread_logs_YYYY-MM-DD.csv</code></p>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <label for="spreadLogsPairFilter" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
+                    <select id="spreadLogsPairFilter" class="form-control" onchange="onSpreadLogsPairChange(this.value)" style="width:148px; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
+                        <option value="ALL" selected>All Pairs</option>
+                        <option value="ARB/USDC">ARB/USDC</option>
+                        <option value="WETH/USDC">WETH/USDC</option>
+                        <option value="WETH/USDT">WETH/USDT</option>
+                        <option value="USDC/USDT">USDC/USDT</option>
+                        <option value="GMX/USDC">GMX/USDC</option>
+                        <option value="PENDLE/USDC">PENDLE/USDC</option>
+                    </select>
+                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="fetchSpreadLogs(true)">🔄 Refresh</button>
+                    <button type="button" id="btnDownloadSpreadLogsCsv" class="btn btn-primary" style="font-size:11px; padding:5px 12px;" onclick="downloadSpreadLogsCsv()">⬇️ Download CSV</button>
+                </div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom:16px;">
+                <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Today's IST Logs</div>
+                    <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#f8fafc;">0 / 86,400 (1 log/sec)</div>
+                </div>
+                <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Total Permanent Records</div>
+                    <div id="spreadLogsTotalPermanent" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#a855f7;">0</div>
+                </div>
+                <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Spread</div>
+                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#10b981;">+0.0000%</div>
+                </div>
+                <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair</div>
+                    <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">--</div>
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="data-table" id="spreadLogsTable">
+                    <thead>
+                        <tr>
+                            <th>Time (IST)</th>
+                            <th>Max-Diff Pair</th>
+                            <th>Best V3 Route</th>
+                            <th class="num">Buy Price</th>
+                            <th class="num">Sell Price</th>
+                            <th class="num">Max Spread %</th>
+                            <th class="num">Required Spread %</th>
+                            <th class="num">Est. Net ($5)</th>
+                        </tr>
+                    </thead>
+                    <tbody id="spreadLogsTableBody">
+                        <tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">Loading 24/7 max-spread snapshots...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:10px; flex-wrap:wrap;">
+                <span id="spreadLogsPageInfo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted);">Showing 0–0 of 0 entries</span>
+                <div style="display:flex; gap:8px;">
+                    <button type="button" id="spreadLogsPrevBtn" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="prevSpreadLogsPage()" disabled>← Newer</button>
+                    <button type="button" id="spreadLogsNextBtn" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="nextSpreadLogsPage()" disabled>Older →</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =====================================================
          TAB 5: WEB3 & ENGINE SETTINGS
     ===================================================== -->
     <div id="tab-settings" class="tab-content">
@@ -1282,6 +1361,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.3"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.6"></script>
 </body>
 </html>

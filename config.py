@@ -111,6 +111,51 @@ MULTICALL3_ADDRESS = os.getenv("MULTICALL3_ADDRESS", "0xcA11bde05977b36311670288
 
 # Primary and fallback public JSON-RPC endpoints
 RPC_URL = os.getenv("RPC_URL", "https://arb1.arbitrum.io/rpc")
+ARBITRUM_RPC_URL = os.getenv("ARBITRUM_RPC_URL", RPC_URL if CHAIN_ID == 42161 else "https://arb1.arbitrum.io/rpc").strip()
+ARBITRUM_WS_RPC_URL = os.getenv("ARBITRUM_WS_RPC_URL", "").strip()
+
+
+def resolve_arbitrum_ws_rpc_url(
+    http_rpc_url: Optional[str] = None,
+    ws_rpc_url: Optional[str] = None,
+) -> str:
+    """Resolve Arbitrum One WebSocket RPC URL, deriving wss:// from HTTP RPC when ARBITRUM_WS_RPC_URL is unset."""
+    explicit_ws = str(
+        ws_rpc_url if ws_rpc_url is not None else (os.getenv("ARBITRUM_WS_RPC_URL", "") or globals().get("ARBITRUM_WS_RPC_URL", ""))
+    ).strip()
+    if explicit_ws:
+        if explicit_ws.startswith("https://"):
+            return "wss://" + explicit_ws[8:]
+        if explicit_ws.startswith("http://"):
+            return "ws://" + explicit_ws[7:]
+        return explicit_ws
+
+    base_http = str(
+        http_rpc_url
+        or os.getenv("ARBITRUM_RPC_URL", "").strip()
+        or (os.getenv("RPC_URL", "").strip() if CHAIN_ID == 42161 else "")
+        or globals().get("ARBITRUM_RPC_URL", "")
+        or (RPC_URL if CHAIN_ID == 42161 else "")
+        or "https://arb1.arbitrum.io/rpc"
+    ).strip()
+
+    if base_http.startswith(("wss://", "ws://")):
+        return base_http
+    lower_http = base_http.lower()
+    if "arb1.arbitrum.io/rpc" in lower_http:
+        return "wss://arbitrum-one-rpc.publicnode.com"
+    if ".infura.io/v3/" in lower_http:
+        scheme_rest = base_http.split("://", 1)[1] if "://" in base_http else base_http
+        return "wss://" + scheme_rest.replace("/v3/", "/ws/v3/", 1)
+    if base_http.startswith("https://"):
+        return "wss://" + base_http[8:]
+    if base_http.startswith("http://"):
+        return "ws://" + base_http[7:]
+    return "wss://arbitrum-one-rpc.publicnode.com"
+
+
+if not ARBITRUM_WS_RPC_URL:
+    ARBITRUM_WS_RPC_URL = resolve_arbitrum_ws_rpc_url()
 
 PUBLIC_RPC_FALLBACKS = {
     8453: [
@@ -607,11 +652,29 @@ LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.005"))
 LIVE_GAS_SAFETY_MULT = float(os.getenv("LIVE_GAS_SAFETY_MULT", "1.5"))
 LIVE_GAS_LIMIT_BUFFER = float(os.getenv("LIVE_GAS_LIMIT_BUFFER", "1.3"))
 LIVE_MAX_PRIORITY_GWEI = float(os.getenv("LIVE_MAX_PRIORITY_GWEI", "0.05"))
+ARBITRUM_PRIORITY_FEE_GWEI = float(os.getenv("ARBITRUM_PRIORITY_FEE_GWEI", "0.005"))
 LIVE_L1_FEE_USD = float(os.getenv("LIVE_L1_FEE_USD", "0.015"))  # L1 calldata fee estimate for rollups (Arbitrum/Base)
 LIVE_DEADLINE_SEC = int(os.getenv("LIVE_DEADLINE_SEC", "20"))
 LIVE_RECEIPT_TIMEOUT_SEC = float(os.getenv("LIVE_RECEIPT_TIMEOUT_SEC", "3.0"))
 LIVE_RECEIPT_POLL_SEC = float(os.getenv("LIVE_RECEIPT_POLL_SEC", "0.15"))
 MIN_ETH_GAS_RESERVE = float(os.getenv("MIN_ETH_GAS_RESERVE", "0.0015"))
+
+
+def get_arbitrum_priority_fee_wei(chain_id: Optional[int] = None) -> int:
+    """Return configured Arbitrum One PGA priority fee (wei), defaulting to 0.005 Gwei."""
+    cid = int(chain_id if chain_id is not None else CHAIN_ID)
+    if cid != 42161:
+        return 1_000_000
+    raw_val = os.getenv("ARBITRUM_PRIORITY_FEE_GWEI", "")
+    try:
+        gwei = float(raw_val) if raw_val.strip() else float(globals().get("ARBITRUM_PRIORITY_FEE_GWEI", 0.005))
+    except (TypeError, ValueError):
+        gwei = 0.005
+    if not math.isfinite(gwei) or gwei <= 0:
+        gwei = 0.005
+    max_tip_gwei = float(globals().get("LIVE_MAX_PRIORITY_GWEI", 0.05) or 0.05)
+    gwei = min(gwei, max(max_tip_gwei, gwei))
+    return max(1, int(round(gwei * 1e9)))
 
 
 # ============================================================

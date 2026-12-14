@@ -8,13 +8,28 @@ import hashlib
 import json
 import math
 import os
+import threading
 import time
 import urllib.request
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal, ROUND_DOWN, InvalidOperation
-from typing import Dict, Any, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+
+try:
+    from websockets.sync.client import connect as _ws_sync_connect
+    _HAS_WEBSOCKETS = True
+except ImportError:
+    _ws_sync_connect = None  # type: ignore[assignment]
+    _HAS_WEBSOCKETS = False
+
+try:
+    from eth_account import Account as _EthAccount
+    _HAS_ETH_ACCOUNT = True
+except ImportError:
+    _EthAccount = None  # type: ignore[assignment]
+    _HAS_ETH_ACCOUNT = False
 
 try:
     import requests
@@ -2234,6 +2249,956 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
 
     return _filter_sane_live_pair_quotes(quotes, trading_mode=trading_mode)
+
+
+# ============================================================
+# EVENT-DRIVEN WEBSOCKET V3 SWAP LISTENER & HOT-PATH CACHE
+# ============================================================
+
+TOPIC_UNISWAP_V3_SWAP = "0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67"
+TOPIC_PANCAKESWAP_V3_SWAP = "0x19b47279256b2a23a1665c810c8d55a1758940ee09377d4f8d26497a3577dc83"
+V3_SWAP_TOPICS: Tuple[str, ...] = (TOPIC_UNISWAP_V3_SWAP, TOPIC_PANCAKESWAP_V3_SWAP)
+ARBITRUM_EVENT_PAIRS: Tuple[str, ...] = (
+    "ARB/USDC",
+    "WETH/USDC",
+    "WETH/USDT",
+    "USDC/USDT",
+    "GMX/USDC",
+    "PENDLE/USDC",
+)
+
+_live_swap_lock = threading.Lock()
+_V3_LIVE_SWAP_QUOTES: Dict[Tuple[int, str, str], Dict[str, Any]] = {}
+
+
+def update_live_v3_swap_quote(
+    chain_id: int,
+    pair_str: str,
+    dex_name: str,
+    quote_dict: Dict[str, Any],
+) -> None:
+    """Store an event-updated V3 swap quote in the in-memory hot cache."""
+    if not pair_str or not dex_name or not isinstance(quote_dict, dict):
+        return
+    with _live_swap_lock:
+        _V3_LIVE_SWAP_QUOTES[(int(chain_id), str(pair_str), str(dex_name))] = dict(quote_dict)
+
+
+def get_live_v3_swap_quotes(
+    pair_str: str,
+    chain_id: Optional[int] = None,
+    max_age_sec: float = 15.0,
+) -> Dict[str, Dict[str, Any]]:
+    """Return fresh event-cached V3 quotes for a given pair and chain."""
+    cid = int(chain_id if chain_id is not None else getattr(config, "CHAIN_ID", 42161))
+    now = time.time()
+    out: Dict[str, Dict[str, Any]] = {}
+    with _live_swap_lock:
+        for (c, p, dex_name), q in _V3_LIVE_SWAP_QUOTES.items():
+            if c == cid and p == pair_str and (now - float(q.get("received_at", 0.0))) <= max_age_sec:
+                out[dex_name] = dict(q)
+    return out
+
+
+def clear_live_v3_swap_quotes() -> None:
+    """Clear the in-memory V3 live swap quote cache."""
+    with _live_swap_lock:
+        _V3_LIVE_SWAP_QUOTES.clear()
+
+
+def _hex_to_int256(word_hex: str) -> int:
+    val = int(word_hex, 16)
+    return val - (1 << 256) if val >= (1 << 255) else val
+
+
+def resolve_arbitrum_v3_swap_pools(
+    chain_id: int = 42161,
+    pairs: Optional[Tuple[str, ...]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Resolve active V3/Algebra pool addresses for Arbitrum One Swap event subscriptions."""
+    cid, chain_info = _resolve_chain_context(chain_id)
+    v3_protocols = chain_info.get("v3_protocols") or {}
+    tokens = chain_info.get("tokens") or config.TOKEN_REGISTRY
+    target_pairs = tuple(pairs or ARBITRUM_EVENT_PAIRS)
+    now = time.time()
+
+    pool_map: Dict[str, Dict[str, Any]] = {}
+    pending_calls: List[Tuple[str, bool, str]] = []
+    pending_meta: List[Tuple[Tuple[Any, ...], Dict[str, Any]]] = []
+
+    for pair_str in target_pairs:
+        parts = str(pair_str).split("/")
+        if len(parts) != 2:
+            continue
+        b_sym, q_sym = parts[0].strip(), parts[1].strip()
+        b_info = tokens.get(b_sym) or {}
+        q_info = tokens.get(q_sym) or {}
+        b_addr = str(b_info.get("address") or "")
+        q_addr = str(q_info.get("address") or "")
+        if not config.is_valid_ethereum_address(b_addr) or not config.is_valid_ethereum_address(q_addr):
+            continue
+        b_dec = int(b_info.get("decimals", 18))
+        q_dec = int(q_info.get("decimals", 6))
+
+        for dex_name, v3_cfg in v3_protocols.items():
+            quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
+            swap_router = str(v3_cfg.get("swap_router") or "").strip()
+            is_algebra = str(v3_cfg.get("protocol_type") or "").lower() == "algebra"
+            tiers = [int(t) for t in (v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+            for tier in tiers:
+                factory_addr, cache_k, cd = _encode_v3_factory_pool_call(v3_cfg, b_addr, q_addr, tier, cid)
+                if not factory_addr or cache_k is None or not cd:
+                    continue
+                eff_fee_bps = int(v3_cfg.get("default_fee_bps", 300)) if is_algebra else int(tier)
+                meta_tpl = {
+                    "chain_id": cid,
+                    "dex": dex_name,
+                    "pair": pair_str,
+                    "base_sym": b_sym,
+                    "quote_sym": q_sym,
+                    "base_addr": b_addr,
+                    "quote_addr": q_addr,
+                    "base_dec": b_dec,
+                    "quote_dec": q_dec,
+                    "fee_tier": eff_fee_bps,
+                    "quoter_v2": quoter_v2,
+                    "swap_router": swap_router,
+                    "is_algebra": is_algebra,
+                }
+                if cache_k in _V3_POOL_ADDR_CACHE:
+                    ts_p, cached_p = _V3_POOL_ADDR_CACHE[cache_k]
+                    if cached_p and (now - ts_p < _IMMUTABLE_CACHE_TTL):
+                        pool_map[cached_p.lower()] = {**meta_tpl, "address": cached_p}
+                        continue
+                    if cached_p is None and (now - ts_p < _MISSING_PAIR_CACHE_TTL):
+                        continue
+                pending_calls.append((factory_addr, True, cd))
+                pending_meta.append((cache_k, meta_tpl))
+
+    if pending_calls:
+        mc_addr = str(getattr(config, "MULTICALL3_ADDRESS", MULTICALL3_ADDRESS) or MULTICALL3_ADDRESS).strip()
+        try:
+            raw_mc = eth_call(mc_addr, encode_multicall3_aggregate3(pending_calls), chain_id=cid)
+            decoded = decode_multicall3_aggregate3(raw_mc)
+        except Exception:
+            decoded = None
+        if isinstance(decoded, list) and len(decoded) == len(pending_meta):
+            for (ok, ret_hex), (cache_k, meta_tpl) in zip(decoded, pending_meta):
+                if not ok or not ret_hex or len(ret_hex) < 66:
+                    _V3_POOL_ADDR_CACHE[cache_k] = (now, None)
+                    continue
+                pool_addr = decode_address(ret_hex)
+                if not pool_addr or pool_addr == "0x0000000000000000000000000000000000000000":
+                    _V3_POOL_ADDR_CACHE[cache_k] = (now, None)
+                else:
+                    _V3_POOL_ADDR_CACHE[cache_k] = (now, pool_addr)
+                    pool_map[pool_addr.lower()] = {**meta_tpl, "address": pool_addr}
+
+    return pool_map
+
+
+def decode_v3_swap_log(
+    log_entry: Dict[str, Any],
+    pool_meta: Optional[Dict[str, Any]] = None,
+    source: str = "wss-swap-event",
+) -> Optional[Dict[str, Any]]:
+    """Decode Uniswap V3 / PancakeSwap V3 / Camelot V3 Swap event log into a structured swap update."""
+    if not isinstance(log_entry, dict):
+        return None
+    topics = log_entry.get("topics") or []
+    topic0 = str(topics[0]).lower() if topics else ""
+    if topic0 and topic0 not in V3_SWAP_TOPICS:
+        return None
+
+    data_hex = str(log_entry.get("data") or "")
+    body = data_hex[2:] if data_hex.startswith("0x") else data_hex
+    if len(body) < 320:
+        return None
+
+    try:
+        amount0 = _hex_to_int256(body[0:64])
+        amount1 = _hex_to_int256(body[64:128])
+        sqrt_price_x96 = int(body[128:192], 16)
+        liquidity = int(body[192:256], 16)
+        tick = _hex_to_int256(body[256:320])
+    except ValueError:
+        return None
+
+    if sqrt_price_x96 <= 0:
+        return None
+
+    pool_addr = str(log_entry.get("address") or (pool_meta or {}).get("address") or "").lower()
+    raw_blk = log_entry.get("blockNumber")
+    try:
+        block_num = int(raw_blk, 16) if isinstance(raw_blk, str) and raw_blk.startswith("0x") else int(raw_blk or 0)
+    except (ValueError, TypeError):
+        block_num = 0
+
+    meta = pool_meta or {}
+    cid = int(meta.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    pair_str = str(meta.get("pair") or "")
+    dex_name = str(meta.get("dex") or "")
+    fee_tier = int(meta.get("fee_tier", 500) or 500)
+    fee_pct = round(fee_tier / 10_000.0, 4)
+    fee_fraction = fee_tier / 1_000_000.0
+
+    spot_price = 0.0
+    if meta.get("base_addr") and meta.get("quote_addr"):
+        spot_price = _v3_sqrt_price_x96_to_quote_per_base(
+            sqrt_price_x96,
+            meta["base_addr"],
+            meta["quote_addr"],
+            int(meta.get("base_dec", 18)),
+            int(meta.get("quote_dec", 6)),
+        )
+
+    now_ts = time.time()
+    perf_ms = time.perf_counter() * 1000.0
+    quote_payload: Optional[Dict[str, Any]] = None
+    if spot_price > 0 and pair_str and dex_name:
+        stable_syms = ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
+        is_stable = (
+            str(meta.get("base_sym", "")).upper() in stable_syms
+            and str(meta.get("quote_sym", "")).upper() in stable_syms
+        )
+        v_quote_res = 8_000_000.0 if is_stable else 10_000_000.0
+        v_base_res = v_quote_res / spot_price
+        buy_p = spot_price / max(1e-9, 1.0 - fee_fraction)
+        sell_p = spot_price * max(1e-9, 1.0 - fee_fraction)
+        native_v3_ok = bool(is_contract_v3_capable(chain_id=cid))
+        adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid) if dex_name else ""
+        exec_ready = native_v3_ok or bool(adapter_addr) or (bool(dex_name) and is_v3_execution_ready(dex_name, chain_id=cid))
+        swap_router = str(meta.get("swap_router") or "")
+        effective_router = swap_router if native_v3_ok else (adapter_addr or swap_router)
+        quote_payload = {
+            "dex": dex_name,
+            "spot_price": spot_price,
+            "buy_price": buy_p,
+            "sell_price": sell_p,
+            "base_reserve": v_base_res,
+            "quote_reserve": v_quote_res,
+            "buy_price_impact_pct": 0.0,
+            "sell_price_impact_pct": 0.0,
+            "fee_pct": fee_pct,
+            "fee_tier_bps": fee_tier,
+            "is_v3": True,
+            "router_type": config.get_dex_router_type(dex_name, chain_id=cid, ignore_adapter=native_v3_ok) if dex_name else 1,
+            "quoter_v2": str(meta.get("quoter_v2") or ""),
+            "swap_router": swap_router,
+            "router": effective_router,
+            "v3_adapter_configured": bool(exec_ready),
+            "v3_native_supported": native_v3_ok,
+            "execution_status": "EXECUTABLE" if exec_ready else "QUOTE_ONLY",
+            "sqrt_price_x96": sqrt_price_x96,
+            "liquidity": liquidity,
+            "tick": tick,
+            "source": source,
+            "received_at": now_ts,
+            "received_perf_ms": perf_ms,
+        }
+
+    return {
+        "chain_id": cid,
+        "pool_address": pool_addr,
+        "dex": dex_name,
+        "pair": pair_str,
+        "fee_tier_bps": fee_tier,
+        "fee_pct": fee_pct,
+        "amount0": amount0,
+        "amount1": amount1,
+        "sqrt_price_x96": sqrt_price_x96,
+        "liquidity": liquidity,
+        "tick": tick,
+        "spot_price": spot_price,
+        "block_number": block_num,
+        "tx_hash": str(log_entry.get("transactionHash") or ""),
+        "source": source,
+        "received_at": now_ts,
+        "received_perf_ms": perf_ms,
+        "quote": quote_payload,
+    }
+
+
+class ArbitrumSwapStreamListener:
+    """Real-time WebSocket (wss://) V3 Swap log listener with automatic HTTP exponential-backoff fallback."""
+
+    def __init__(
+        self,
+        chain_id: int = 42161,
+        ws_url: Optional[str] = None,
+        pairs: Optional[Tuple[str, ...]] = None,
+        on_swap: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        pool_map: Optional[Dict[str, Dict[str, Any]]] = None,
+        base_backoff_sec: float = 0.5,
+        max_backoff_sec: float = 30.0,
+        http_poll_interval_sec: float = 0.5,
+        http_fallback_fetch_fn: Optional[Callable[[int, List[str]], List[Dict[str, Any]]]] = None,
+        on_http_fallback_poll: Optional[Callable[[], Any]] = None,
+        ws_connect_fn: Optional[Callable[..., Any]] = None,
+    ) -> None:
+        self.chain_id = int(chain_id)
+        self.ws_url = str(ws_url or config.resolve_arbitrum_ws_rpc_url()).strip()
+        self.pairs = tuple(pairs or ARBITRUM_EVENT_PAIRS)
+        self.on_swap = on_swap
+        self._explicit_pool_map = {str(k).lower(): v for k, v in pool_map.items()} if pool_map is not None else None
+        self.pool_map: Dict[str, Dict[str, Any]] = dict(self._explicit_pool_map or {})
+        self.base_backoff_sec = max(0.05, float(base_backoff_sec))
+        self.max_backoff_sec = max(self.base_backoff_sec, float(max_backoff_sec))
+        self.http_poll_interval_sec = max(0.05, float(http_poll_interval_sec))
+        self._http_fallback_fetch_fn = http_fallback_fetch_fn
+        self._on_http_fallback_poll = on_http_fallback_poll
+        self._ws_connect_fn = ws_connect_fn
+
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self.mode: str = "stopped"
+        self.consecutive_failures: int = 0
+        self.reconnect_attempts: int = 0
+        self.last_backoff_sec: float = 0.0
+        self.events_processed: int = 0
+        self.http_fallback_polls: int = 0
+        self.last_event_latency_ms: float = 0.0
+        self.last_seen_block: int = 0
+        self.subscription_id: Optional[str] = None
+        self.last_error: Optional[str] = None
+
+    def next_backoff_seconds(self, failure_index: int) -> float:
+        """Compute bounded exponential backoff delay in seconds for WS reconnects."""
+        return min(self.max_backoff_sec, self.base_backoff_sec * (2 ** max(0, int(failure_index))))
+
+    def ensure_pools_loaded(self) -> Dict[str, Dict[str, Any]]:
+        """Load subscribed V3 pool addresses if not already populated."""
+        if self._explicit_pool_map is not None:
+            return self.pool_map
+        if not self.pool_map:
+            self.pool_map = resolve_arbitrum_v3_swap_pools(chain_id=self.chain_id, pairs=self.pairs)
+        return self.pool_map
+
+    def build_subscribe_payload(self, pool_addresses: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Build eth_subscribe payload for V3 Swap topic logs across subscribed Arbitrum pools."""
+        pools = pool_addresses if pool_addresses is not None else [
+            str(meta.get("address") or addr)
+            for addr, meta in self.pool_map.items()
+        ]
+        log_filter: Dict[str, Any] = {"topics": [list(V3_SWAP_TOPICS)]}
+        if pools:
+            log_filter["address"] = pools
+        return {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "eth_subscribe",
+            "params": ["logs", log_filter],
+        }
+
+    def handle_raw_log(self, log_entry: Dict[str, Any], source: str = "wss-swap-event") -> Optional[Dict[str, Any]]:
+        """Decode one Swap log entry, update hot cache, and invoke immediate spread callback."""
+        if not isinstance(log_entry, dict):
+            return None
+        pool_addr = str(log_entry.get("address") or "").lower()
+        meta = self.pool_map.get(pool_addr)
+        event = decode_v3_swap_log(log_entry, pool_meta=meta, source=source)
+        if not event:
+            return None
+
+        if event.get("quote") and event.get("pair") and event.get("dex"):
+            update_live_v3_swap_quote(event["chain_id"], event["pair"], event["dex"], event["quote"])
+
+        t0 = float(event.get("received_perf_ms") or (time.perf_counter() * 1000.0))
+        with self._lock:
+            self.events_processed += 1
+            if int(event.get("block_number") or 0) > self.last_seen_block:
+                self.last_seen_block = int(event["block_number"])
+
+        if self.on_swap is not None:
+            try:
+                self.on_swap(event)
+            except Exception as cb_exc:
+                self.last_error = f"on_swap callback error: {cb_exc}"
+
+        elapsed_ms = max(0.0, (time.perf_counter() * 1000.0) - t0)
+        with self._lock:
+            self.last_event_latency_ms = round(elapsed_ms, 3)
+        event["dispatch_latency_ms"] = self.last_event_latency_ms
+        return event
+
+    def handle_ws_message(self, raw_msg: Union[str, bytes, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Process one incoming WebSocket JSON-RPC message."""
+        if isinstance(raw_msg, bytes):
+            raw_msg = raw_msg.decode("utf-8", errors="ignore")
+        if isinstance(raw_msg, str):
+            data = json.loads(raw_msg)
+        elif isinstance(raw_msg, dict):
+            data = raw_msg
+        else:
+            return None
+
+        if isinstance(data, dict) and data.get("id") == 1 and isinstance(data.get("result"), str):
+            self.subscription_id = data["result"]
+            return None
+
+        if isinstance(data, dict) and data.get("method") == "eth_subscription":
+            params = data.get("params") or {}
+            log_obj = params.get("result")
+            if isinstance(log_obj, dict):
+                return self.handle_raw_log(log_obj, source="wss-swap-event")
+        return None
+
+    def run_http_fallback_poll(self) -> int:
+        """Poll HTTP eth_getLogs during WS disconnects and process any Swap logs."""
+        self.ensure_pools_loaded()
+        addrs = [str(m.get("address") or a) for a, m in self.pool_map.items()]
+        logs: List[Dict[str, Any]] = []
+        with self._lock:
+            self.http_fallback_polls += 1
+            from_blk = self.last_seen_block + 1 if self.last_seen_block > 0 else 0
+
+        if self._http_fallback_fetch_fn is not None:
+            logs = list(self._http_fallback_fetch_fn(from_blk, addrs) or [])
+        elif addrs:
+            try:
+                if from_blk <= 0:
+                    latest_blk = get_block_number(chain_id=self.chain_id)
+                    from_blk = max(0, latest_blk - 2) if latest_blk > 0 else 0
+                if from_blk > 0:
+                    res = rpc_call(
+                        "eth_getLogs",
+                        [{
+                            "fromBlock": hex(from_blk),
+                            "toBlock": "latest",
+                            "address": addrs,
+                            "topics": [list(V3_SWAP_TOPICS)],
+                        }],
+                        timeout_sec=1.5,
+                        chain_id=self.chain_id,
+                    )
+                    if isinstance(res, list):
+                        logs = res
+            except Exception as poll_exc:
+                self.last_error = f"HTTP fallback poll error: {poll_exc}"
+
+        processed = 0
+        for log_entry in logs:
+            if self.handle_raw_log(log_entry, source="http-log-poll") is not None:
+                processed += 1
+
+        if self._on_http_fallback_poll is not None:
+            try:
+                self._on_http_fallback_poll()
+            except Exception as poll_cb_exc:
+                self.last_error = f"on_http_fallback_poll error: {poll_cb_exc}"
+
+        return processed
+
+    def _ws_session_sync(self) -> None:
+        connect_fn = self._ws_connect_fn or (_ws_sync_connect if _HAS_WEBSOCKETS else None)
+        if connect_fn is None:
+            raise RuntimeError("websockets library unavailable; using HTTP polling fallback.")
+        if not self.ws_url or not self.ws_url.startswith(("ws://", "wss://")):
+            raise RuntimeError(f"Invalid WebSocket URL: {self.ws_url}")
+
+        self.ensure_pools_loaded()
+        sub_payload = json.dumps(self.build_subscribe_payload())
+        recv_timeout = min(1.0, self.http_poll_interval_sec)
+        with connect_fn(self.ws_url) as ws:
+            ws.send(sub_payload)
+            with self._lock:
+                self.mode = "websocket"
+                self.consecutive_failures = 0
+                self.last_error = None
+            while not self._stop_event.is_set():
+                try:
+                    try:
+                        raw_msg = ws.recv(timeout=recv_timeout)
+                    except TypeError:
+                        raw_msg = ws.recv()
+                except TimeoutError:
+                    continue
+                if raw_msg is None:
+                    raise ConnectionError("WebSocket stream closed")
+                self.handle_ws_message(raw_msg)
+
+    def _run_loop(self) -> None:
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    self._ws_session_sync()
+                    if self._stop_event.is_set():
+                        break
+                except Exception as exc:
+                    if self._stop_event.is_set():
+                        break
+                    with self._lock:
+                        self.mode = "http_fallback"
+                        self.consecutive_failures += 1
+                        self.reconnect_attempts += 1
+                        backoff = self.next_backoff_seconds(self.consecutive_failures - 1)
+                        self.last_backoff_sec = backoff
+                        self.last_error = _mask_url_credentials(str(exc))
+
+                    deadline = time.monotonic() + backoff
+                    while not self._stop_event.is_set():
+                        self.run_http_fallback_poll()
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if self._stop_event.wait(min(self.http_poll_interval_sec, remaining)):
+                            break
+        finally:
+            with self._lock:
+                self.mode = "stopped"
+
+    def start(self) -> bool:
+        """Start the background WebSocket V3 swap listener thread."""
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return False
+            self._stop_event.clear()
+            self.mode = "starting"
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name="arbitrum-ws-swap-listener",
+                daemon=True,
+            )
+            self._thread.start()
+            return True
+
+    def stop(self, timeout: float = 2.0) -> None:
+        """Stop the background WebSocket V3 swap listener cleanly."""
+        self._stop_event.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        with self._lock:
+            self.mode = "stopped"
+
+    def get_status(self) -> Dict[str, Any]:
+        """Return listener health, subscribed pool count, and HTTP fallback telemetry."""
+        with self._lock:
+            return {
+                "mode": self.mode,
+                "chain_id": self.chain_id,
+                "ws_url": _mask_url_credentials(self.ws_url),
+                "subscribed_pools": len(self.pool_map),
+                "events_processed": self.events_processed,
+                "reconnect_attempts": self.reconnect_attempts,
+                "consecutive_failures": self.consecutive_failures,
+                "last_backoff_sec": self.last_backoff_sec,
+                "http_fallback_polls": self.http_fallback_polls,
+                "last_event_latency_ms": self.last_event_latency_ms,
+                "last_seen_block": self.last_seen_block,
+                "last_error": self.last_error,
+            }
+
+
+_swap_listener_lock = threading.Lock()
+_swap_listener_singleton: Optional[ArbitrumSwapStreamListener] = None
+
+
+def get_arbitrum_swap_listener() -> Optional[ArbitrumSwapStreamListener]:
+    with _swap_listener_lock:
+        return _swap_listener_singleton
+
+
+def start_arbitrum_swap_listener(
+    on_swap: Optional[Callable[[Dict[str, Any]], Any]] = None,
+    **kwargs,
+) -> ArbitrumSwapStreamListener:
+    """Start (or return) the singleton Arbitrum V3 WebSocket Swap event listener."""
+    global _swap_listener_singleton
+    with _swap_listener_lock:
+        if _swap_listener_singleton is None:
+            _swap_listener_singleton = ArbitrumSwapStreamListener(on_swap=on_swap, **kwargs)
+        elif on_swap is not None and _swap_listener_singleton.on_swap is None:
+            _swap_listener_singleton.on_swap = on_swap
+        _swap_listener_singleton.start()
+        return _swap_listener_singleton
+
+
+def stop_arbitrum_swap_listener(timeout: float = 2.0) -> None:
+    """Stop and clear the singleton Arbitrum V3 WebSocket Swap event listener."""
+    global _swap_listener_singleton
+    with _swap_listener_lock:
+        listener = _swap_listener_singleton
+        _swap_listener_singleton = None
+    if listener is not None:
+        listener.stop(timeout=timeout)
+
+
+def is_nonce_error(exc_or_msg: Any) -> bool:
+    """Return True if an RPC broadcast failure indicates nonce drift or collision."""
+    msg = str(exc_or_msg or "").lower()
+    return any(
+        token in msg
+        for token in (
+            "nonce too low",
+            "nonce too high",
+            "invalid nonce",
+            "incorrect nonce",
+            "already known",
+            "replacement transaction underpriced",
+        )
+    )
+
+
+class HotPathTxCache:
+    """Thread-safe in-memory nonce + baseFeePerGas cache for <5ms transaction signing."""
+
+    def __init__(self, nonce_ttl_sec: float = 5.0, base_fee_ttl_sec: float = 3.0) -> None:
+        self.nonce_ttl_sec = float(nonce_ttl_sec)
+        self.base_fee_ttl_sec = float(base_fee_ttl_sec)
+        self._lock = threading.Lock()
+        self._nonces: Dict[Tuple[int, str], Tuple[float, int]] = {}
+        self._base_fees: Dict[int, Tuple[float, int]] = {}
+        self._refresher_stop = threading.Event()
+        self._refresher_thread: Optional[threading.Thread] = None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._nonces.clear()
+            self._base_fees.clear()
+
+    def prime_nonce(self, address: str, chain_id: int, nonce: int) -> int:
+        key = (int(chain_id), str(address).strip().lower())
+        n_val = int(nonce)
+        with self._lock:
+            self._nonces[key] = (time.time(), n_val)
+        return n_val
+
+    def prime_base_fee(self, chain_id: int, base_fee_wei: int) -> int:
+        cid = int(chain_id)
+        fee_val = max(1, int(base_fee_wei))
+        with self._lock:
+            self._base_fees[cid] = (time.time(), fee_val)
+        return fee_val
+
+    def get_cached_nonce(
+        self,
+        address: str,
+        chain_id: int = 42161,
+        fetch_fn: Optional[Callable[[str, int], int]] = None,
+        ttl: Optional[float] = None,
+    ) -> int:
+        key = (int(chain_id), str(address).strip().lower())
+        eff_ttl = self.nonce_ttl_sec if ttl is None else float(ttl)
+        now = time.time()
+        with self._lock:
+            entry = self._nonces.get(key)
+            if entry is not None and (now - entry[0]) < eff_ttl:
+                return int(entry[1])
+
+        if fetch_fn is not None:
+            fresh_nonce = int(fetch_fn(address, int(chain_id)))
+        else:
+            raw = rpc_call("eth_getTransactionCount", [address, "pending"], timeout_sec=1.5, chain_id=int(chain_id))
+            fresh_nonce = int(raw, 16) if isinstance(raw, str) else int(raw or 0)
+        return self.prime_nonce(address, int(chain_id), fresh_nonce)
+
+    def reserve_nonce(
+        self,
+        address: str,
+        chain_id: int = 42161,
+        fetch_fn: Optional[Callable[[str, int], int]] = None,
+        ttl: Optional[float] = None,
+    ) -> int:
+        key = (int(chain_id), str(address).strip().lower())
+        eff_ttl = self.nonce_ttl_sec if ttl is None else float(ttl)
+        now = time.time()
+        with self._lock:
+            entry = self._nonces.get(key)
+            if entry is not None and (now - entry[0]) < eff_ttl:
+                nonce_to_use = int(entry[1])
+                self._nonces[key] = (now, nonce_to_use + 1)
+                return nonce_to_use
+
+        fresh_nonce = self.get_cached_nonce(address, chain_id=chain_id, fetch_fn=fetch_fn, ttl=0.0)
+        with self._lock:
+            self._nonces[key] = (time.time(), fresh_nonce + 1)
+        return fresh_nonce
+
+    def reconcile_nonce_on_error(
+        self,
+        address: str,
+        chain_id: int = 42161,
+        fetch_fn: Optional[Callable[[str, int], int]] = None,
+    ) -> Optional[int]:
+        """Invalidate stale nonce and immediately resync from pending chain count."""
+        key = (int(chain_id), str(address).strip().lower())
+        with self._lock:
+            self._nonces.pop(key, None)
+        try:
+            if fetch_fn is not None:
+                fresh = int(fetch_fn(address, int(chain_id)))
+            else:
+                raw = rpc_call("eth_getTransactionCount", [address, "pending"], timeout_sec=1.5, chain_id=int(chain_id))
+                fresh = int(raw, 16) if isinstance(raw, str) else int(raw or 0)
+            return self.prime_nonce(address, int(chain_id), fresh)
+        except Exception:
+            return None
+
+    def get_cached_base_fee_wei(
+        self,
+        chain_id: int = 42161,
+        fetch_fn: Optional[Callable[[int], int]] = None,
+        ttl: Optional[float] = None,
+    ) -> int:
+        cid = int(chain_id)
+        eff_ttl = self.base_fee_ttl_sec if ttl is None else float(ttl)
+        now = time.time()
+        with self._lock:
+            entry = self._base_fees.get(cid)
+            if entry is not None and (now - entry[0]) < eff_ttl:
+                return int(entry[1])
+
+        base_fee = 0
+        try:
+            if fetch_fn is not None:
+                base_fee = int(fetch_fn(cid))
+            else:
+                blk = rpc_call("eth_getBlockByNumber", ["latest", False], timeout_sec=1.5, chain_id=cid)
+                if isinstance(blk, dict) and blk.get("baseFeePerGas") is not None:
+                    raw_bf = blk["baseFeePerGas"]
+                    base_fee = int(raw_bf, 16) if isinstance(raw_bf, str) else int(raw_bf)
+        except Exception:
+            base_fee = 0
+        if base_fee <= 0:
+            base_fee = _default_gas_wei(cid)
+        return self.prime_base_fee(cid, base_fee)
+
+    def build_arbitrum_eip1559_fees(
+        self,
+        chain_id: int = 42161,
+        fetch_fn: Optional[Callable[[int], int]] = None,
+        ttl: Optional[float] = None,
+        user_settings: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Compute Arbitrum One EIP-1559 fees using cached baseFeePerGas + ARBITRUM_PRIORITY_FEE_GWEI."""
+        cid = int(chain_id)
+        base_fee = self.get_cached_base_fee_wei(chain_id=cid, fetch_fn=fetch_fn, ttl=ttl)
+        priority_fee = int(config.get_arbitrum_priority_fee_wei(cid))
+        max_fee = int(base_fee * 2 + priority_fee)
+        max_gas_gwei = float(config.get_max_gas_price_gwei(user_settings))
+        effective_gwei = max_fee / 1e9
+        return {
+            "chain_id": cid,
+            "base_fee_wei": base_fee,
+            "priority_fee_wei": priority_fee,
+            "max_fee_per_gas": max_fee,
+            "max_priority_fee_per_gas": priority_fee,
+            "max_fee_gwei": round(effective_gwei, 6),
+            "exceeds_max_gas": effective_gwei > max_gas_gwei,
+            "max_gas_price_gwei": max_gas_gwei,
+        }
+
+    def sign_transaction_hot_path(
+        self,
+        tx_params: Dict[str, Any],
+        private_key: str,
+        chain_id: int = 42161,
+        nonce_fetch_fn: Optional[Callable[[str, int], int]] = None,
+        fee_fetch_fn: Optional[Callable[[int], int]] = None,
+        reserve: bool = True,
+        user_settings: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Assemble EIP-1559 tx from memory caches and sign locally in <5ms with zero RPC round-trips."""
+        if not _HAS_ETH_ACCOUNT or _EthAccount is None:
+            raise RuntimeError("eth_account not installed for hot-path transaction signing.")
+        t0 = time.perf_counter()
+        acct = _EthAccount.from_key(private_key)
+        cid = int(tx_params.get("chainId", chain_id))
+
+        if "nonce" in tx_params and tx_params["nonce"] is not None:
+            tx_nonce = int(tx_params["nonce"])
+        elif reserve:
+            tx_nonce = self.reserve_nonce(acct.address, chain_id=cid, fetch_fn=nonce_fetch_fn)
+        else:
+            tx_nonce = self.get_cached_nonce(acct.address, chain_id=cid, fetch_fn=nonce_fetch_fn)
+
+        if "maxFeePerGas" in tx_params and "maxPriorityFeePerGas" in tx_params:
+            max_fee = int(tx_params["maxFeePerGas"])
+            tip = int(tx_params["maxPriorityFeePerGas"])
+        else:
+            fees = self.build_arbitrum_eip1559_fees(
+                chain_id=cid,
+                fetch_fn=fee_fetch_fn,
+                user_settings=user_settings,
+            )
+            if fees["exceeds_max_gas"]:
+                raise ValueError(
+                    f"Gas {fees['max_fee_gwei']:.4f} Gwei exceeds MAX_GAS_PRICE_GWEI ({fees['max_gas_price_gwei']:.2f})."
+                )
+            max_fee = fees["max_fee_per_gas"]
+            tip = fees["max_priority_fee_per_gas"]
+
+        built = {
+            "to": tx_params["to"],
+            "value": int(tx_params.get("value", 0)),
+            "data": tx_params.get("data", "0x"),
+            "gas": int(tx_params.get("gas", getattr(config, "ESTIMATED_GAS_UNITS", 250000))),
+            "nonce": tx_nonce,
+            "chainId": cid,
+            "maxFeePerGas": max_fee,
+            "maxPriorityFeePerGas": tip,
+            "type": 2,
+        }
+        signed = acct.sign_transaction(built)
+        sign_ms = round((time.perf_counter() - t0) * 1000.0, 3)
+        raw_tx = getattr(signed, "raw_transaction", None) or getattr(signed, "rawTransaction", b"")
+        tx_hash = getattr(signed, "hash", b"")
+        return {
+            "address": acct.address,
+            "nonce": tx_nonce,
+            "maxFeePerGas": max_fee,
+            "maxPriorityFeePerGas": tip,
+            "raw_transaction": raw_tx,
+            "tx_hash": tx_hash.hex() if hasattr(tx_hash, "hex") else str(tx_hash),
+            "signed_tx": signed,
+            "sign_ms": sign_ms,
+        }
+
+    def start_refresher(
+        self,
+        address: Optional[str] = None,
+        chain_id: int = 42161,
+        interval_sec: float = 0.75,
+        nonce_fetch_fn: Optional[Callable[[str, int], int]] = None,
+        fee_fetch_fn: Optional[Callable[[int], int]] = None,
+    ) -> bool:
+        """Start background daemon thread refreshing baseFeePerGas and wallet nonce asynchronously."""
+        with self._lock:
+            if self._refresher_thread is not None and self._refresher_thread.is_alive():
+                return False
+            self._refresher_stop.clear()
+
+        cid = int(chain_id)
+        interval = max(0.05, float(interval_sec))
+
+        def _loop() -> None:
+            while not self._refresher_stop.is_set():
+                try:
+                    self.get_cached_base_fee_wei(chain_id=cid, fetch_fn=fee_fetch_fn, ttl=0.0)
+                except Exception:
+                    pass
+                if address:
+                    try:
+                        self.get_cached_nonce(address, chain_id=cid, fetch_fn=nonce_fetch_fn, ttl=0.0)
+                    except Exception:
+                        pass
+                if self._refresher_stop.wait(interval):
+                    break
+
+        t = threading.Thread(target=_loop, name="hot-path-cache-refresher", daemon=True)
+        with self._lock:
+            self._refresher_thread = t
+            t.start()
+        return True
+
+    def stop_refresher(self, timeout: float = 1.5) -> None:
+        self._refresher_stop.set()
+        t = self._refresher_thread
+        if t is not None and t.is_alive():
+            t.join(timeout=timeout)
+        with self._lock:
+            self._refresher_thread = None
+
+
+_hot_path_cache = HotPathTxCache()
+
+
+def get_hot_path_tx_cache() -> HotPathTxCache:
+    return _hot_path_cache
+
+
+def reset_hot_path_tx_cache() -> None:
+    _hot_path_cache.clear()
+
+
+def get_cached_nonce(
+    address: str,
+    chain_id: int = 42161,
+    fetch_fn: Optional[Callable[[str, int], int]] = None,
+    ttl: Optional[float] = None,
+) -> int:
+    return _hot_path_cache.get_cached_nonce(address, chain_id=chain_id, fetch_fn=fetch_fn, ttl=ttl)
+
+
+def reserve_cached_nonce(
+    address: str,
+    chain_id: int = 42161,
+    fetch_fn: Optional[Callable[[str, int], int]] = None,
+    ttl: Optional[float] = None,
+) -> int:
+    return _hot_path_cache.reserve_nonce(address, chain_id=chain_id, fetch_fn=fetch_fn, ttl=ttl)
+
+
+def reconcile_nonce_on_error(
+    address: str,
+    chain_id: int = 42161,
+    fetch_fn: Optional[Callable[[str, int], int]] = None,
+) -> Optional[int]:
+    return _hot_path_cache.reconcile_nonce_on_error(address, chain_id=chain_id, fetch_fn=fetch_fn)
+
+
+def get_cached_base_fee_wei(
+    chain_id: int = 42161,
+    fetch_fn: Optional[Callable[[int], int]] = None,
+    ttl: Optional[float] = None,
+) -> int:
+    return _hot_path_cache.get_cached_base_fee_wei(chain_id=chain_id, fetch_fn=fetch_fn, ttl=ttl)
+
+
+def build_arbitrum_eip1559_fees(
+    chain_id: int = 42161,
+    fetch_fn: Optional[Callable[[int], int]] = None,
+    ttl: Optional[float] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    return _hot_path_cache.build_arbitrum_eip1559_fees(
+        chain_id=chain_id,
+        fetch_fn=fetch_fn,
+        ttl=ttl,
+        user_settings=user_settings,
+    )
+
+
+def sign_transaction_hot_path(
+    tx_params: Dict[str, Any],
+    private_key: str,
+    chain_id: int = 42161,
+    nonce_fetch_fn: Optional[Callable[[str, int], int]] = None,
+    fee_fetch_fn: Optional[Callable[[int], int]] = None,
+    reserve: bool = True,
+    user_settings: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    return _hot_path_cache.sign_transaction_hot_path(
+        tx_params,
+        private_key,
+        chain_id=chain_id,
+        nonce_fetch_fn=nonce_fetch_fn,
+        fee_fetch_fn=fee_fetch_fn,
+        reserve=reserve,
+        user_settings=user_settings,
+    )
+
+
+def start_hot_path_refresher(
+    address: Optional[str] = None,
+    chain_id: int = 42161,
+    interval_sec: float = 0.75,
+    nonce_fetch_fn: Optional[Callable[[str, int], int]] = None,
+    fee_fetch_fn: Optional[Callable[[int], int]] = None,
+) -> bool:
+    return _hot_path_cache.start_refresher(
+        address=address,
+        chain_id=chain_id,
+        interval_sec=interval_sec,
+        nonce_fetch_fn=nonce_fetch_fn,
+        fee_fetch_fn=fee_fetch_fn,
+    )
+
+
+def stop_hot_path_refresher(timeout: float = 1.5) -> None:
+    _hot_path_cache.stop_refresher(timeout=timeout)
 
 
 # ============================================================
