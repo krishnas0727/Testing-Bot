@@ -583,15 +583,19 @@ class DEXApiTests(unittest.TestCase):
                 self.assertEqual(rows["WETH/USDT"]["status"], "WAITING")
                 self.assertEqual(rows["GMX/USDC"]["status"], "WAITING")
                 self.assertGreater(rows["ARB/USDC"]["break_even_pct"], 0.0)
+                self.assertEqual(data1["best_pair"], "ARB/USDC")
+                self.assertTrue(rows["ARB/USDC"]["is_best"])
+                self.assertEqual(data1["best_route"]["pair"], "ARB/USDC")
 
                 # Second immediate call hits 4s cache without triggering analyze_market
                 res2 = self.client.get("/api/live-spreads")
                 self.assertEqual(res2.status_code, 200)
                 data2 = res2.get_json()
                 self.assertTrue(data2["cached"])
+                self.assertEqual(data2["best_pair"], "ARB/USDC")
                 self.assertEqual(mock_am.call_count, 6)
 
-            # Verify dashboard HTML has single-source-of-truth Market Prices & Spreads + one single spread chart
+            # Verify dashboard HTML has single-source-of-truth Market Prices & Spreads + one single Auto-Best spread chart
             html_res = self.client.get("/")
             self.assertEqual(html_res.status_code, 200)
             html_body = html_res.get_data(as_text=True)
@@ -600,6 +604,8 @@ class DEXApiTests(unittest.TestCase):
             self.assertIn("liveSpreadsUpdatedAgo", html_body)
             self.assertIn("liveSpreadChartCard", html_body)
             self.assertIn("liveSpreadChartPairSelect", html_body)
+            self.assertIn('<option value="AUTO" selected>', html_body)
+            self.assertIn("dashActivePairBadge", html_body)
             self.assertIn("liveSpreadChart", html_body)
             self.assertEqual(html_body.count("<canvas"), 1)
             self.assertIn("Buy Price", html_body)
@@ -617,6 +623,8 @@ class DEXApiTests(unittest.TestCase):
             self.assertIn("renderErrorRow", js_body)
             self.assertIn("MAX_SPREAD_HISTORY = 30", js_body)
             self.assertIn("Profit Target Threshold (0.33%)", js_body)
+            self.assertIn("syncActivePairIndicators", js_body)
+            self.assertIn("AUTO-BEST", js_body)
         finally:
             app_mod._LIVE_SPREADS_CACHE.clear()
 

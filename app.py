@@ -3977,12 +3977,29 @@ def live_spreads_api():
                 "break_even_pct": break_even_pct,
                 "status": row_status,
                 "execution_status": exec_status,
+                "unrealistic_spread_guard": is_guarded,
                 "gas_cost_usdt": round(gas_cost_usdt, 4),
                 "dex_fees_usdt": round(dex_fees_usdt, 4),
+                "is_best": False,
             }
 
         with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
             rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
+
+        best_row = None
+        if rows:
+            best_row = max(
+                rows,
+                key=lambda r: (
+                    1 if (not r.get("unrealistic_spread_guard") and r.get("execution_status") == "EXECUTABLE") else 0,
+                    1 if r.get("route") != "N/A" else 0,
+                    float(r.get("net_profit_usdt") or 0.0),
+                    float(r.get("spread_pct") or 0.0),
+                ),
+            )
+        best_pair_name = best_row["pair"] if best_row else _LIVE_SPREADS_PAIRS[0]
+        for r in rows:
+            r["is_best"] = (r["pair"] == best_pair_name)
 
         now_ts_ms = time.time() * 1000.0
         payload = {
@@ -3990,6 +4007,8 @@ def live_spreads_api():
             "chain_id": target_cid,
             "trade_amount": scan_amt,
             "live_min_net_profit_usdt": live_min_profit,
+            "best_pair": best_pair_name,
+            "best_route": best_row,
             "cached": False,
             "ttl_seconds": _LIVE_SPREADS_CACHE_TTL_SEC,
             "updated_at": utc_now_iso(),

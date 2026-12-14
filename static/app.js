@@ -659,7 +659,10 @@ let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCu
 let latestMarketData = null;
 let liveChart = null;
 const MAX_SPREAD_HISTORY = 30;
+let _liveSpreadChartMode = "AUTO";
 let _selectedLiveSpreadChartPair = "ARB/USDC";
+let _latestLiveSpreadBestPair = "";
+let _latestLiveSpreadsRows = [];
 const _liveSpreadHistoryByPair = {};
 
 let currentChainEpoch = 0;
@@ -768,7 +771,7 @@ function populatePairSelectors(chainId, activeSym, pairMode) {
     const pairs = Array.isArray(info.pairs) && info.pairs.length ? info.pairs : ["WETH/USDC", "WETH/USDT"];
     const sel = document.getElementById("headerPairSelect");
     if (!sel) return;
-    const optsHtml = ['<option value="AUTO">⚡ AUTO (Best)</option>']
+    const optsHtml = ['<option value="AUTO">⚡ Auto-Best (Live)</option>']
         .concat(pairs.map(p => `<option value="${p}">${p}</option>`))
         .join("");
     if (sel.innerHTML !== optsHtml) {
@@ -1364,10 +1367,66 @@ function startClock() {
 const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
 
 function onLiveSpreadChartPairChange(pairVal) {
-    const cleanPair = String(pairVal || "ARB/USDC").trim() || "ARB/USDC";
-    _selectedLiveSpreadChartPair = cleanPair;
-    setText("liveSpreadChartPairBadge", cleanPair);
+    const rawVal = String(pairVal || "AUTO").trim() || "AUTO";
+    if (rawVal.toUpperCase() === "AUTO") {
+        _liveSpreadChartMode = "AUTO";
+        _selectedLiveSpreadChartPair = _latestLiveSpreadBestPair || currentSelectedSymbol || "ARB/USDC";
+        quickSwitchPair("AUTO");
+    } else {
+        _liveSpreadChartMode = rawVal;
+        _selectedLiveSpreadChartPair = rawVal;
+        quickSwitchPair(rawVal);
+    }
+    syncActivePairIndicators();
+    renderLiveSpreadsTable();
     renderLiveSpreadChart();
+}
+
+function syncActivePairIndicators() {
+    const isAutoGlobal = (currentPairMode === "auto");
+    const activePair = isAutoGlobal
+        ? (_latestLiveSpreadBestPair || currentSelectedSymbol || "ARB/USDC")
+        : (currentSelectedSymbol || _latestLiveSpreadBestPair || "ARB/USDC");
+    const chartPair = (_liveSpreadChartMode === "AUTO")
+        ? (_latestLiveSpreadBestPair || activePair)
+        : _liveSpreadChartPairSafe();
+
+    function _liveSpreadChartPairSafe() {
+        return _selectedLiveSpreadChartPair || activePair;
+    }
+
+    const chartSel = document.getElementById("liveSpreadChartPairSelect");
+    if (chartSel) {
+        const targetChartSelVal = (_liveSpreadChartMode === "AUTO") ? "AUTO" : chartPair;
+        if (chartSel.value !== targetChartSelVal) {
+            const hasOpt = Array.from(chartSel.options || []).some(o => o.value === targetChartSelVal);
+            if (hasOpt) chartSel.value = targetChartSelVal;
+        }
+    }
+
+    const chartBadgeEl = document.getElementById("liveSpreadChartPairBadge");
+    if (chartBadgeEl) {
+        chartBadgeEl.innerText = (_liveSpreadChartMode === "AUTO")
+            ? `Auto-Best Active: ${chartPair}`
+            : `Locked: ${chartPair}`;
+        chartBadgeEl.className = "badge " + (_liveSpreadChartMode === "AUTO" ? "badge-green" : "badge-blue");
+    }
+
+    const activeRow = (_latestLiveSpreadsRows || []).find(r => r.pair === activePair);
+    const dashBadge = document.getElementById("dashActivePairBadge");
+    if (dashBadge) {
+        dashBadge.innerText = isAutoGlobal ? `AUTO-BEST: ${activePair}` : `ACTIVE: ${activePair}`;
+        dashBadge.className = "badge " + (isAutoGlobal ? "badge-green" : "badge-blue");
+    }
+    const dashRouteLbl = document.getElementById("dashActiveRouteLabel");
+    if (dashRouteLbl) {
+        const routeTxt = (activeRow && activeRow.route && activeRow.route !== "N/A")
+            ? `${activeRow.route} (Net: ${Number(activeRow.net_profit_usdt || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(activeRow.net_profit_usdt || 0)).toFixed(4)})`
+            : (currentSelectedRoute && currentSelectedRoute.buy_dex && currentSelectedRoute.sell_dex
+                ? `${currentSelectedRoute.buy_dex} -> ${currentSelectedRoute.sell_dex}`
+                : "Scanning best Arbitrum V3 route...");
+        dashRouteLbl.innerText = `Synced active pair (${activePair}): ${routeTxt}`;
+    }
 }
 
 function initChart() {
@@ -1493,13 +1552,11 @@ function renderLiveSpreadChart() {
         initChart();
         if (!liveChart) return;
     }
-    const pairKey = _selectedLiveSpreadChartPair || "ARB/USDC";
-    setText("liveSpreadChartPairBadge", pairKey);
-    const selEl = document.getElementById("liveSpreadChartPairSelect");
-    if (selEl && selEl.value !== pairKey) {
-        const hasOpt = Array.from(selEl.options || []).some(o => o.value === pairKey);
-        if (hasOpt) selEl.value = pairKey;
-    }
+    const pairKey = (_liveSpreadChartMode === "AUTO")
+        ? (_latestLiveSpreadBestPair || _selectedLiveSpreadChartPair || currentSelectedSymbol || "ARB/USDC")
+        : (_selectedLiveSpreadChartPair || "ARB/USDC");
+    _selectedLiveSpreadChartPair = pairKey;
+    syncActivePairIndicators();
     const pts = _liveSpreadHistoryByPair[pairKey] || [];
     liveChart.data.labels = pts.map(p => p.time);
     liveChart.data.datasets[0].label = `${pairKey} Live Spread %`;
@@ -1540,6 +1597,62 @@ function updateLiveSpreadsAgeLabel() {
     const secs = Math.max(0, Math.floor((Date.now() - _liveSpreadsLastUpdatedMs) / 1000));
     el.innerText = `Updated ${secs}s ago`;
 }
+function renderLiveSpreadsTable() {
+    const tbody = document.getElementById("liveSpreadsTableBody");
+    if (!tbody) return;
+    const rows = _latestLiveSpreadsRows || [];
+    if (rows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
+        return;
+    }
+    const highlightedPair = (currentPairMode === "auto")
+        ? (_latestLiveSpreadBestPair || currentSelectedSymbol)
+        : currentSelectedSymbol;
+    tbody.innerHTML = rows.map(row => {
+        const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
+        const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
+        const buyP = Number(row.buy_price || 0);
+        const sellP = Number(row.sell_price || 0);
+        const pDec = Number(row.price_decimals || ((buyP > 0 && buyP < 10) || pairEsc === "USDC/USDT" ? 4 : 2));
+        const buyPStr = buyP > 0 ? `$${buyP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
+        const sellPStr = sellP > 0 ? `$${sellP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
+        const spreadNum = Number(row.spread_pct || 0);
+        const netNum = Number(row.net_profit_usdt || 0);
+        const beNum = Number(row.break_even_pct || 0);
+        const statusStr = String(row.status || "WAITING");
+        const isGreen = statusStr === "EXECUTE READY" || spreadNum >= 0.33 || netNum >= 0.005;
+        const isAmber = !isGreen && (statusStr === "NEAR" || spreadNum >= 0.20);
+        const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
+        const netColor = netNum >= 0.005 ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
+        const badgeStyle = isGreen
+            ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
+            : (isAmber
+                ? "background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.45);"
+                : "background:rgba(148,163,184,0.12); color:#94a3b8; border:1px solid rgba(148,163,184,0.28);");
+        const netSign = netNum >= 0 ? "+" : "-";
+        const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
+        const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
+
+        const isHighlighted = (pairEsc === highlightedPair);
+        const rowStyle = isHighlighted
+            ? "cursor:pointer; background:rgba(56,189,248,0.08); box-shadow:inset 3px 0 0 #38bdf8;"
+            : "cursor:pointer;";
+        const bestRowPill = (currentPairMode === "auto" && pairEsc === _latestLiveSpreadBestPair)
+            ? ' <span class="badge badge-green" style="font-size:9px; margin-left:6px; padding:1px 6px;">AUTO-BEST</span>'
+            : (isHighlighted ? ' <span class="badge badge-blue" style="font-size:9px; margin-left:6px; padding:1px 6px;">ACTIVE</span>' : "");
+
+        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
+            <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}${bestRowPill}</td>
+            <td class="num" style="color:#cbd5e1;">${buyPStr}</td>
+            <td class="num" style="color:#cbd5e1;">${sellPStr}</td>
+            <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
+            <td class="num" style="font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
+            <td class="num" style="font-weight:700; color:${netColor};">${netFormatted}</td>
+            <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
+        </tr>`;
+    }).join("");
+}
+
 async function fetchLiveSpreads(force = false) {
     const tbody = document.getElementById("liveSpreadsTableBody");
     if (!tbody) return;
@@ -1573,6 +1686,13 @@ async function fetchLiveSpreads(force = false) {
         }
         _liveSpreadsLastUpdatedMs = Date.now();
         updateLiveSpreadsAgeLabel();
+        _latestLiveSpreadsRows = data.rows;
+        const bestPair = String(data.best_pair || (data.rows[0] && data.rows[0].pair) || "").trim();
+        const prevBestPair = _latestLiveSpreadBestPair;
+        if (bestPair) {
+            _latestLiveSpreadBestPair = bestPair;
+        }
+
         const nowLabel = (typeof AppTime !== "undefined" && AppTime.formatTime) ? AppTime.formatTime() : new Date().toLocaleTimeString();
         data.rows.forEach(row => {
             const pk = String(row.pair || "").trim();
@@ -1588,45 +1708,32 @@ async function fetchLiveSpreads(force = false) {
                 _liveSpreadHistoryByPair[pk].shift();
             }
         });
-        renderLiveSpreadChart();
-        if (data.rows.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
-            return;
+
+        if (currentPairMode === "auto" && bestPair) {
+            const bestRow = data.best_route || data.rows.find(r => r.pair === bestPair);
+            const switched = (currentSelectedSymbol !== bestPair) || (prevBestPair && prevBestPair !== bestPair);
+            currentSelectedSymbol = bestPair;
+            safeStorage.setItem("userSelectedSymbol", bestPair);
+            if (bestRow && bestRow.buy_dex && bestRow.sell_dex) {
+                persistSelectedRouteToStorage({
+                    token_pair: bestPair,
+                    buy_dex: bestRow.buy_dex,
+                    sell_dex: bestRow.sell_dex,
+                });
+                populateDexSelectors(currentSelectedChainId, [], bestRow.buy_dex, bestRow.sell_dex);
+            }
+            populatePairSelectors(currentSelectedChainId, bestPair, "auto");
+            if (_liveSpreadChartMode === "AUTO") {
+                _selectedLiveSpreadChartPair = bestPair;
+            }
+            if (switched && typeof fetchUnifiedArbitrageQuote === "function") {
+                fetchUnifiedArbitrageQuote(true);
+            }
         }
-        tbody.innerHTML = data.rows.map(row => {
-            const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
-            const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
-            const buyP = Number(row.buy_price || 0);
-            const sellP = Number(row.sell_price || 0);
-            const pDec = Number(row.price_decimals || ((buyP > 0 && buyP < 10) || pairEsc === "USDC/USDT" ? 4 : 2));
-            const buyPStr = buyP > 0 ? `$${buyP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
-            const sellPStr = sellP > 0 ? `$${sellP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
-            const spreadNum = Number(row.spread_pct || 0);
-            const netNum = Number(row.net_profit_usdt || 0);
-            const beNum = Number(row.break_even_pct || 0);
-            const statusStr = String(row.status || "WAITING");
-            const isGreen = statusStr === "EXECUTE READY" || spreadNum >= 0.33 || netNum >= 0.005;
-            const isAmber = !isGreen && (statusStr === "NEAR" || spreadNum >= 0.20);
-            const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
-            const netColor = netNum >= 0.005 ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
-            const badgeStyle = isGreen
-                ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
-                : (isAmber
-                    ? "background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.45);"
-                    : "background:rgba(148,163,184,0.12); color:#94a3b8; border:1px solid rgba(148,163,184,0.28);");
-            const netSign = netNum >= 0 ? "+" : "-";
-            const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
-            const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
-            return `<tr onclick="quickSwitchPair('${pairEsc}')" style="cursor:pointer;" title="Click to switch active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
-                <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}</td>
-                <td class="num" style="color:#cbd5e1;">${buyPStr}</td>
-                <td class="num" style="color:#cbd5e1;">${sellPStr}</td>
-                <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
-                <td class="num" style="font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
-                <td class="num" style="font-weight:700; color:${netColor};">${netFormatted}</td>
-                <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
-            </tr>`;
-        }).join("");
+
+        syncActivePairIndicators();
+        renderLiveSpreadsTable();
+        renderLiveSpreadChart();
     } catch (e) {
         renderErrorRow(`Network error loading spreads: ${(e && e.message) ? e.message : "Request failed"}`);
     } finally {
@@ -1990,8 +2097,13 @@ function updateDashboardUI(payload) {
             buy_dex: best.buy_dex,
             sell_dex: best.sell_dex,
         });
+        if (!_latestLiveSpreadBestPair) {
+            _latestLiveSpreadBestPair = best.token_pair;
+        }
     }
     populatePairSelectors(activeChainId, configuredSym, effectivePairMode);
+    if (typeof syncActivePairIndicators === "function") syncActivePairIndicators();
+    if (typeof renderLiveSpreadsTable === "function" && (_latestLiveSpreadsRows || []).length > 0) renderLiveSpreadsTable();
 
     const orderedDexes = buildOrderedDexEntries(payload, data);
     const samplePrice = orderedDexes.length ? orderedDexes[0].spot_price : 0;
@@ -5625,19 +5737,29 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
 
     if (isAuto) {
         currentPairMode = "auto";
+        _liveSpreadChartMode = "AUTO";
+        _selectedLiveSpreadChartPair = _latestLiveSpreadBestPair || currentSelectedSymbol || "ARB/USDC";
         persistSelectedRouteToStorage(null);
         safeStorage.setItem("userPairMode", "auto");
         populatePairSelectors(currentSelectedChainId, currentSelectedSymbol, "auto");
+        syncActivePairIndicators();
+        renderLiveSpreadsTable();
+        renderLiveSpreadChart();
         syncUrlWithActiveRoute(false);
         showToast("Switching to AUTO best-spread multi-pair scanner...", "info");
     } else {
         currentPairMode = "manual";
         currentSelectedSymbol = rawPair;
+        _liveSpreadChartMode = rawPair;
+        _selectedLiveSpreadChartPair = rawPair;
         persistSelectedRouteToStorage((buyDex && sellDex) ? { token_pair: rawPair, buy_dex: buyDex, sell_dex: sellDex } : null);
         safeStorage.setItem("userPairMode", "manual");
         safeStorage.setItem("userSelectedSymbol", rawPair);
         populatePairSelectors(currentSelectedChainId, rawPair, "manual");
         populateDexSelectors(currentSelectedChainId, [], buyDex || "", sellDex || "");
+        syncActivePairIndicators();
+        renderLiveSpreadsTable();
+        renderLiveSpreadChart();
         syncUrlWithActiveRoute(false);
         showToast(`Switching trading pair to ${rawPair}${buyDex && sellDex ? ` (${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")})` : ""}...`, "info");
     }

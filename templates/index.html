@@ -336,13 +336,14 @@
         <div class="panel" id="liveSpreadChartCard">
             <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
-                    <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARB/USDC</span></h2>
+                    <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">Auto-Best Active: --</span></h2>
                     <p>Rolling last 30 polls (5s interval) &bull; Profit Target Threshold: <span style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.33%</span></p>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
-                    <select id="liveSpreadChartPairSelect" class="form-control" onchange="onLiveSpreadChartPairChange(this.value)" style="width:140px; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
-                        <option value="ARB/USDC" selected>ARB/USDC</option>
+                    <select id="liveSpreadChartPairSelect" class="form-control" onchange="onLiveSpreadChartPairChange(this.value)" style="width:168px; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
+                        <option value="AUTO" selected>⚡ Auto-Best (Live)</option>
+                        <option value="ARB/USDC">ARB/USDC</option>
                         <option value="WETH/USDC">WETH/USDC</option>
                         <option value="WETH/USDT">WETH/USDT</option>
                         <option value="USDC/USDT">USDC/USDT</option>
@@ -502,8 +503,8 @@
         <div class="panel" id="liveExecutionControlCard">
             <div class="panel-header" style="gap:10px; flex-wrap:wrap;">
                 <div>
-                    <h2>Live Trading &amp; Execution Controls <span id="bestRouteChainBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM</span></h2>
-                    <p>Arm live execution, verify active route readiness, or trigger one-click simulation and atomic swaps</p>
+                    <h2>Live Trading &amp; Execution Controls <span id="bestRouteChainBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM</span> <span id="dashActivePairBadge" class="badge badge-green" style="font-size:10px; margin-left:4px; font-weight:700;">AUTO-BEST: --</span></h2>
+                    <p id="dashActiveRouteLabel">Synced active route: Scanning best pair...</p>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <span id="dashLiveArmBadge" class="badge badge-yellow">DISARMED</span>
