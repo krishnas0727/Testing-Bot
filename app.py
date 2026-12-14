@@ -3945,6 +3945,18 @@ def live_spreads_api():
             is_guarded = bool(br.get("unrealistic_spread_guard", False))
             exec_status = str(br.get("execution_status") or "EXECUTABLE")
 
+            buy_price_raw = br.get("buy_price") if br.get("buy_price") is not None else mkt.get("buy_price")
+            sell_price_raw = br.get("sell_price") if br.get("sell_price") is not None else mkt.get("sell_price")
+            if (buy_price_raw is None or sell_price_raw is None) and isinstance(mkt.get("prices"), dict):
+                px_map = mkt["prices"]
+                if buy_price_raw is None and buy_dex in px_map:
+                    buy_price_raw = px_map.get(buy_dex)
+                if sell_price_raw is None and sell_dex in px_map:
+                    sell_price_raw = px_map.get(sell_dex)
+            buy_price_val = float(buy_price_raw or 0.0)
+            sell_price_val = float(sell_price_raw or 0.0)
+            price_dec = 4 if ((buy_price_val > 0 and buy_price_val < 10.0) or (sell_price_val > 0 and sell_price_val < 10.0) or pair_str == "USDC/USDT") else 2
+
             if not is_guarded and exec_status == "EXECUTABLE" and net_profit_usdt >= live_min_profit:
                 row_status = "EXECUTE READY"
             elif not is_guarded and spread_pct >= 0.20:
@@ -3957,6 +3969,9 @@ def live_spreads_api():
                 "route": route_str,
                 "buy_dex": buy_dex,
                 "sell_dex": sell_dex,
+                "buy_price": round(buy_price_val, price_dec),
+                "sell_price": round(sell_price_val, price_dec),
+                "price_decimals": price_dec,
                 "spread_pct": round(spread_pct, 4),
                 "net_profit_usdt": round(net_profit_usdt, 4),
                 "break_even_pct": break_even_pct,

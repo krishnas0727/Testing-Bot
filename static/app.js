@@ -658,8 +658,9 @@ const savedCustomAmt = parseFloat(safeStorage.getItem("customTradeAmount"));
 let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCustomAmt : 5;
 let latestMarketData = null;
 let liveChart = null;
-let priceSnapshots = [];
-const MAX_SNAPSHOTS = 30;
+const MAX_SPREAD_HISTORY = 30;
+let _selectedLiveSpreadChartPair = "ARB/USDC";
+const _liveSpreadHistoryByPair = {};
 
 let currentChainEpoch = 0;
 let currentPairEpoch = 0;
@@ -950,19 +951,18 @@ function invalidateAndResetChainUI(newChainId) {
     }
     const matrixBody = document.getElementById("dexComparisonTableBody");
     if (matrixBody) {
-        matrixBody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">Switching to ${chainInfo.name}...</td></tr>`;
+        matrixBody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">Switching to ${chainInfo.name}...</td></tr>`;
     }
     const depthSummary = document.getElementById("depthRatioSummary");
     if (depthSummary) depthSummary.innerText = "Scanning pools...";
     populateDexSelectors(chainIdNum, [], "", "");
 
-    // 3. Clear Chart snapshots and datasets cleanly for new chain DEXs
-    priceSnapshots = [];
-    lastChartPairKey = `${chainIdNum}`;
+    // 3. Clear Live Spread chart history cleanly for new chain
+    Object.keys(_liveSpreadHistoryByPair).forEach(k => delete _liveSpreadHistoryByPair[k]);
     if (liveChart) {
         liveChart.data.labels = [];
         liveChart.data.datasets = [];
-        liveChart.update();
+        liveChart.update("none");
     }
 
     // 4. Invalidate Best DEX Route panel
@@ -1358,18 +1358,64 @@ function startClock() {
 }
 
 // ============================================================
-// CHART.JS INITIALIZATION
+// CHART.JS INITIALIZATION (SINGLE LIVE SPREAD TREND CHART)
 // ============================================================
 
-function initChart() {
-    const ctx = document.getElementById("liveChart");
-    if (!ctx) return;
+const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
 
-    liveChart = new Chart(ctx, {
+function onLiveSpreadChartPairChange(pairVal) {
+    const cleanPair = String(pairVal || "ARB/USDC").trim() || "ARB/USDC";
+    _selectedLiveSpreadChartPair = cleanPair;
+    setText("liveSpreadChartPairBadge", cleanPair);
+    renderLiveSpreadChart();
+}
+
+function initChart() {
+    const canvas = document.getElementById("liveSpreadChart");
+    if (!canvas || typeof Chart === "undefined") return;
+    if (liveChart) {
+        try { liveChart.destroy(); } catch (_e) {}
+        liveChart = null;
+    }
+
+    const ctx2d = canvas.getContext ? canvas.getContext("2d") : null;
+    let fillGrad = "rgba(56, 189, 248, 0.16)";
+    if (ctx2d && typeof ctx2d.createLinearGradient === "function") {
+        fillGrad = ctx2d.createLinearGradient(0, 0, 0, 220);
+        fillGrad.addColorStop(0, "rgba(56, 189, 248, 0.30)");
+        fillGrad.addColorStop(1, "rgba(56, 189, 248, 0.0)");
+    }
+
+    liveChart = new Chart(canvas, {
         type: "line",
         data: {
             labels: [],
-            datasets: []
+            datasets: [
+                {
+                    label: "Live Spread %",
+                    borderColor: "#38bdf8",
+                    backgroundColor: fillGrad,
+                    borderWidth: 2,
+                    pointRadius: 2.5,
+                    pointHoverRadius: 5,
+                    pointBackgroundColor: "#38bdf8",
+                    fill: true,
+                    tension: 0.32,
+                    data: []
+                },
+                {
+                    label: "Profit Target Threshold (0.33%)",
+                    borderColor: "#10b981",
+                    backgroundColor: "transparent",
+                    borderWidth: 1.5,
+                    borderDash: [6, 4],
+                    pointRadius: 0,
+                    pointHoverRadius: 0,
+                    fill: false,
+                    tension: 0,
+                    data: []
+                }
+            ]
         },
         options: {
             responsive: true,
@@ -1377,7 +1423,7 @@ function initChart() {
             animation: false,
             interaction: {
                 mode: "index",
-                intersect: false,
+                intersect: false
             },
             plugins: {
                 legend: {
@@ -1388,36 +1434,53 @@ function initChart() {
                         font: { family: "'Inter', sans-serif", size: 11, weight: "600" },
                         boxWidth: 12,
                         boxHeight: 12,
-                        usePointStyle: true,
-                        pointStyle: "circle"
+                        usePointStyle: true
                     }
                 },
                 tooltip: {
-                    backgroundColor: "rgba(8, 15, 28, 0.95)",
-                    borderColor: "rgba(56, 189, 248, 0.3)",
+                    backgroundColor: "rgba(8, 15, 28, 0.96)",
+                    borderColor: "rgba(56, 189, 248, 0.35)",
                     borderWidth: 1,
-                    titleColor: "#ffffff",
+                    titleColor: "#f8fafc",
                     bodyColor: "#cbd5e1",
-                    bodyFont: { family: "'JetBrains Mono', monospace" },
+                    titleFont: { family: "'JetBrains Mono', monospace", size: 11, weight: "700" },
+                    bodyFont: { family: "'JetBrains Mono', monospace", size: 11 },
                     padding: 10,
-                    displayColors: true,
-                    cornerRadius: 8
+                    cornerRadius: 8,
+                    filter: (item) => item.datasetIndex === 0,
+                    callbacks: {
+                        title: (items) => {
+                            if (!items || !items.length) return "";
+                            return `Time: ${items[0].label || "--"}`;
+                        },
+                        label: (item) => {
+                            const pts = _liveSpreadHistoryByPair[_selectedLiveSpreadChartPair] || [];
+                            const pt = pts[item.dataIndex];
+                            if (!pt) {
+                                return `Spread: ${Number(item.parsed.y || 0).toFixed(4)}%`;
+                            }
+                            const spSign = pt.spread_pct >= 0 ? "+" : "";
+                            const netSign = pt.net_profit_usdt >= 0 ? "+" : "-";
+                            return [
+                                `Route: ${pt.route}`,
+                                `Spread %: ${spSign}${pt.spread_pct.toFixed(4)}%`,
+                                `Est. Net ($5): ${netSign}$${Math.abs(pt.net_profit_usdt).toFixed(4)}`
+                            ];
+                        }
+                    }
                 }
             },
             scales: {
                 x: {
                     grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
-                    ticks: { color: "#64748b", font: { family: "'JetBrains Mono', monospace", size: 10 } }
+                    ticks: { color: "#64748b", font: { family: "'JetBrains Mono', monospace", size: 10 }, maxRotation: 0 }
                 },
                 y: {
                     grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
                     ticks: {
                         color: "#94a3b8",
                         font: { family: "'JetBrains Mono', monospace", size: 10 },
-                        callback: (v) => {
-                            const num = Number(v);
-                            return "$" + num.toFixed(num > 0 && num < 10 ? 4 : 2);
-                        }
+                        callback: (v) => `${Number(v).toFixed(2)}%`
                     }
                 }
             }
@@ -1425,57 +1488,35 @@ function initChart() {
     });
 }
 
-function updateChart(prices, sym = "") {
-    if (!liveChart || !prices) return;
-    const now = AppTime.formatTime();
-    const chainInfo = SUPPORTED_CHAINS[currentSelectedChainId] || { short: "DEX" };
-    const pairKey = `${currentSelectedChainId}:${sym}`;
-    if (lastChartPairKey && lastChartPairKey !== pairKey) {
-        priceSnapshots = [];
+function renderLiveSpreadChart() {
+    if (!liveChart) {
+        initChart();
+        if (!liveChart) return;
     }
-    lastChartPairKey = pairKey;
-
-    const dexKeys = getChainDexOrder(currentSelectedChainId, Object.keys(prices))
-        .filter(d => Number(prices[d] || 0) > 0);
-    if (dexKeys.length === 0) return;
-
-    const snap = { time: now, prices: {} };
-    dexKeys.forEach(d => { snap.prices[d] = Number(prices[d]); });
-    priceSnapshots.push(snap);
-    if (priceSnapshots.length > MAX_SNAPSHOTS) priceSnapshots.shift();
-
-    liveChart.data.labels = priceSnapshots.map(s => s.time);
-    liveChart.data.datasets = dexKeys.map((dexName, idx) => {
-        const st = getDexStyle(dexName, idx);
-        return {
-            label: `${dexName.replace(/_/g, " ")} (${chainInfo.short})`,
-            borderColor: st.border,
-            backgroundColor: st.bg,
-            borderWidth: 2,
-            pointRadius: 1,
-            pointHoverRadius: 5,
-            pointHoverBackgroundColor: st.border,
-            fill: false,
-            tension: 0.3,
-            data: priceSnapshots.map(s => (s.prices[dexName] !== undefined ? s.prices[dexName] : null)),
-        };
-    });
-
-    const validPrices = priceSnapshots.flatMap(s => Object.values(s.prices)).filter(p => p > 0);
-    if (validPrices.length > 0) {
-        const minP = Math.min(...validPrices);
-        const maxP = Math.max(...validPrices);
-        if (maxP < 10) {
-            const pad = Math.max(0.002, (maxP - minP) * 0.3);
-            liveChart.options.scales.y.min = Number((minP - pad).toFixed(4));
-            liveChart.options.scales.y.max = Number((maxP + pad).toFixed(4));
-        } else {
-            const pad = Math.max(1, (maxP - minP) * 0.25);
-            liveChart.options.scales.y.min = Math.floor(minP - pad);
-            liveChart.options.scales.y.max = Math.ceil(maxP + pad);
-        }
+    const pairKey = _selectedLiveSpreadChartPair || "ARB/USDC";
+    setText("liveSpreadChartPairBadge", pairKey);
+    const selEl = document.getElementById("liveSpreadChartPairSelect");
+    if (selEl && selEl.value !== pairKey) {
+        const hasOpt = Array.from(selEl.options || []).some(o => o.value === pairKey);
+        if (hasOpt) selEl.value = pairKey;
     }
+    const pts = _liveSpreadHistoryByPair[pairKey] || [];
+    liveChart.data.labels = pts.map(p => p.time);
+    liveChart.data.datasets[0].label = `${pairKey} Live Spread %`;
+    liveChart.data.datasets[0].data = pts.map(p => p.spread_pct);
+    liveChart.data.datasets[1].data = pts.map(() => LIVE_SPREAD_PROFIT_TARGET_PCT);
+
+    const vals = pts.map(p => p.spread_pct).concat([LIVE_SPREAD_PROFIT_TARGET_PCT]);
+    const minV = Math.min(0, ...vals);
+    const maxV = Math.max(0.40, ...vals);
+    const pad = Math.max(0.04, (maxV - minV) * 0.15);
+    liveChart.options.scales.y.min = Number(Math.max(-0.5, minV - (minV < 0 ? pad : 0)).toFixed(3));
+    liveChart.options.scales.y.max = Number((maxV + pad).toFixed(3));
     liveChart.update("none");
+}
+
+function updateChart(_prices, _sym = "") {
+    /* Deprecated raw price chart: liveSpreadChart displays single-source spread trend. */
 }
 
 // ============================================================
@@ -1506,7 +1547,7 @@ async function fetchLiveSpreads(force = false) {
     isFetchingLiveSpreads = true;
     const renderErrorRow = (msg) => {
         const safeMsg = String(msg || "Unable to load live spreads").replace(/</g, "&lt;");
-        tbody.innerHTML = `<tr><td colspan="5" style="padding:10px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" style="padding:12px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
         const ageEl = document.getElementById("liveSpreadsUpdatedAgo");
         if (ageEl) ageEl.innerText = "Error (retrying...)";
     };
@@ -1532,13 +1573,34 @@ async function fetchLiveSpreads(force = false) {
         }
         _liveSpreadsLastUpdatedMs = Date.now();
         updateLiveSpreadsAgeLabel();
+        const nowLabel = (typeof AppTime !== "undefined" && AppTime.formatTime) ? AppTime.formatTime() : new Date().toLocaleTimeString();
+        data.rows.forEach(row => {
+            const pk = String(row.pair || "").trim();
+            if (!pk) return;
+            if (!_liveSpreadHistoryByPair[pk]) _liveSpreadHistoryByPair[pk] = [];
+            _liveSpreadHistoryByPair[pk].push({
+                time: nowLabel,
+                route: String(row.route || "N/A"),
+                spread_pct: Number(row.spread_pct || 0),
+                net_profit_usdt: Number(row.net_profit_usdt || 0),
+            });
+            if (_liveSpreadHistoryByPair[pk].length > MAX_SPREAD_HISTORY) {
+                _liveSpreadHistoryByPair[pk].shift();
+            }
+        });
+        renderLiveSpreadChart();
         if (data.rows.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="5" style="padding:12px 10px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
             return;
         }
         tbody.innerHTML = data.rows.map(row => {
             const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
             const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
+            const buyP = Number(row.buy_price || 0);
+            const sellP = Number(row.sell_price || 0);
+            const pDec = Number(row.price_decimals || ((buyP > 0 && buyP < 10) || pairEsc === "USDC/USDT" ? 4 : 2));
+            const buyPStr = buyP > 0 ? `$${buyP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
+            const sellPStr = sellP > 0 ? `$${sellP.toLocaleString("en-US", { minimumFractionDigits: pDec, maximumFractionDigits: pDec })}` : "--";
             const spreadNum = Number(row.spread_pct || 0);
             const netNum = Number(row.net_profit_usdt || 0);
             const beNum = Number(row.break_even_pct || 0);
@@ -1555,12 +1617,14 @@ async function fetchLiveSpreads(force = false) {
             const netSign = netNum >= 0 ? "+" : "-";
             const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
             const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
-            return `<tr onclick="quickSwitchPair('${pairEsc}')" style="border-bottom:1px solid rgba(30,41,59,0.6); cursor:pointer;" title="Click to switch active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
-                <td style="padding:8px 10px; font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}</td>
-                <td style="padding:8px 10px; font-family:var(--font-mono); color:#cbd5e1; font-size:11px;">${routeEsc}</td>
-                <td style="padding:8px 10px; text-align:right; font-family:var(--font-mono); font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
-                <td style="padding:8px 10px; text-align:right; font-family:var(--font-mono); font-weight:700; color:${netColor};">${netFormatted}</td>
-                <td style="padding:8px 10px; text-align:right;"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
+            return `<tr onclick="quickSwitchPair('${pairEsc}')" style="cursor:pointer;" title="Click to switch active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
+                <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}</td>
+                <td class="num" style="color:#cbd5e1;">${buyPStr}</td>
+                <td class="num" style="color:#cbd5e1;">${sellPStr}</td>
+                <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
+                <td class="num" style="font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
+                <td class="num" style="font-weight:700; color:${netColor};">${netFormatted}</td>
+                <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
             </tr>`;
         }).join("");
     } catch (e) {
@@ -2391,30 +2455,25 @@ function updateDashboardUI(payload) {
             const isNoPool = d.status === "NO_POOL";
             const dispPair = (isAlt && d.available_pair) ? d.available_pair : sym;
             const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
-            const dDec = ((d.spot_price > 0 && d.spot_price < 10) || dispPair === "USDC/USDT" || dispPair === "USDC.e/USDT") ? 4 : 2;
-            const diff = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? d.spot_price - minSpot : 0;
-            const diffPct = !isAlt && !isNoPool && minSpot > 0 && d.spot_price > 0 ? (diff / minSpot) * 100.0 : 0;
             const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
             const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
             const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
             const pairCell = isAlt && d.available_pair
-                ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 6px; font-size:10px;">Switch ${d.available_pair}</button>`
+                ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 8px; font-size:10px;">Switch ${d.available_pair}</button>`
                 : dispPair;
-            const spreadCell = isAlt
-                ? `<span style="color:#c084fc; font-size:10px;">Alt Pair (${d.available_pair})</span>`
-                : (isNoPool ? "--" : `${diff >= 0 ? "+" : ""}$${diff.toFixed(dDec)} (${diffPct >= 0 ? "+" : ""}${diffPct.toFixed(2)}%)`);
+            const protoCell = d.is_v3
+                ? `<span class="badge badge-blue" style="font-size:9px;">V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
+                : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 0.30%</span>`;
             const srcBadgeCls = isNoPool ? "badge-red" : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
             const srcTxt = isNoPool ? "NO POOL" : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
-            const feeTag = d.is_v3 ? ` <span class="badge badge-blue" style="font-size:9px;">${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " QO" : ""}</span>` : "";
             return `
                 <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>
-                    <td><strong style="color:${st.border};">${d.label}</strong>${feeTag}${roleTag}</td>
+                    <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
                     <td>${pairCell}</td>
-                    <td style="font-family:var(--font-mono); font-weight:700;">${d.spot_price > 0 ? "$" + d.spot_price.toFixed(dDec) : "--"}</td>
-                    <td style="font-family:var(--font-mono); color:${!isAlt && diff > 0 ? "var(--profit-color)" : "var(--text-muted)"};">${spreadCell}</td>
-                    <td style="font-family:var(--font-mono);">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</td>
-                    <td style="font-family:var(--font-mono);">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</td>
-                    <td><span class="badge ${srcBadgeCls}" style="font-size:9px;">${srcTxt}</span></td>
+                    <td class="num">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</td>
+                    <td class="num">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</td>
+                    <td>${protoCell}</td>
+                    <td class="num"><span class="badge ${srcBadgeCls}" style="font-size:9px;">${srcTxt}</span></td>
                 </tr>
             `;
         }).join("");
@@ -3459,24 +3518,26 @@ async function loadSettings() {
 
 function updateLiveArmedUI(isArmed, mode, emergencyStop) {
     const armedBadge = document.getElementById("liveArmedStatusBadge");
+    const dashArmBadge = document.getElementById("dashLiveArmBadge");
     const armBtn = document.getElementById("btnArmLiveTrading");
     const disarmBtn = document.getElementById("btnDisarmLiveTrading");
     const confirmBox = document.getElementById("chkConfirmLiveArm");
     const statusText = document.getElementById("liveArmedStatusText");
 
-    if (armedBadge) {
+    [armedBadge, dashArmBadge].forEach(el => {
+        if (!el) return;
         if (isArmed) {
-            armedBadge.innerText = "ARMED";
-            armedBadge.className = "badge badge-red";
-            armedBadge.style.background = "#dc2626";
-            armedBadge.style.color = "#ffffff";
+            el.innerText = "ARMED (LIVE)";
+            el.className = "badge badge-red";
+            el.style.background = "#dc2626";
+            el.style.color = "#ffffff";
         } else {
-            armedBadge.innerText = "DISARMED";
-            armedBadge.className = "badge badge-gray";
-            armedBadge.style.background = "rgba(100, 116, 139, 0.2)";
-            armedBadge.style.color = "#94a3b8";
+            el.innerText = "DISARMED";
+            el.className = "badge badge-gray";
+            el.style.background = "rgba(100, 116, 139, 0.2)";
+            el.style.color = "#94a3b8";
         }
-    }
+    });
 
     if (statusText) {
         if (isArmed) {
@@ -3855,11 +3916,11 @@ async function loadTrades() {
                     <td><span class="badge ${badgeClass}">${modeLabel}</span></td>
                     <td style="font-weight:600;">${(t.buy_dex || "").replace("_", " ")} ➔ ${(t.sell_dex || "").replace("_", " ")}</td>
                     <td>${t.token_pair || "WETH/USDT"}</td>
-                    <td style="font-family:var(--font-mono);">$${Number(t.amount_in || 0).toFixed(2)}</td>
-                    <td style="font-family:var(--font-mono); color:var(--profit-color);">+${Number(t.gross_profit || 0).toFixed(4)}</td>
-                    <td style="font-family:var(--font-mono); color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)}</td>
-                    <td style="font-family:var(--font-mono); font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${profSign}$${netProf.toFixed(4)}</td>
-                    <td style="font-family:var(--font-mono); font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
+                    <td class="num">$${Number(t.amount_in || 0).toFixed(2)}</td>
+                    <td class="num" style="color:var(--profit-color);">+$${Number(t.gross_profit || 0).toFixed(4)}</td>
+                    <td class="num" style="color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)}</td>
+                    <td class="num" style="font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${profSign}$${netProf.toFixed(4)}</td>
+                    <td class="num" style="font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
                     <td>${tradeStatusCell}</td>
                     <td style="font-size:11px; color:var(--text-muted);">${AppTime.formatDateTime(t.created_at)}</td>
                 </tr>

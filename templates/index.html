@@ -293,76 +293,66 @@
         </div>
     </div>
 
-    <!-- TICKER MARQUEE BAR -->
-    <div class="ticker-bar">
-        <div id="dynamicDexTickers" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
-            <div class="ticker-item">
-                <span class="ticker-name" id="tickerUniLabel">Uniswap V2</span>
-                <span class="ticker-val" id="tickerUniswap">--</span>
-            </div>
-            <div class="ticker-item">
-                <span class="ticker-name" id="tickerSushiLabel">SushiSwap V2</span>
-                <span class="ticker-val" id="tickerSushiSwap">--</span>
-            </div>
-        </div>
-        <div class="ticker-item">
-            <span class="ticker-name">Current DEX Spread</span>
-            <span class="ticker-spread" id="tickerSpread">$0.00 (0.00%)</span>
-        </div>
-        <div class="ticker-item">
-            <span class="ticker-name">Gas Price</span>
-            <span class="ticker-val" id="tickerGasPrice" style="color:var(--text-bright);">-- Gwei</span>
-        </div>
-        <div class="ticker-item">
-            <span class="ticker-name" id="networkSpeedLabel">Base L2 Speed</span>
-            <span class="ticker-val" id="networkSpeedVal" style="color:var(--accent-cyan); font-weight:700;">⚡ ~2.0s Block</span>
-        </div>
-        <div class="ticker-item">
-            <span class="ticker-name" id="networkFeeLabel">Avg L2 Fee</span>
-            <span class="ticker-val" id="networkFeeVal" style="color:var(--profit-color); font-weight:700;">&lt; $0.001</span>
-        </div>
-        <div class="ticker-item" style="margin-left:auto;">
-            <span class="ticker-name">RPC Node</span>
-            <span class="ticker-val" style="color:var(--profit-color); display:flex; align-items:center; gap:5px;">
-                <span class="pulse-dot"></span> <span id="rpcStatusText">RPC Synced</span>
-            </span>
-        </div>
-    </div>
-
     <!-- =====================================================
          TAB 1: DASHBOARD
     ===================================================== -->
     <div id="tab-dashboard" class="tab-content active">
 
-        <!-- LIVE MULTI-PAIR SPREAD MONITOR (TOP OF DASHBOARD) -->
-        <div class="panel" id="liveSpreadsCard" style="margin-top:0; margin-bottom:20px;">
-            <div class="panel-header" style="margin-bottom:10px;">
+        <!-- SINGLE SOURCE OF TRUTH: MARKET PRICES & SPREADS TABLE (TOP OF DASHBOARD) -->
+        <div class="panel" id="liveSpreadsCard" style="margin-top:0;">
+            <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
-                    <h2>Live Multi-Pair Spread Monitor <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM 42161</span></h2>
-                    <p>Live Market Spreads ($5.00 LIVE V3 quotes, 5s auto-refresh)</p>
+                    <h2>Market Prices &amp; Spreads <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM 42161</span></h2>
+                    <p>Single-source live DEX buy/sell prices, V3 routes, spread differences, and estimated net profit ($5.00, 5s auto-refresh)</p>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-                    <span id="liveSpreadsUpdatedAgo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted); background:rgba(15,23,42,0.8); padding:4px 8px; border-radius:4px; border:1px solid #1e293b;">Updated --s ago</span>
-                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="fetchLiveSpreads(true)">🔄 Refresh Spreads</button>
+                    <span id="liveSpreadsUpdatedAgo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted); background:rgba(15,23,42,0.8); padding:4px 10px; border-radius:6px; border:1px solid #1e293b;">Updated --s ago</span>
+                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="fetchLiveSpreads(true)">🔄 Refresh</button>
                 </div>
             </div>
-            <div style="overflow-x:auto;">
-                <table class="data-table" style="width:100%; border-collapse:collapse; font-size:12px;">
+            <div class="table-responsive">
+                <table class="data-table">
                     <thead>
-                        <tr style="border-bottom:1px solid #1e293b; color:var(--text-muted); text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.4px;">
-                            <th style="padding:8px 10px;">Pair</th>
-                            <th style="padding:8px 10px;">Best V3 Route</th>
-                            <th style="padding:8px 10px; text-align:right;">Live Spread %</th>
-                            <th style="padding:8px 10px; text-align:right;">Est. Net ($5)</th>
-                            <th style="padding:8px 10px; text-align:right;">Status</th>
+                        <tr>
+                            <th>Pair</th>
+                            <th class="num">Buy Price</th>
+                            <th class="num">Sell Price</th>
+                            <th>Best V3 Route</th>
+                            <th class="num">Spread %</th>
+                            <th class="num">Est. Net ($5)</th>
+                            <th class="num">Status</th>
                         </tr>
                     </thead>
                     <tbody id="liveSpreadsTableBody">
                         <tr>
-                            <td colspan="5" style="padding:12px 10px; text-align:center; color:var(--text-muted);">Loading live Arbitrum spreads...</td>
+                            <td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">Loading live Arbitrum prices &amp; spreads...</td>
                         </tr>
                     </tbody>
                 </table>
+            </div>
+        </div>
+
+        <!-- SINGLE CLEAN LIVE SPREAD CHART (ONLY CHART ACROSS ENTIRE SITE) -->
+        <div class="panel" id="liveSpreadChartCard">
+            <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
+                <div>
+                    <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARB/USDC</span></h2>
+                    <p>Rolling last 30 polls (5s interval) &bull; Profit Target Threshold: <span style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.33%</span></p>
+                </div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
+                    <select id="liveSpreadChartPairSelect" class="form-control" onchange="onLiveSpreadChartPairChange(this.value)" style="width:140px; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
+                        <option value="ARB/USDC" selected>ARB/USDC</option>
+                        <option value="WETH/USDC">WETH/USDC</option>
+                        <option value="WETH/USDT">WETH/USDT</option>
+                        <option value="USDC/USDT">USDC/USDT</option>
+                        <option value="GMX/USDC">GMX/USDC</option>
+                        <option value="PENDLE/USDC">PENDLE/USDC</option>
+                    </select>
+                </div>
+            </div>
+            <div style="height:220px; position:relative; width:100%;">
+                <canvas id="liveSpreadChart"></canvas>
             </div>
         </div>
 
@@ -441,149 +431,15 @@
                     <h2>Non-Custodial Web3 Portfolio</h2>
                     <p>Live on-chain token balances managed by your private wallet or contract</p>
                 </div>
-                <div class="portfolio-wallet-controls" style="display:flex; align-items:center; gap:8px;">
+                <div class="portfolio-wallet-controls" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <span id="walletAddressBadge" class="badge badge-yellow" style="min-width:150px; text-align:center; font-family:var(--font-mono); font-size:11px; padding:6px 12px; display:inline-block; font-variant-numeric:tabular-nums; box-sizing:border-box;">
                         Wallet Disconnected
                     </span>
                     <button id="btnPortfolioConnect" class="btn btn-secondary" style="width:96px; min-width:96px; max-width:96px; justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box;" onclick="connectMetaMask()">
                         🦊 Connect
                     </button>
-                    <button id="btnPreApproveTokens" class="btn btn-secondary" style="justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box;" onclick="preApproveTokens()" title="Pre-approve tokens on Uniswap/SushiSwap routers for 1-click execution">
+                    <button id="btnPreApproveTokens" class="btn btn-secondary" style="justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box;" onclick="preApproveTokens()" title="Pre-approve tokens on active contract/routers for 1-click execution">
                         🔓 Approve Tokens
-                    </button>
-                </div>
-            </div>
-
-            <!-- SYMMETRICAL MULTI-CHAIN NETWORK SELECTOR CARDS (BASE, POLYGON, ARBITRUM, ETHEREUM) -->
-            <div class="web3-network-selector-container">
-                <div class="network-selector-header">
-                    <div style="display:flex; align-items:center; gap:8px;">
-                        <span class="network-selector-pulse"></span>
-                        <span class="network-selector-label">MULTI-CHAIN NETWORK ROUTING</span>
-                    </div>
-                    <span class="network-selector-sublabel">Select network for instant on-chain execution & MetaMask auto-switch</span>
-                </div>
-                <div class="network-cards-grid">
-                    <!-- 1. BASE L2 NETWORK CARD -->
-                    <button type="button" id="netCardBase" class="network-card active" onclick="selectNetwork(8453, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-base">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#0052FF" />
-                                    <path d="M16 7C11.03 7 7 11.03 7 16C7 20.97 11.03 25 16 25C20.5 25 24.2 21.68 24.9 17.3H16V14.7H25C24.4 10.4 20.6 7 16 7Z" fill="#FFFFFF"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">Base L2 Mainnet</div>
-                                <div class="net-chain-id">Chain ID: <span>8453</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">Sub-Cent Gas</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetBase" class="net-status-badge badge-active">ACTIVE</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
-                    </button>
-
-                    <!-- 2. POLYGON NETWORK CARD -->
-                    <button type="button" id="netCardPolygon" class="network-card" onclick="selectNetwork(137, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-polygon">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#8247E5" />
-                                    <path d="M21.2 12.8L17.5 10.7C16.6 10.2 15.4 10.2 14.5 10.7L10.8 12.8C9.9 13.3 9.3 14.4 9.3 15.4V19.6C9.3 20.6 9.9 21.7 10.8 22.2L14.5 24.3C15.4 24.8 16.6 24.8 17.5 24.3L21.2 22.2C22.1 21.7 22.7 20.6 22.7 19.6V15.4C22.7 14.4 22.1 13.3 21.2 12.8Z" fill="#FFFFFF"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">Polygon PoS</div>
-                                <div class="net-chain-id">Chain ID: <span>137</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">Low Gas ~0.02 POL</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetPolygon" class="net-status-badge">SELECT</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
-                    </button>
-
-                    <!-- 3. ARBITRUM ONE NETWORK CARD -->
-                    <button type="button" id="netCardArbitrum" class="network-card" onclick="selectNetwork(42161, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-arbitrum">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#28A0F0" />
-                                    <path d="M16 7L8 21H12.5L16 14.5L19.5 21H24L16 7Z" fill="#FFFFFF"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">Arbitrum One</div>
-                                <div class="net-chain-id">Chain ID: <span>42161</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">Nitro ~$0.01</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetArbitrum" class="net-status-badge">SELECT</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
-                    </button>
-
-                    <!-- 4. ETHEREUM MAINNET NETWORK CARD -->
-                    <button type="button" id="netCardEthereum" class="network-card" onclick="selectNetwork(1, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-ethereum">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#627EEA" />
-                                    <path d="M16 6L9 16.5L16 20.5L23 16.5L16 6Z" fill="#FFFFFF"/>
-                                    <path d="M16 21.5L9 17.5L16 26L23 17.5L16 21.5Z" fill="#FFFFFF" opacity="0.8"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">Ethereum</div>
-                                <div class="net-chain-id">Chain ID: <span>1</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">L1 Mainnet</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetEthereum" class="net-status-badge">SELECT</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
-                    </button>
-
-                    <!-- 5. SEPOLIA TESTNET NETWORK CARD -->
-                    <button type="button" id="netCardSepolia" class="network-card" onclick="selectNetwork(11155111, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-sepolia">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#F59E0B" />
-                                    <path d="M16 6L9 16.5L16 20.5L23 16.5L16 6Z" fill="#FFFFFF"/>
-                                    <path d="M16 21.5L9 17.5L16 26L23 17.5L16 21.5Z" fill="#FFFFFF" opacity="0.8"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">SepoliaETH</div>
-                                <div class="net-chain-id">Chain ID: <span>11155111</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">Testnet (Free)</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetSepolia" class="net-status-badge">SELECT</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
-                    </button>
-
-                    <!-- 6. BASE SEPOLIA TESTNET NETWORK CARD -->
-                    <button type="button" id="netCardBaseSepolia" class="network-card" onclick="selectNetwork(84532, event)">
-                        <div class="net-card-left">
-                            <div class="net-icon net-icon-base">
-                                <svg viewBox="0 0 32 32" width="22" height="22">
-                                    <circle cx="16" cy="16" r="14" fill="#0052FF" />
-                                    <path d="M16 7C11.03 7 7 11.03 7 16C7 20.97 11.03 25 16 25C20.5 25 24.2 21.68 24.9 17.3H16V14.7H25C24.4 10.4 20.6 7 16 7Z" fill="#FFFFFF"/>
-                                </svg>
-                            </div>
-                            <div class="net-info">
-                                <div class="net-name">Base Sepolia</div>
-                                <div class="net-chain-id">Chain ID: <span>84532</span> <span class="net-meta-sep">•</span> <span class="net-fee-pill">Testnet (Free)</span></div>
-                            </div>
-                        </div>
-                        <div class="net-card-right">
-                            <span id="badgeNetBaseSepolia" class="net-status-badge">SELECT</span>
-                            <span class="net-arrow">&rarr;</span>
-                        </div>
                     </button>
                 </div>
             </div>
@@ -642,217 +498,38 @@
             </div>
         </div>
 
-        <!-- CHARTS & LIVE OPPORTUNITY SECTION -->
-        <div class="chart-layout">
-            <div class="panel chart-card" style="margin-bottom:0;">
-                <div class="panel-header">
-                    <div>
-                        <h2>Live DEX Pool Price Chart</h2>
-                        <p id="chartSubtitle">Real-time multi-DEX spot prices across all active V2 liquidity pools</p>
-                    </div>
+        <!-- COMPACT LIVE TRADING ARM & QUICK EXECUTION CONTROLS (NO DUPLICATE PRICES) -->
+        <div class="panel" id="liveExecutionControlCard">
+            <div class="panel-header" style="gap:10px; flex-wrap:wrap;">
+                <div>
+                    <h2>Live Trading &amp; Execution Controls <span id="bestRouteChainBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM</span></h2>
+                    <p>Arm live execution, verify active route readiness, or trigger one-click simulation and atomic swaps</p>
                 </div>
-                <div class="chart-container" style="height:280px; position:relative;">
-                    <canvas id="liveChart"></canvas>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <span id="dashLiveArmBadge" class="badge badge-yellow">DISARMED</span>
+                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="switchTab(event, 'settings')">🛡️ Manage Arming</button>
+                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="switchTab(event, 'arbitrage')">⚡ Open Execution Plan</button>
                 </div>
-                <!-- LIVE DEX LIQUIDITY DEPTH RATIO GAUGE -->
-                <div class="liquidity-depth-widget" style="margin-top:14px; padding:12px 14px;">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-                        <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Live Pool Depth Ratio</span>
-                        <span id="depthRatioSummary" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">Scanning pools...</span>
-                    </div>
-                    <div id="depthBarContainer" class="liquidity-bar-container" style="height:8px; background:rgba(30,41,59,0.8); border-radius:4px; overflow:hidden; display:flex;">
-                        <div id="depthBarUni" style="width:50%; background:linear-gradient(90deg, #00f2fe, #0ea5e9); transition:width 0.5s ease;" title="Uniswap V2 Pool Depth"></div>
-                        <div id="depthBarSushi" style="width:50%; background:linear-gradient(90deg, #00f59b, #10b981); transition:width 0.5s ease;" title="SushiSwap V2 Pool Depth"></div>
-                    </div>
-                    <div id="depthLabelsGrid" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 12px; margin-top:6px; font-size:10px; font-family:var(--font-mono);">
-                        <span id="depthLabelUni" style="color:var(--accent-cyan);">Uniswap V2: Liquid</span>
-                        <span id="depthLabelSushi" style="color:var(--profit-color);">SushiSwap V2: Liquid</span>
+            </div>
+
+            <!-- PROMINENT LIVE TRADING WARNING BANNER (DASHBOARD) -->
+            <div id="dashLiveWarningBanner" class="dash-live-banner" style="display:none; margin-bottom:14px; padding:12px 14px; background:rgba(239,68,68,0.12); border:1px solid #ef4444; border-radius:8px;">
+                <div style="display:flex; align-items:flex-start; gap:10px;">
+                    <span style="font-size:18px; line-height:1;">⚠️</span>
+                    <div style="font-size:11.5px; line-height:1.45;">
+                        <strong style="color:#ef4444; text-transform:uppercase; letter-spacing:0.5px; font-size:12px;">⚠️ LIVE TRADING — REAL FUNDS</strong>
+                        <p style="margin:3px 0 0 0; color:#cbd5e1;">This transaction will use your connected wallet and real blockchain funds. Verify the network, tokens, amount, slippage, gas ceiling, and contract before confirming.</p>
                     </div>
                 </div>
             </div>
 
-            <!-- BEST ARBITRAGE OPPORTUNITY PANEL -->
-            <div class="panel route-card" style="margin-bottom:0;">
-                <div>
-                    <div class="panel-header">
-                        <div>
-                            <h2>Best DEX Route <span id="bestRouteChainBadge" class="badge badge-blue" style="font-size:11px; margin-left:6px; font-weight:700;">BASE L2</span></h2>
-                            <p>Calculated with pool depth, gas, and price impact on <span id="bestRouteChainName">Base L2</span> <span id="bestRouteTimestamp" style="color:var(--text-muted); font-size:11px; margin-left:8px;"></span></p>
-                        </div>
-                        <span id="oppBadge" class="badge badge-yellow">SCANNING</span>
-                    </div>
-
-                    <div class="opp-box">
-                        <!-- INTERACTIVE MULTI-HOP ARBITRAGE ROUTE FLOW DIAGRAM (2-LEG RESPONSIVE PIPELINE) -->
-                        <div class="interactive-route-flow" id="interactiveRouteFlow">
-                            <!-- LEG 1: BUY SWAP -->
-                            <div class="route-leg-container">
-                                <!-- Node 1: Input Asset -->
-                                <div class="route-node route-node-token">
-                                    <div class="node-icon">🪙</div>
-                                    <div class="node-content">
-                                        <span class="node-tag">INPUT ASSET</span>
-                                        <span class="node-title" id="flowInputToken">USDT / USDC</span>
-                                        <span class="node-sub" id="flowInputAmount">$0.10 USDT</span>
-                                    </div>
-                                </div>
-
-                                <!-- Flow Connector 1 -->
-                                <div class="route-connector">
-                                    <div class="connector-line">
-                                        <span class="pulse-particle"></span>
-                                    </div>
-                                    <span class="connector-arrow">▶</span>
-                                </div>
-
-                                <!-- Node 2: Buy DEX -->
-                                <div class="route-node route-node-dex buy-dex-glow">
-                                    <span class="node-badge-top">STEP 1: BUY</span>
-                                    <div class="node-content">
-                                        <span class="node-title" id="oppBuyDex" style="color:var(--accent-blue);">Uniswap V2</span>
-                                        <span class="node-price" id="oppBuyPrice">$0.00</span>
-                                        <span class="node-sub">Pool Depth: Liquid</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <!-- INTER-LEG BRIDGE DIVIDER -->
-                            <div class="route-bridge-divider">
-                                <span class="route-bridge-line"></span>
-                                <span class="connector-bridge" id="flowBridgeAsset">WETH BRIDGE</span>
-                                <span class="route-bridge-arrow">▼</span>
-                                <span class="route-bridge-line"></span>
-                            </div>
-
-                            <!-- LEG 2: SELL SWAP -->
-                            <div class="route-leg-container">
-                                <!-- Node 3: Sell DEX -->
-                                <div class="route-node route-node-dex sell-dex-glow">
-                                    <span class="node-badge-top">STEP 2: SELL</span>
-                                    <div class="node-content">
-                                        <span class="node-title" id="oppSellDex" style="color:var(--profit-color);">SushiSwap V2</span>
-                                        <span class="node-price" id="oppSellPrice">$0.00</span>
-                                        <span class="node-sub" id="flowImpactSub">Impact &lt; 0.05%</span>
-                                    </div>
-                                </div>
-
-                                <!-- Flow Connector 2 -->
-                                <div class="route-connector">
-                                    <div class="connector-line">
-                                        <span class="pulse-particle reverse"></span>
-                                    </div>
-                                    <span class="connector-arrow">▶</span>
-                                </div>
-
-                                <!-- Node 4: Output Asset & Alpha -->
-                                <div class="route-node route-node-token profit-glow">
-                                    <div class="node-icon">💰</div>
-                                    <div class="node-content">
-                                        <span class="node-tag">OUTPUT ASSET</span>
-                                        <span class="node-title" id="flowOutputToken">USDT / USDC</span>
-                                        <span class="node-sub text-profit" id="flowOutputProfit">+$0.00 (+0.00%)</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="opp-details-grid">
-                            <div>
-                                <span>Spread</span>
-                                <strong id="oppSpread">$0.00 (0.00%)</strong>
-                            </div>
-                            <div>
-                                <span>Price Impact</span>
-                                <strong id="oppImpact">0.00%</strong>
-                            </div>
-                            <div>
-                                <span>Est. Gas Fee</span>
-                                <strong id="oppGas">$0.00</strong>
-                            </div>
-                            <div>
-                                <span>Net Profit</span>
-                                <strong id="oppNetProfit" class="text-profit">+$0.00</strong>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- MANUAL BUY / SELL DEX OVERRIDE SELECTORS -->
-                    <div id="dexSelectorStrip" style="margin-top:10px; padding:10px 12px; background:rgba(15,23,42,0.72); border-radius:6px; border:1px solid rgba(56,189,248,0.22); display:grid; grid-template-columns:1fr 1fr; gap:8px;">
-                        <div>
-                            <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Buy DEX</label>
-                            <select id="buyDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:5px 8px; font-size:11px; height:auto;">
-                                <option value="">AUTO (Best Buy)</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Sell DEX</label>
-                            <select id="sellDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:5px 8px; font-size:11px; height:auto;">
-                                <option value="">AUTO (Best Sell)</option>
-                            </select>
-                        </div>
-                    </div>
-
-                    <!-- TOP MULTI-PAIR / MULTI-DEX OPPORTUNITIES -->
-                    <div id="topOpportunitiesContainer" style="margin-top:12px; padding:10px 12px; background:rgba(15,23,42,0.72); border-radius:6px; border:1px solid rgba(56,189,248,0.22);">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px;">
-                            <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Top Ranked Routes <span id="topOppModeBadge" class="badge badge-green" style="font-size:9px; margin-left:4px;">AUTO</span></span>
-                            <button type="button" id="btnAutoBestPair" class="btn btn-secondary" style="font-size:10px; padding:2px 8px;" onclick="quickSwitchPair('AUTO')">⚡ Auto-Best</button>
-                        </div>
-                        <div id="topOpportunitiesList" style="display:flex; flex-direction:column; gap:5px; max-height:150px; overflow-y:auto;">
-                            <div style="font-size:11px; color:var(--text-muted);">Scanning multi-DEX opportunities...</div>
-                        </div>
-                    </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+                <div class="action-btn-group" style="display:flex; flex-wrap:wrap; gap:10px; flex:1; min-width:260px;">
+                    <button class="btn btn-secondary" style="flex:1; min-width:110px; padding:10px 12px; font-size:12px;" onclick="simulateCurrentTrade()">🔬 Simulate</button>
+                    <button id="btnExecuteManual" class="btn btn-primary" style="flex:1; min-width:110px; padding:10px 12px; font-size:12px;" onclick="executeCurrentTrade()">⚡ Atomic Execute</button>
+                    <button id="btnMetaMaskDirect" class="btn" style="flex:1; min-width:120px; padding:10px 12px; font-size:12px; background:#f97316; color:#fff; font-weight:700; border:none; display:inline-flex; align-items:center; justify-content:center; gap:5px; cursor:pointer;" onclick="executeMetaMaskOnChainTrade()">🦊 MetaMask</button>
                 </div>
-
-                <!-- QUICK EXECUTION SIZING PRESETS -->
-                <div style="margin-top:12px; padding:10px 14px; background:rgba(15,23,42,0.7); border-radius:6px; border:1px solid rgba(56,189,248,0.2);">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Quick Execution Sizing</span>
-                        <span id="dashSizingLabel" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">$0.10 USDT</span>
-                    </div>
-                    <div class="size-btn-group" style="margin:0; display:grid; grid-template-columns:repeat(5, 1fr); gap:6px;">
-                        <button type="button" class="size-btn" onclick="selectTradeSize(0.05)" style="padding:5px 2px; font-size:11px; text-align:center;">$0.05</button>
-                        <button type="button" class="size-btn active" onclick="selectTradeSize(0.10)" style="padding:5px 2px; font-size:11px; text-align:center;">$0.10</button>
-                        <button type="button" class="size-btn" onclick="selectTradeSize(1)" style="padding:5px 2px; font-size:11px; text-align:center;">$1</button>
-                        <button type="button" class="size-btn size-pct-pill" onclick="selectSizingPercentage(50)" style="padding:5px 2px; font-size:11px; text-align:center;">50%</button>
-                        <button type="button" class="size-btn btn-max-safe" onclick="selectMaxSafeSize()" style="padding:5px 2px; font-size:11px; text-align:center;">⚡ Max</button>
-                    </div>
-                </div>
-
-                <!-- SLIPPAGE TOLERANCE PRESETS -->
-                <div style="margin-top:10px; padding:10px 14px; background:rgba(15,23,42,0.7); border-radius:6px; border:1px solid rgba(56,189,248,0.2);">
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                        <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Slippage Tolerance</span>
-                        <span id="dashSlippageLabel" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-mint); font-weight:600;">0.5% (Safe)</span>
-                    </div>
-                    <div class="size-btn-group" style="margin:0; display:grid; grid-template-columns:repeat(4, 1fr); gap:6px;">
-                        <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(0.1, event)" style="padding:5px 4px; font-size:11px; text-align:center;">0.1%</button>
-                        <button type="button" class="size-btn slippage-btn active" onclick="selectSlippagePreset(0.5, event)" style="padding:5px 4px; font-size:11px; text-align:center;">0.5%</button>
-                        <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(1.0, event)" style="padding:5px 4px; font-size:11px; text-align:center;">1.0%</button>
-                        <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(2.0, event)" style="padding:5px 4px; font-size:11px; text-align:center;">2.0%</button>
-                    </div>
-                </div>
-
-                <!-- PROMINENT LIVE TRADING WARNING BANNER (DASHBOARD) -->
-                <div id="dashLiveWarningBanner" class="dash-live-banner" style="display:none; margin-top:14px; padding:12px 14px; background:rgba(239,68,68,0.12); border:1px solid #ef4444; border-radius:8px;">
-                    <div style="display:flex; align-items:flex-start; gap:10px;">
-                        <span style="font-size:18px; line-height:1;">⚠️</span>
-                        <div style="font-size:11.5px; line-height:1.45;">
-                            <strong style="color:#ef4444; text-transform:uppercase; letter-spacing:0.5px; font-size:12px;">⚠️ LIVE TRADING — REAL FUNDS</strong>
-                            <p style="margin:3px 0 0 0; color:#cbd5e1;">This transaction will use your connected wallet and real blockchain funds. Verify the network, tokens, amount, slippage, price impact, gas fee, and recipient before confirming.</p>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- 1-ROW RESPONSIVE ACTION BUTTONS -->
-                <div class="action-btn-group" style="margin-top:16px; display:grid; grid-template-columns:1fr 1fr 1.3fr; gap:8px;">
-                    <button class="btn btn-secondary" style="width:100%; padding:9px 4px; font-size:12px; justify-content:center;" onclick="simulateCurrentTrade()">🔬 Simulate</button>
-                    <button id="btnExecuteManual" class="btn btn-primary" style="width:100%; padding:9px 4px; font-size:12px; justify-content:center;" onclick="executeCurrentTrade()">⚡ Atomic</button>
-                    <button id="btnMetaMaskDirect" class="btn" style="width:100%; padding:9px 4px; font-size:12px; background:#f97316; color:#fff; font-weight:700; border:none; display:inline-flex; align-items:center; justify-content:center; gap:4px; cursor:pointer;" onclick="executeMetaMaskOnChainTrade()">🦊 MetaMask</button>
-                </div>
-
-                <!-- LIVE EXECUTION DIAGNOSTICS STRIP -->
-                <div id="oppExecutionDiag" style="margin-top:14px; padding:10px 14px; border-radius:8px; font-size:12px; font-family:var(--font-mono); border:1px solid rgba(148,163,184,0.2); background:rgba(15,23,42,0.7); line-height:1.4;">
+                <div id="oppExecutionDiag" style="flex:1.4; min-width:280px; padding:10px 14px; border-radius:8px; font-size:12px; font-family:var(--font-mono); border:1px solid rgba(148,163,184,0.2); background:rgba(15,23,42,0.7); line-height:1.4;">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
                         <span style="font-weight:700; color:var(--text-muted); font-size:11px; text-transform:uppercase; letter-spacing:0.5px;">Execution Diagnostics</span>
                         <div style="display:flex; align-items:center; gap:8px;">
@@ -865,24 +542,6 @@
             </div>
         </div>
 
-        <!-- MULTI-PAIR OPPORTUNITY HEATMAP -->
-        <div class="panel" style="margin-top:20px;">
-            <div class="panel-header">
-                <div>
-                    <h2>Multi-Pair Opportunity Heatmap <span id="heatmapChainLabel" class="badge badge-blue" style="font-size:11px; margin-left:6px; font-weight:700;">(Base L2)</span></h2>
-                    <p>Live cross-pair scanning to detect the highest DEX-to-DEX arbitrage spreads across liquidity pools</p>
-                </div>
-                <div style="display:flex; gap:8px; align-items:center;">
-                    <button class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="quickSwitchPair('AUTO')">⚡ Auto-Best Pair</button>
-                    <button class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="fetchMultiPairData()">🔄 Refresh Pairs</button>
-                </div>
-            </div>
-            <div class="dex-wallet-grid" id="multiPairGrid">
-                <!-- Dynamically populated via fetchMultiPairData() -->
-                <div id="multiPairPlaceholder" style="color:var(--text-muted); font-size:12px; padding:15px;">Scanning pairs...</div>
-            </div>
-        </div>
-
     </div>
 
     <!-- =====================================================
@@ -892,56 +551,45 @@
         <div class="panel">
             <div class="panel-header">
                 <div>
-                    <h2>On-Chain Liquidity Pool Reserves</h2>
-                    <p>Live constant-product reserves fetched via Web3 RPC from Factory and Pair contracts</p>
+                    <h2>Liquidity Pool Reserves &amp; Depth <span id="dexMatrixPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px;">WETH/USDC</span></h2>
+                    <p>On-chain reserve balances, fee tiers, and liquidity share per DEX (live prices &amp; spreads are consolidated on Dashboard)</p>
+                </div>
+                <span id="dexMatrixCount" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted);">Scanning pools...</span>
+            </div>
+
+            <!-- LIVE DEX LIQUIDITY DEPTH RATIO GAUGE -->
+            <div class="liquidity-depth-widget" style="margin-bottom:18px; padding:12px 14px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+                    <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Pool Depth Share</span>
+                    <span id="depthRatioSummary" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">Scanning pools...</span>
+                </div>
+                <div id="depthBarContainer" class="liquidity-bar-container" style="height:8px; background:rgba(30,41,59,0.8); border-radius:4px; overflow:hidden; display:flex;">
+                    <div id="depthBarUni" style="width:50%; background:linear-gradient(90deg, #00f2fe, #0ea5e9); transition:width 0.5s ease;" title="Uniswap Pool Depth"></div>
+                    <div id="depthBarSushi" style="width:50%; background:linear-gradient(90deg, #00f59b, #10b981); transition:width 0.5s ease;" title="SushiSwap Pool Depth"></div>
+                </div>
+                <div id="depthLabelsGrid" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 12px; margin-top:8px; font-size:10px; font-family:var(--font-mono);">
+                    <span id="depthLabelUni" style="color:var(--accent-cyan);">Uniswap: Liquid</span>
+                    <span id="depthLabelSushi" style="color:var(--profit-color);">SushiSwap: Liquid</span>
                 </div>
             </div>
 
-            <div class="pools-grid" id="dynamicPoolsGrid">
-                <!-- Dynamically populated with all active DEXs on the selected chain -->
-                <div class="pool-card">
-                    <div class="pool-card-header">
-                        <h3 style="color:var(--accent-blue);">Uniswap V2 <span id="uniChainLabel" style="font-size:12px; font-weight:normal; color:var(--text-muted);">(Base L2)</span></h3>
-                        <span id="uniSourceBadge" class="badge badge-green">ON-CHAIN RPC</span>
-                    </div>
-                    <div class="pool-spot-price" id="uniSpotPrice">$0.00</div>
-                    <div class="pool-stats-list">
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Base Reserve (WETH):</span>
-                            <strong class="pool-stat-val" id="uniResBase">0.00 WETH</strong>
-                        </div>
-                        <div class="pool-stat-row">
-                            <span class="pool-stat-label">Quote Reserve (USDT):</span>
-                            <strong class="pool-stat-val" id="uniResQuote">$0.00 USDT</strong>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- LIVE ALL-DEX COMPARISON MATRIX -->
-            <div style="margin-top:20px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                    <h3 style="margin:0; font-size:14px; color:var(--text-bright);">Live DEX-by-DEX Comparison Matrix <span id="dexMatrixPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px;">WETH/USDT</span></h3>
-                    <span id="dexMatrixCount" style="font-size:11px; color:var(--text-muted);">Scanning DEXs...</span>
-                </div>
-                <div class="table-responsive">
-                    <table class="data-table" id="dexComparisonTable">
-                        <thead>
-                            <tr>
-                                <th>Exchange</th>
-                                <th>Pair</th>
-                                <th>Spot Price</th>
-                                <th>Spread vs Best Buy</th>
-                                <th>Base Reserve</th>
-                                <th>Quote Reserve</th>
-                                <th>Source</th>
-                            </tr>
-                        </thead>
-                        <tbody id="dexComparisonTableBody">
-                            <tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">Loading multi-DEX quotes...</td></tr>
-                        </tbody>
-                    </table>
-                </div>
+            <!-- LIQUIDITY RESERVE MATRIX (NO REPEATED MARKET PRICES/SPREADS) -->
+            <div class="table-responsive">
+                <table class="data-table" id="dexComparisonTable">
+                    <thead>
+                        <tr>
+                            <th>Exchange</th>
+                            <th>Pair</th>
+                            <th class="num">Base Reserve</th>
+                            <th class="num">Quote Reserve</th>
+                            <th>Protocol / Fee</th>
+                            <th class="num">Source</th>
+                        </tr>
+                    </thead>
+                    <tbody id="dexComparisonTableBody">
+                        <tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">Loading multi-DEX reserves...</td></tr>
+                    </tbody>
+                </table>
             </div>
         </div>
     </div>
@@ -954,45 +602,73 @@
             <div class="panel-header">
                 <div>
                     <h2>DEX-to-DEX Atomic Execution Terminal</h2>
-                    <p>Calculates exact return, price impact, dynamic gas, and invokes DexArbitrage.sol atomically</p>
+                    <p>Configure sizing, slippage, or DEX override legs and execute atomically via DexArbitrage.sol</p>
                 </div>
             </div>
 
             <div class="arb-terminal-grid">
                 <!-- EXECUTION CONTROLS -->
-                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-                        <h3 style="margin:0; font-size:14px;">Trade Sizing (Dynamic)</h3>
-                        <span style="font-size:11px; color:var(--accent-cyan); font-weight:600;">Balance Aware</span>
-                    </div>
-                    <!-- Quick Value Chips -->
-                    <div class="size-btn-group" style="margin-bottom:8px;">
-                        <button class="size-btn" onclick="selectTradeSize(0.01)">$0.01</button>
-                        <button class="size-btn" onclick="selectTradeSize(0.05)">$0.05</button>
-                        <button class="size-btn" onclick="selectTradeSize(0.10)">$0.10</button>
-                        <button class="size-btn" onclick="selectTradeSize(1)">$1</button>
-                        <button class="size-btn" onclick="selectTradeSize(5)">$5</button>
-                        <button class="size-btn" onclick="selectTradeSize(10)">$10</button>
-                    </div>
-                    <!-- Percentage Sizing Pills -->
-                    <div class="size-btn-group" style="margin-bottom:16px;">
-                        <button type="button" id="pctBtn25" class="size-btn size-pct-pill" onclick="selectSizingPercentage(25)">25%</button>
-                        <button type="button" id="pctBtn50" class="size-btn size-pct-pill" onclick="selectSizingPercentage(50)">50%</button>
-                        <button type="button" id="pctBtn75" class="size-btn size-pct-pill" onclick="selectSizingPercentage(75)">75%</button>
-                        <button type="button" id="pctBtn95" class="size-btn btn-max-safe active" onclick="selectMaxSafeSize()" title="Dynamically size trade to 95% of available balance to guarantee gas safety">⚡ MAX SAFE (95%)</button>
-                    </div>
-                    <div style="margin-bottom:20px;">
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                            <label style="font-size:12px; color:var(--text-muted); margin:0;">Custom Trade Notional (USDT/USDC)</label>
-                            <span style="font-size:11px; color:var(--accent-cyan); font-weight:600;">Dynamic Sizing (Any Balance &gt; $0.00)</span>
+                <div class="arb-controls-box">
+                    <div>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                            <h3 style="margin:0; font-size:14px;">Trade Sizing &amp; Routing</h3>
+                            <span style="font-size:11px; color:var(--accent-cyan); font-weight:600;">Balance Aware</span>
                         </div>
-                        <input type="number" id="customTradeInput" class="form-control" value="10" min="0.0001" max="5000" step="0.01" oninput="onCustomAmountChange()">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:14px;">
+                            <div>
+                                <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Buy DEX Override</label>
+                                <select id="buyDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:7px 10px; font-size:12px;">
+                                    <option value="">AUTO (Best Buy)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; margin-bottom:4px;">Sell DEX Override</label>
+                                <select id="sellDexSelect" class="form-control" onchange="onDexRouteSelectChange()" style="padding:7px 10px; font-size:12px;">
+                                    <option value="">AUTO (Best Sell)</option>
+                                </select>
+                            </div>
+                        </div>
+                        <!-- Quick Value Chips -->
+                        <div class="size-btn-group" style="margin-bottom:8px;">
+                            <button class="size-btn" onclick="selectTradeSize(0.01)">$0.01</button>
+                            <button class="size-btn" onclick="selectTradeSize(0.05)">$0.05</button>
+                            <button class="size-btn" onclick="selectTradeSize(0.10)">$0.10</button>
+                            <button class="size-btn" onclick="selectTradeSize(1)">$1</button>
+                            <button class="size-btn" onclick="selectTradeSize(5)">$5</button>
+                            <button class="size-btn" onclick="selectTradeSize(10)">$10</button>
+                        </div>
+                        <!-- Percentage Sizing Pills -->
+                        <div class="size-btn-group" style="margin-bottom:14px;">
+                            <button type="button" id="pctBtn25" class="size-btn size-pct-pill" onclick="selectSizingPercentage(25)">25%</button>
+                            <button type="button" id="pctBtn50" class="size-btn size-pct-pill" onclick="selectSizingPercentage(50)">50%</button>
+                            <button type="button" id="pctBtn75" class="size-btn size-pct-pill" onclick="selectSizingPercentage(75)">75%</button>
+                            <button type="button" id="pctBtn95" class="size-btn btn-max-safe active" onclick="selectMaxSafeSize()" title="Dynamically size trade to 95% of available balance to guarantee gas safety">⚡ MAX SAFE (95%)</button>
+                        </div>
+                        <div style="margin-bottom:16px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                <label style="font-size:12px; color:var(--text-muted); margin:0;">Custom Trade Notional (USDT/USDC)</label>
+                                <span style="font-size:11px; color:var(--accent-cyan); font-weight:600;">Dynamic Sizing (Any Balance &gt; $0.00)</span>
+                            </div>
+                            <input type="number" id="customTradeInput" class="form-control" value="10" min="0.0001" max="5000" step="0.01" oninput="onCustomAmountChange()">
+                        </div>
+                        <div style="margin-bottom:16px;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                                <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Slippage Tolerance</span>
+                                <span id="dashSlippageLabel" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-mint); font-weight:600;">0.5% (Safe)</span>
+                            </div>
+                            <div class="size-btn-group" style="margin:0; display:grid; grid-template-columns:repeat(4, 1fr); gap:6px;">
+                                <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(0.1, event)" style="padding:5px 4px; font-size:11px; text-align:center;">0.1%</button>
+                                <button type="button" class="size-btn slippage-btn active" onclick="selectSlippagePreset(0.5, event)" style="padding:5px 4px; font-size:11px; text-align:center;">0.5%</button>
+                                <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(1.0, event)" style="padding:5px 4px; font-size:11px; text-align:center;">1.0%</button>
+                                <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(2.0, event)" style="padding:5px 4px; font-size:11px; text-align:center;">2.0%</button>
+                            </div>
+                        </div>
                     </div>
 
-                    <div style="background:rgba(15,23,42,0.6); padding:16px; border-radius:8px; border:1px solid #263753;">
-                        <h4 style="font-size:14px; margin-bottom:10px; color:var(--text-bright);">Atomic Safety Guarantee</h4>
-                        <p style="font-size:12px; color:var(--text-muted); line-height:1.5; margin:0;">
-                            All trades route through the <code>DexArbitrage.sol</code> smart contract in a single transaction.
-                            Supports any positive balance (including 0.01, 0.05, 0.1, 0.2 USDT/USDC) with dynamic micro-sizing. If final received tokens are less than input amount, the entire transaction reverts atomically with zero fund loss.
+                    <div style="background:rgba(8,15,28,0.72); padding:14px; border-radius:8px; border:1px solid #263753;">
+                        <h4 style="font-size:13px; margin-bottom:8px; color:var(--text-bright);">Atomic Safety Guarantee</h4>
+                        <p style="font-size:11.5px; color:var(--text-muted); line-height:1.5; margin:0;">
+                            All trades route through <code>DexArbitrage.sol</code> in a single atomic transaction. If final received output is below input notional + threshold, the transaction reverts atomically with zero principal loss.
                         </p>
                     </div>
                 </div>
@@ -1089,11 +765,11 @@
                             <th>Mode</th>
                             <th>Route</th>
                             <th>Pair</th>
-                            <th>Amount In</th>
-                            <th>Gross Profit</th>
-                            <th>Gas Spent</th>
-                            <th>Net Profit</th>
-                            <th>ROI %</th>
+                            <th class="num">Amount In</th>
+                            <th class="num">Gross Profit</th>
+                            <th class="num">Gas Spent</th>
+                            <th class="num">Net Profit</th>
+                            <th class="num">ROI %</th>
                             <th>Status</th>
                             <th>Time</th>
                         </tr>
@@ -1121,8 +797,8 @@
                             <th>Time</th>
                             <th>Event</th>
                             <th>Route</th>
-                            <th>Notional</th>
-                            <th>Net Profit</th>
+                            <th class="num">Notional</th>
+                            <th class="num">Net Profit</th>
                             <th>Status</th>
                             <th>Diagnostic / Skip Reason</th>
                         </tr>
@@ -1150,132 +826,20 @@
             <form id="settingsForm" onsubmit="saveSettings(event)" style="margin-top:20px;">
                 <div class="settings-grid">
                     <!-- LEFT COLUMN: WEB3 & NETWORK -->
-                    <div>
-                        <h3 class="settings-section-title">Blockchain & Smart Contract</h3>
+                    <div class="settings-col-card">
+                        <h3 class="settings-section-title">Blockchain &amp; Smart Contract</h3>
 
                         <div class="form-group">
                             <label>Active Blockchain Network</label>
-                            <div class="network-cards-grid settings-network-cards" style="margin-bottom:12px; grid-template-columns:repeat(2, 1fr);">
-                                <button type="button" id="settingsNetCardBase" class="network-card active" onclick="selectNetwork(8453, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-base">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#0052FF" />
-                                                <path d="M16 7C11.03 7 7 11.03 7 16C7 20.97 11.03 25 16 25C20.5 25 24.2 21.68 24.9 17.3H16V14.7H25C24.4 10.4 20.6 7 16 7Z" fill="#FFFFFF"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">Base L2 Mainnet</div>
-                                            <div class="net-chain-id">Chain ID: <span>8453</span> • <span class="net-fee-pill">Sub-Cent Gas</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetBase" class="net-status-badge badge-active">ACTIVE</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                                <button type="button" id="settingsNetCardPolygon" class="network-card" onclick="selectNetwork(137, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-polygon">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#8247E5" />
-                                                <path d="M21.2 12.8L17.5 10.7C16.6 10.2 15.4 10.2 14.5 10.7L10.8 12.8C9.9 13.3 9.3 14.4 9.3 15.4V19.6C9.3 20.6 9.9 21.7 10.8 22.2L14.5 24.3C15.4 24.8 16.6 24.8 17.5 24.3L21.2 22.2C22.1 21.7 22.7 20.6 22.7 19.6V15.4C22.7 14.4 22.1 13.3 21.2 12.8Z" fill="#FFFFFF"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">Polygon PoS</div>
-                                            <div class="net-chain-id">Chain ID: <span>137</span> • <span class="net-fee-pill">Low Gas ~0.02 POL</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetPolygon" class="net-status-badge">SELECT</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                                <button type="button" id="settingsNetCardArbitrum" class="network-card" onclick="selectNetwork(42161, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-arbitrum">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#28A0F0" />
-                                                <path d="M16 7L8 21H12.5L16 14.5L19.5 21H24L16 7Z" fill="#FFFFFF"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">Arbitrum One</div>
-                                            <div class="net-chain-id">Chain ID: <span>42161</span> • <span class="net-fee-pill">Nitro ~$0.01</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetArbitrum" class="net-status-badge">SELECT</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                                <button type="button" id="settingsNetCardEthereum" class="network-card" onclick="selectNetwork(1, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-ethereum">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#627EEA" />
-                                                <path d="M16 6L9 16.5L16 20.5L23 16.5L16 6Z" fill="#FFFFFF"/>
-                                                <path d="M16 21.5L9 17.5L16 26L23 17.5L16 21.5Z" fill="#FFFFFF" opacity="0.8"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">Ethereum</div>
-                                            <div class="net-chain-id">Chain ID: <span>1</span> • <span class="net-fee-pill">L1 Mainnet</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetEthereum" class="net-status-badge">SELECT</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                                <button type="button" id="settingsNetCardSepolia" class="network-card" onclick="selectNetwork(11155111, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-sepolia">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#F59E0B" />
-                                                <path d="M16 6L9 16.5L16 20.5L23 16.5L16 6Z" fill="#FFFFFF"/>
-                                                <path d="M16 21.5L9 17.5L16 26L23 17.5L16 21.5Z" fill="#FFFFFF" opacity="0.8"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">SepoliaETH</div>
-                                            <div class="net-chain-id">Chain ID: <span>11155111</span> • <span class="net-fee-pill">Testnet (Free)</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetSepolia" class="net-status-badge">SELECT</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                                <button type="button" id="settingsNetCardBaseSepolia" class="network-card" onclick="selectNetwork(84532, event)" style="width:100%; min-width:0; max-width:100%;">
-                                    <div class="net-card-left">
-                                        <div class="net-icon net-icon-base">
-                                            <svg viewBox="0 0 32 32" width="22" height="22">
-                                                <circle cx="16" cy="16" r="14" fill="#0052FF" />
-                                                <path d="M16 7C11.03 7 7 11.03 7 16C7 20.97 11.03 25 16 25C20.5 25 24.2 21.68 24.9 17.3H16V14.7H25C24.4 10.4 20.6 7 16 7Z" fill="#FFFFFF"/>
-                                            </svg>
-                                        </div>
-                                        <div class="net-info">
-                                            <div class="net-name">Base Sepolia</div>
-                                            <div class="net-chain-id">Chain ID: <span>84532</span> • <span class="net-fee-pill">Testnet (Free)</span></div>
-                                        </div>
-                                    </div>
-                                    <div class="net-card-right">
-                                        <span id="settingsBadgeNetBaseSepolia" class="net-status-badge">SELECT</span>
-                                        <span class="net-arrow">&rarr;</span>
-                                    </div>
-                                </button>
-                            </div>
                             <select id="cfgChainId" class="form-control" onchange="quickSwitchChain(this.value)">
-                                <option value="8453">Base L2 Mainnet (Sub-Cent Fees ~$0.004 - 95%+ Profit Retention)</option>
+                                <option value="8453">Base L2 Mainnet (Sub-Cent Fees ~$0.004)</option>
                                 <option value="84532">Base Sepolia Testnet (ETH)</option>
-                                <option value="42161">Arbitrum One</option>
-                                <option value="137">Polygon PoS</option>
-                                <option value="1">Ethereum Mainnet</option>
+                                <option value="42161">Arbitrum One (Nitro ~$0.01)</option>
+                                <option value="137">Polygon PoS (~0.02 POL)</option>
+                                <option value="1">Ethereum Mainnet (L1)</option>
                                 <option value="11155111">Sepolia Testnet (SepoliaETH)</option>
                             </select>
-                            <small style="color:var(--text-muted); font-size:11px;">Base L2 is optimized for micro-trades (any balance &gt; $0.00) with sub-cent gas fees.</small>
+                            <small style="color:var(--text-muted); font-size:11px;">Arbitrum One and Base L2 support sub-cent gas fees with V3 low-fee swaps.</small>
                         </div>
 
                         <div class="form-group">
@@ -1392,8 +956,8 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                     </div>
 
                     <!-- RIGHT COLUMN: PROFIT & RISK CONTROLS -->
-                    <div>
-                        <h3 class="settings-section-title">Execution & Profit Gates</h3>
+                    <div class="settings-col-card">
+                        <h3 class="settings-section-title">Execution &amp; Profit Gates</h3>
 
                         <div class="form-group">
                             <label>Default Trade Notional (USDT)</label>

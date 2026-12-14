@@ -431,9 +431,9 @@ header {
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
-    padding: 18px 20px;
-    margin-bottom: 18px;
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 20px;
     box-shadow: var(--glow-card);
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
@@ -1246,18 +1246,21 @@ header {
 /* --- EXECUTION PLAN (ARBITRAGE TAB) --- */
 .arb-terminal-grid {
     display: grid;
-    grid-template-columns: 1.2fr 1fr;
+    grid-template-columns: 1.15fr 1fr;
     gap: 20px;
+    align-items: stretch;
 }
+.arb-controls-box,
 .execution-plan-box {
     background: rgba(15, 23, 42, 0.85);
     border: 1px solid var(--border-color);
-    border-radius: var(--radius-md);
+    border-radius: 12px;
     padding: 20px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     box-shadow: var(--glow-card);
+    min-width: 0;
 }
 
 .plan-item-row {
@@ -1381,18 +1384,26 @@ header {
 
 .data-table th {
     background: rgba(15, 23, 42, 0.9);
-    padding: 12px 14px;
+    padding: 11px 14px;
     color: var(--text-muted);
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     border-bottom: 1px solid var(--border-subtle);
+    white-space: nowrap;
 }
 
 .data-table td {
-    padding: 12px 14px;
+    padding: 11px 14px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
     color: var(--text-main);
+    vertical-align: middle;
+}
+
+.data-table th.num,
+.data-table td.num {
+    text-align: right;
+    font-family: var(--font-mono);
 }
 
 .data-table tr:hover td {
@@ -1404,6 +1415,15 @@ header {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 20px;
+    align-items: start;
+}
+
+.settings-col-card {
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid var(--border-subtle);
+    border-radius: 12px;
+    padding: 20px;
+    min-width: 0;
 }
 
 .form-group {

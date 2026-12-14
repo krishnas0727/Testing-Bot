@@ -535,12 +535,12 @@ class DEXApiTests(unittest.TestCase):
 
         app_mod._LIVE_SPREADS_CACHE.clear()
         sample_map = {
-            "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "spread_pct": 0.45, "net_profit_usdt": 0.011, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "spread_pct": 0.21, "net_profit_usdt": -0.001, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "WETH/USDT": {"buy_dex": "PancakeSwap_V3", "sell_dex": "Camelot_V3", "spread_pct": 0.02, "net_profit_usdt": -0.0096, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "spread_pct": 0.35, "net_profit_usdt": 0.0065, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "spread_pct": 0.0, "net_profit_usdt": -0.0095, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "spread_pct": 0.22, "net_profit_usdt": 0.0005, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 0.2512, "sell_price": 0.2523, "spread_pct": 0.45, "net_profit_usdt": 0.011, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 1474.1, "sell_price": 1477.2, "spread_pct": 0.21, "net_profit_usdt": -0.001, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDT": {"buy_dex": "PancakeSwap_V3", "sell_dex": "Camelot_V3", "buy_price": 1474.0, "sell_price": 1474.3, "spread_pct": 0.02, "net_profit_usdt": -0.0096, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0001, "sell_price": 1.0036, "spread_pct": 0.35, "net_profit_usdt": 0.0065, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "buy_price": 7.12, "sell_price": 7.12, "spread_pct": 0.0, "net_profit_usdt": -0.0095, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 1.85, "sell_price": 1.8541, "spread_pct": 0.22, "net_profit_usdt": 0.0005, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
         }
 
         def _fake_analyze(**kwargs):
@@ -566,11 +566,15 @@ class DEXApiTests(unittest.TestCase):
                 self.assertEqual(set(rows.keys()), set(sample_map.keys()))
                 for pair_name, row in rows.items():
                     self.assertIn("route", row)
+                    self.assertIn("buy_price", row)
+                    self.assertIn("sell_price", row)
                     self.assertIn("spread_pct", row)
                     self.assertIn("net_profit_usdt", row)
                     self.assertIn("break_even_pct", row)
                     self.assertIn("status", row)
                     self.assertIn("->", row["route"])
+                    self.assertGreater(row["buy_price"], 0.0)
+                    self.assertGreater(row["sell_price"], 0.0)
 
                 self.assertEqual(rows["ARB/USDC"]["status"], "EXECUTE READY")
                 self.assertEqual(rows["USDC/USDT"]["status"], "EXECUTE READY")
@@ -587,20 +591,32 @@ class DEXApiTests(unittest.TestCase):
                 self.assertTrue(data2["cached"])
                 self.assertEqual(mock_am.call_count, 6)
 
-            # Verify dashboard HTML & JS include Live Multi-Pair Spread Monitor at top of #tab-dashboard
+            # Verify dashboard HTML has single-source-of-truth Market Prices & Spreads + one single spread chart
             html_res = self.client.get("/")
             self.assertEqual(html_res.status_code, 200)
             html_body = html_res.get_data(as_text=True)
             self.assertIn("liveSpreadsCard", html_body)
             self.assertIn("liveSpreadsTableBody", html_body)
             self.assertIn("liveSpreadsUpdatedAgo", html_body)
-            self.assertLess(html_body.index('id="liveSpreadsCard"'), html_body.index('class="kpi-grid"'))
+            self.assertIn("liveSpreadChartCard", html_body)
+            self.assertIn("liveSpreadChartPairSelect", html_body)
+            self.assertIn("liveSpreadChart", html_body)
+            self.assertEqual(html_body.count("<canvas"), 1)
+            self.assertIn("Buy Price", html_body)
+            self.assertIn("Sell Price", html_body)
+            self.assertNotIn("ticker-bar", html_body)
+            self.assertNotIn("multiPairGrid", html_body)
+            self.assertNotIn("dynamicPoolsGrid", html_body)
+            self.assertLess(html_body.index('id="liveSpreadsCard"'), html_body.index('id="liveSpreadChartCard"'))
+            self.assertLess(html_body.index('id="liveSpreadChartCard"'), html_body.index('class="kpi-grid"'))
 
             js_res = self.client.get("/static/app.js")
             self.assertEqual(js_res.status_code, 200)
             js_body = js_res.get_data(as_text=True)
             self.assertIn('credentials: "same-origin"', js_body)
             self.assertIn("renderErrorRow", js_body)
+            self.assertIn("MAX_SPREAD_HISTORY = 30", js_body)
+            self.assertIn("Profit Target Threshold (0.33%)", js_body)
         finally:
             app_mod._LIVE_SPREADS_CACHE.clear()
 
