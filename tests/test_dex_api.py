@@ -587,13 +587,20 @@ class DEXApiTests(unittest.TestCase):
                 self.assertTrue(data2["cached"])
                 self.assertEqual(mock_am.call_count, 6)
 
-            # Verify dashboard HTML & JS include the Live Multi-Pair Spread Monitor elements
+            # Verify dashboard HTML & JS include Live Multi-Pair Spread Monitor at top of #tab-dashboard
             html_res = self.client.get("/")
             self.assertEqual(html_res.status_code, 200)
             html_body = html_res.get_data(as_text=True)
             self.assertIn("liveSpreadsCard", html_body)
             self.assertIn("liveSpreadsTableBody", html_body)
             self.assertIn("liveSpreadsUpdatedAgo", html_body)
+            self.assertLess(html_body.index('id="liveSpreadsCard"'), html_body.index('class="kpi-grid"'))
+
+            js_res = self.client.get("/static/app.js")
+            self.assertEqual(js_res.status_code, 200)
+            js_body = js_res.get_data(as_text=True)
+            self.assertIn('credentials: "same-origin"', js_body)
+            self.assertIn("renderErrorRow", js_body)
         finally:
             app_mod._LIVE_SPREADS_CACHE.clear()
 

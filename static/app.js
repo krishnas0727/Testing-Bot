@@ -1236,6 +1236,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (typeof fetchUnifiedArbitrageQuote === "function") {
         fetchUnifiedArbitrageQuote(true);
     }
+    if (typeof fetchLiveSpreads === "function") {
+        fetchLiveSpreads(true);
+    }
 
     initMetaMask();
 
@@ -1330,6 +1333,9 @@ function switchTab(event, tabName) {
     }
     if (tabName === "dashboard" || tabName === "prices") {
         if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
+    }
+    if (tabName === "dashboard" && typeof fetchLiveSpreads === "function") {
+        fetchLiveSpreads(true);
     }
     if (tabName === "trades") {
         loadTrades();
@@ -1498,10 +1504,32 @@ async function fetchLiveSpreads(force = false) {
     if (!tbody) return;
     if (isFetchingLiveSpreads && !force) return;
     isFetchingLiveSpreads = true;
+    const renderErrorRow = (msg) => {
+        const safeMsg = String(msg || "Unable to load live spreads").replace(/</g, "&lt;");
+        tbody.innerHTML = `<tr><td colspan="5" style="padding:10px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
+        const ageEl = document.getElementById("liveSpreadsUpdatedAgo");
+        if (ageEl) ageEl.innerText = "Error (retrying...)";
+    };
     try {
-        const res = await fetch("/api/live-spreads?chain_id=42161&amount=5.0", { cache: "no-store" });
-        const data = await res.json();
-        if (!data || !data.success || !Array.isArray(data.rows)) return;
+        const res = await fetch("/api/live-spreads?chain_id=42161&amount=5.0", {
+            credentials: "same-origin",
+            cache: "no-store"
+        });
+        let data = null;
+        try {
+            data = await res.json();
+        } catch (_jsonErr) {
+            data = null;
+        }
+        if (!res.ok) {
+            const errMsg = (data && data.message) ? data.message : (res.status === 401 ? "Session authentication required (sign in to view user-scoped spreads)" : `HTTP ${res.status}`);
+            renderErrorRow(errMsg);
+            return;
+        }
+        if (!data || !data.success || !Array.isArray(data.rows)) {
+            renderErrorRow((data && data.message) ? data.message : "Invalid /api/live-spreads payload");
+            return;
+        }
         _liveSpreadsLastUpdatedMs = Date.now();
         updateLiveSpreadsAgeLabel();
         if (data.rows.length === 0) {
@@ -1536,7 +1564,7 @@ async function fetchLiveSpreads(force = false) {
             </tr>`;
         }).join("");
     } catch (e) {
-        /* non-fatal polling failure */
+        renderErrorRow(`Network error loading spreads: ${(e && e.message) ? e.message : "Request failed"}`);
     } finally {
         isFetchingLiveSpreads = false;
     }
@@ -1545,8 +1573,8 @@ function startPolling() {
     if (currentAuthUser) {
         fetchMarketData();
         if (typeof fetchMultiPairData === "function") fetchMultiPairData();
-        if (typeof fetchLiveSpreads === "function") fetchLiveSpreads();
     }
+    if (typeof fetchLiveSpreads === "function") fetchLiveSpreads();
     if (!_marketPollingTimer) {
         _marketPollingTimer = setInterval(() => {
             if (currentAuthUser && !isFetchingMarket) {
@@ -1563,7 +1591,7 @@ function startPolling() {
     }
     if (!_liveSpreadsPollingTimer) {
         _liveSpreadsPollingTimer = setInterval(() => {
-            if (currentAuthUser && typeof fetchLiveSpreads === "function") {
+            if (typeof fetchLiveSpreads === "function") {
                 fetchLiveSpreads();
             }
         }, 5000);
