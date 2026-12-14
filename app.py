@@ -3856,6 +3856,141 @@ def all_pairs_api():
         return jsonify({"success": False, "message": str(exc)}), 500
 
 
+_LIVE_SPREADS_PAIRS = (
+    "ARB/USDC",
+    "WETH/USDC",
+    "WETH/USDT",
+    "USDC/USDT",
+    "GMX/USDC",
+    "PENDLE/USDC",
+)
+_LIVE_SPREADS_CACHE: Dict[Tuple[int, float, int], Dict[str, Any]] = {}
+_LIVE_SPREADS_CACHE_LOCK = threading.Lock()
+_LIVE_SPREADS_CACHE_TTL_SEC = 4.0
+
+
+@app.route("/api/live-spreads", methods=["GET"])
+def live_spreads_api():
+    """Lightweight cached multi-pair spread comparison for Arbitrum One (chain_id=42161)."""
+    try:
+        uid = _resolve_optional_user_id()
+        req_chain = request.args.get("chain_id")
+        try:
+            target_cid = int(req_chain) if req_chain is not None and str(req_chain).strip() != "" else 42161
+        except (TypeError, ValueError):
+            target_cid = 42161
+        if target_cid not in config.CHAIN_REGISTRY:
+            target_cid = 42161
+
+        req_amt_raw = request.args.get("amount") or request.args.get("trade_amount")
+        try:
+            scan_amt = float(req_amt_raw) if req_amt_raw is not None and str(req_amt_raw).strip() != "" else 5.0
+        except (TypeError, ValueError):
+            scan_amt = 5.0
+        scan_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), scan_amt)
+
+        cache_key = (target_cid, round(scan_amt, 4), int(uid or 0))
+        now_mono = time.monotonic()
+        with _LIVE_SPREADS_CACHE_LOCK:
+            cached_entry = _LIVE_SPREADS_CACHE.get(cache_key)
+            if cached_entry and (now_mono - float(cached_entry.get("stored_at", 0.0))) < _LIVE_SPREADS_CACHE_TTL_SEC:
+                payload = dict(cached_entry["payload"])
+                payload["cached"] = True
+                return jsonify(payload)
+
+        import arbitrage as _arbitrage_mod
+        analyze_fn = _arbitrage_mod.analyze_market if _arbitrage_mod.analyze_market is not analyze_market else analyze_market
+        live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+        default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+
+        def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
+            try:
+                mkt = analyze_fn(
+                    custom_amount=scan_amt,
+                    chain_id=target_cid,
+                    user_id=uid,
+                    symbol=pair_str,
+                    trading_mode="LIVE",
+                    scan_all_pairs=False,
+                )
+            except Exception:
+                mkt = None
+
+            mkt = mkt if isinstance(mkt, dict) else {}
+            br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
+            buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
+            sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
+            route_str = f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A"
+
+            spread_raw = br.get("spread_pct") if br.get("spread_pct") is not None else mkt.get("spread_pct", 0.0)
+            net_raw = br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else mkt.get("net_profit", 0.0)
+            spread_pct = float(spread_raw or 0.0)
+            net_profit_usdt = float(net_raw or 0.0)
+
+            gas_cost_usdt = float(br.get("gas_cost_usdt") if br.get("gas_cost_usdt") is not None else (mkt.get("gas_cost_usdt") or 0.0105))
+            if br.get("dex_fees_usdt") is not None:
+                dex_fees_usdt = float(br.get("dex_fees_usdt"))
+            else:
+                b_fee = br.get("buy_fee_pct")
+                s_fee = br.get("sell_fee_pct")
+                if b_fee is not None or s_fee is not None:
+                    b_f = float(b_fee if b_fee is not None else default_fee_pct)
+                    s_f = float(s_fee if s_fee is not None else default_fee_pct)
+                    dex_fees_usdt = scan_amt * ((b_f + s_f) / 100.0)
+                else:
+                    is_v3_pair = config.is_v3_dex(buy_dex, chain_id=target_cid) and config.is_v3_dex(sell_dex, chain_id=target_cid)
+                    dex_fees_usdt = scan_amt * (0.0002 if is_v3_pair else 0.006)
+
+            break_even_pct = round(((dex_fees_usdt + gas_cost_usdt) / max(scan_amt, 1e-6)) * 100.0, 4)
+            is_guarded = bool(br.get("unrealistic_spread_guard", False))
+            exec_status = str(br.get("execution_status") or "EXECUTABLE")
+
+            if not is_guarded and exec_status == "EXECUTABLE" and net_profit_usdt >= live_min_profit:
+                row_status = "EXECUTE READY"
+            elif not is_guarded and spread_pct >= 0.20:
+                row_status = "NEAR"
+            else:
+                row_status = "WAITING"
+
+            return {
+                "pair": pair_str,
+                "route": route_str,
+                "buy_dex": buy_dex,
+                "sell_dex": sell_dex,
+                "spread_pct": round(spread_pct, 4),
+                "net_profit_usdt": round(net_profit_usdt, 4),
+                "break_even_pct": break_even_pct,
+                "status": row_status,
+                "execution_status": exec_status,
+                "gas_cost_usdt": round(gas_cost_usdt, 4),
+                "dex_fees_usdt": round(dex_fees_usdt, 4),
+            }
+
+        with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
+            rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
+
+        now_ts_ms = time.time() * 1000.0
+        payload = {
+            "success": True,
+            "chain_id": target_cid,
+            "trade_amount": scan_amt,
+            "live_min_net_profit_usdt": live_min_profit,
+            "cached": False,
+            "ttl_seconds": _LIVE_SPREADS_CACHE_TTL_SEC,
+            "updated_at": utc_now_iso(),
+            "timestamp": now_ts_ms,
+            "rows": rows,
+        }
+        with _LIVE_SPREADS_CACHE_LOCK:
+            _LIVE_SPREADS_CACHE[cache_key] = {
+                "stored_at": time.monotonic(),
+                "payload": payload,
+            }
+        return jsonify(payload)
+    except Exception as exc:
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+
 @app.route("/api/pair/switch", methods=["POST"])
 @require_user_auth
 def switch_pair_api():

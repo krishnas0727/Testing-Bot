@@ -529,6 +529,74 @@ class DEXApiTests(unittest.TestCase):
         finally:
             config.PRIVATE_KEY = ""
 
+    def test_live_spreads_endpoint_cache_and_dashboard_ui(self):
+        """Verify GET /api/live-spreads evaluates all 6 Arbitrum pairs, caches for 4s, and renders UI table."""
+        import app as app_mod
+
+        app_mod._LIVE_SPREADS_CACHE.clear()
+        sample_map = {
+            "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "spread_pct": 0.45, "net_profit_usdt": 0.011, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "spread_pct": 0.21, "net_profit_usdt": -0.001, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDT": {"buy_dex": "PancakeSwap_V3", "sell_dex": "Camelot_V3", "spread_pct": 0.02, "net_profit_usdt": -0.0096, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "spread_pct": 0.35, "net_profit_usdt": 0.0065, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "spread_pct": 0.0, "net_profit_usdt": -0.0095, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "spread_pct": 0.22, "net_profit_usdt": 0.0005, "dex_fees_usdt": 0.0037, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+        }
+
+        def _fake_analyze(**kwargs):
+            sym = kwargs.get("symbol")
+            self.assertEqual(kwargs.get("chain_id"), 42161)
+            self.assertEqual(kwargs.get("trading_mode"), "LIVE")
+            self.assertEqual(float(kwargs.get("custom_amount")), 5.0)
+            row = sample_map[sym]
+            return {"token_pair": sym, "best_route": dict(row, token_pair=sym)}
+
+        try:
+            with patch("arbitrage.analyze_market", side_effect=_fake_analyze) as mock_am:
+                res1 = self.client.get("/api/live-spreads")
+                self.assertEqual(res1.status_code, 200)
+                data1 = res1.get_json()
+                self.assertTrue(data1["success"])
+                self.assertEqual(data1["chain_id"], 42161)
+                self.assertEqual(float(data1["trade_amount"]), 5.0)
+                self.assertFalse(data1["cached"])
+                self.assertEqual(mock_am.call_count, 6)
+
+                rows = {r["pair"]: r for r in data1["rows"]}
+                self.assertEqual(set(rows.keys()), set(sample_map.keys()))
+                for pair_name, row in rows.items():
+                    self.assertIn("route", row)
+                    self.assertIn("spread_pct", row)
+                    self.assertIn("net_profit_usdt", row)
+                    self.assertIn("break_even_pct", row)
+                    self.assertIn("status", row)
+                    self.assertIn("->", row["route"])
+
+                self.assertEqual(rows["ARB/USDC"]["status"], "EXECUTE READY")
+                self.assertEqual(rows["USDC/USDT"]["status"], "EXECUTE READY")
+                self.assertEqual(rows["WETH/USDC"]["status"], "NEAR")
+                self.assertEqual(rows["PENDLE/USDC"]["status"], "NEAR")
+                self.assertEqual(rows["WETH/USDT"]["status"], "WAITING")
+                self.assertEqual(rows["GMX/USDC"]["status"], "WAITING")
+                self.assertGreater(rows["ARB/USDC"]["break_even_pct"], 0.0)
+
+                # Second immediate call hits 4s cache without triggering analyze_market
+                res2 = self.client.get("/api/live-spreads")
+                self.assertEqual(res2.status_code, 200)
+                data2 = res2.get_json()
+                self.assertTrue(data2["cached"])
+                self.assertEqual(mock_am.call_count, 6)
+
+            # Verify dashboard HTML & JS include the Live Multi-Pair Spread Monitor elements
+            html_res = self.client.get("/")
+            self.assertEqual(html_res.status_code, 200)
+            html_body = html_res.get_data(as_text=True)
+            self.assertIn("liveSpreadsCard", html_body)
+            self.assertIn("liveSpreadsTableBody", html_body)
+            self.assertIn("liveSpreadsUpdatedAgo", html_body)
+        finally:
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -833,6 +833,38 @@
             </div>
         </div>
 
+        <!-- LIVE MULTI-PAIR SPREAD MONITOR -->
+        <div class="panel" id="liveSpreadsCard" style="margin-top:20px;">
+            <div class="panel-header" style="margin-bottom:10px;">
+                <div>
+                    <h2>Live Multi-Pair Spread Monitor <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM 42161</span></h2>
+                    <p>Live Market Spreads ($5.00 LIVE V3 quotes, 5s auto-refresh)</p>
+                </div>
+                <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <span id="liveSpreadsUpdatedAgo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted); background:rgba(15,23,42,0.8); padding:4px 8px; border-radius:4px; border:1px solid #1e293b;">Updated --s ago</span>
+                    <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="fetchLiveSpreads(true)">🔄 Refresh Spreads</button>
+                </div>
+            </div>
+            <div style="overflow-x:auto;">
+                <table class="data-table" style="width:100%; border-collapse:collapse; font-size:12px;">
+                    <thead>
+                        <tr style="border-bottom:1px solid #1e293b; color:var(--text-muted); text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:0.4px;">
+                            <th style="padding:8px 10px;">Pair</th>
+                            <th style="padding:8px 10px;">Best V3 Route</th>
+                            <th style="padding:8px 10px; text-align:right;">Live Spread %</th>
+                            <th style="padding:8px 10px; text-align:right;">Est. Net ($5)</th>
+                            <th style="padding:8px 10px; text-align:right;">Status</th>
+                        </tr>
+                    </thead>
+                    <tbody id="liveSpreadsTableBody">
+                        <tr>
+                            <td colspan="5" style="padding:12px 10px; text-align:center; color:var(--text-muted);">Loading live Arbitrum spreads...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
         <!-- MULTI-PAIR OPPORTUNITY HEATMAP -->
         <div class="panel" style="margin-top:20px;">
             <div class="panel-header">

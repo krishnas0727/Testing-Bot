@@ -1263,6 +1263,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
                 if (typeof fetchMarketData === "function") fetchMarketData(true);
                 if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
+                if (typeof fetchLiveSpreads === "function") fetchLiveSpreads(true);
                 if (typeof fetchUnifiedArbitrageQuote === "function") fetchUnifiedArbitrageQuote(true);
                 startPolling();
                 loadTrades();
@@ -1477,11 +1478,74 @@ function updateChart(prices, sym = "") {
 
 let _marketPollingTimer = null;
 let _multiPairPollingTimer = null;
+let _liveSpreadsPollingTimer = null;
+let _liveSpreadsAgeTimer = null;
+let _liveSpreadsLastUpdatedMs = 0;
+let isFetchingLiveSpreads = false;
 const MARKET_POLL_INTERVAL_MS = 750;
+function updateLiveSpreadsAgeLabel() {
+    const el = document.getElementById("liveSpreadsUpdatedAgo");
+    if (!el) return;
+    if (!_liveSpreadsLastUpdatedMs) {
+        el.innerText = "Updated --s ago";
+        return;
+    }
+    const secs = Math.max(0, Math.floor((Date.now() - _liveSpreadsLastUpdatedMs) / 1000));
+    el.innerText = `Updated ${secs}s ago`;
+}
+async function fetchLiveSpreads(force = false) {
+    const tbody = document.getElementById("liveSpreadsTableBody");
+    if (!tbody) return;
+    if (isFetchingLiveSpreads && !force) return;
+    isFetchingLiveSpreads = true;
+    try {
+        const res = await fetch("/api/live-spreads?chain_id=42161&amount=5.0", { cache: "no-store" });
+        const data = await res.json();
+        if (!data || !data.success || !Array.isArray(data.rows)) return;
+        _liveSpreadsLastUpdatedMs = Date.now();
+        updateLiveSpreadsAgeLabel();
+        if (data.rows.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="padding:12px 10px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = data.rows.map(row => {
+            const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
+            const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
+            const spreadNum = Number(row.spread_pct || 0);
+            const netNum = Number(row.net_profit_usdt || 0);
+            const beNum = Number(row.break_even_pct || 0);
+            const statusStr = String(row.status || "WAITING");
+            const isGreen = statusStr === "EXECUTE READY" || spreadNum >= 0.33 || netNum >= 0.005;
+            const isAmber = !isGreen && (statusStr === "NEAR" || spreadNum >= 0.20);
+            const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
+            const netColor = netNum >= 0.005 ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
+            const badgeStyle = isGreen
+                ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
+                : (isAmber
+                    ? "background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.45);"
+                    : "background:rgba(148,163,184,0.12); color:#94a3b8; border:1px solid rgba(148,163,184,0.28);");
+            const netSign = netNum >= 0 ? "+" : "-";
+            const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
+            const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
+            return `<tr onclick="quickSwitchPair('${pairEsc}')" style="border-bottom:1px solid rgba(30,41,59,0.6); cursor:pointer;" title="Click to switch active pair to ${pairEsc} (Break-even: ${beNum.toFixed(2)}%)">
+                <td style="padding:8px 10px; font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}</td>
+                <td style="padding:8px 10px; font-family:var(--font-mono); color:#cbd5e1; font-size:11px;">${routeEsc}</td>
+                <td style="padding:8px 10px; text-align:right; font-family:var(--font-mono); font-weight:700; color:${spreadColor};">${spreadFormatted}</td>
+                <td style="padding:8px 10px; text-align:right; font-family:var(--font-mono); font-weight:700; color:${netColor};">${netFormatted}</td>
+                <td style="padding:8px 10px; text-align:right;"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${statusStr}</span></td>
+            </tr>`;
+        }).join("");
+    } catch (e) {
+        /* non-fatal polling failure */
+    } finally {
+        isFetchingLiveSpreads = false;
+    }
+}
 function startPolling() {
     if (currentAuthUser) {
         fetchMarketData();
         if (typeof fetchMultiPairData === "function") fetchMultiPairData();
+        if (typeof fetchLiveSpreads === "function") fetchLiveSpreads();
     }
     if (!_marketPollingTimer) {
         _marketPollingTimer = setInterval(() => {
@@ -1496,6 +1560,16 @@ function startPolling() {
                 fetchMultiPairData();
             }
         }, 5000);
+    }
+    if (!_liveSpreadsPollingTimer) {
+        _liveSpreadsPollingTimer = setInterval(() => {
+            if (currentAuthUser && typeof fetchLiveSpreads === "function") {
+                fetchLiveSpreads();
+            }
+        }, 5000);
+    }
+    if (!_liveSpreadsAgeTimer) {
+        _liveSpreadsAgeTimer = setInterval(updateLiveSpreadsAgeLabel, 1000);
     }
 }
 
