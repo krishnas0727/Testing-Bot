@@ -2102,10 +2102,17 @@ def prices_api():
             dex: {
                 "base_reserve": float(q.get("base_reserve", 0.0)),
                 "quote_reserve": float(q.get("quote_reserve", 0.0)),
+                "pool_address": str(q.get("pool_address") or ""),
+                "pool_liquidity": int(q.get("pool_liquidity") or 0),
+                "pool_base_reserve": float(q.get("pool_base_reserve", 0.0) or 0.0),
+                "pool_quote_reserve": float(q.get("pool_quote_reserve", 0.0) or 0.0),
+                "pool_tvl_usd": float(q.get("pool_tvl_usd", 0.0) or 0.0),
                 "source": q.get("source", "rpc"),
                 "is_v3": bool(q.get("is_v3", False)),
                 "fee_pct": q.get("fee_pct"),
                 "fee_tier_bps": q.get("fee_tier_bps"),
+                "is_dynamic_fee": bool(q.get("is_dynamic_fee", False)),
+                "fee_label": q.get("fee_label"),
                 "v3_adapter_configured": q.get("v3_adapter_configured"),
                 "execution_status": q.get("execution_status"),
             }

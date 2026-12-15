@@ -857,10 +857,19 @@ function buildOrderedDexEntries(payload, data) {
                 spot_price: spot,
                 base_reserve: Number(dp.base_reserve !== undefined ? dp.base_reserve : (r.base_reserve || 0)),
                 quote_reserve: Number(dp.quote_reserve !== undefined ? dp.quote_reserve : (r.quote_reserve || 0)),
+                pool_address: dp.pool_address || r.pool_address || "",
+                pool_liquidity: Number(dp.pool_liquidity !== undefined ? dp.pool_liquidity : (r.pool_liquidity || 0)),
+                pool_base_reserve: Number(dp.pool_base_reserve !== undefined ? dp.pool_base_reserve : (r.pool_base_reserve || 0)),
+                pool_quote_reserve: Number(dp.pool_quote_reserve !== undefined ? dp.pool_quote_reserve : (r.pool_quote_reserve || 0)),
+                pool_tvl_usd: Number(dp.pool_tvl_usd !== undefined ? dp.pool_tvl_usd : (r.pool_tvl_usd || 0)),
                 source: dp.source || r.source || "rpc",
                 is_v3: Boolean(dp.is_v3 || dex.includes("_V3")),
                 fee_pct: dp.fee_pct !== undefined ? Number(dp.fee_pct) : 0.30,
                 fee_tier_bps: dp.fee_tier_bps !== undefined ? Number(dp.fee_tier_bps) : 3000,
+                is_dynamic_fee: Boolean(dp.is_dynamic_fee || r.is_dynamic_fee || dex === "Camelot_V3"),
+                fee_label: dp.fee_label || r.fee_label || "",
+                na_reason: dp.na_reason || "",
+                status_label: dp.status_label || status,
                 execution_status: dp.execution_status || "EXECUTABLE",
                 v3_adapter_configured: dp.v3_adapter_configured !== undefined ? Boolean(dp.v3_adapter_configured) : !dex.includes("_V3"),
             };
@@ -877,7 +886,7 @@ function populateDexSelectors(chainId, dexEntries = [], buyDex = "", sellDex = "
     const fmtOpt = (e) => {
         const suffix = e.status === "ALT_PAIR" && e.available_pair
             ? ` (Alt: ${e.available_pair})`
-            : (e.status === "NO_POOL" ? " (No pool)" : "");
+            : (e.status === "NO_POOL" ? ` (${e.na_reason || (Number(chainId) === 42161 && e.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "No pool")})` : "");
         return `<option value="${e.dex}">${e.label}${suffix}</option>`;
     };
     const buyHtml = ['<option value="">AUTO (Best Buy)</option>'].concat(entries.map(fmtOpt)).join("");
@@ -2304,7 +2313,7 @@ function updateDashboardUI(payload) {
             const pairLbl = isAlt && d.available_pair ? d.available_pair : sym;
             const dec = ((d.spot_price > 0 && d.spot_price < 10) || pairLbl === "USDC/USDT" || pairLbl === "USDC.e/USDT") ? 4 : 2;
             const feeBadge = d.is_v3
-                ? ` <span style='font-size:9px; color:#f59e0b;'>(${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " QO" : ""})</span>`
+                ? ` <span style='font-size:9px; color:#f59e0b;'>(${(d.is_dynamic_fee || d.dex === "Camelot_V3") ? "V3 DYNAMIC" : Number(d.fee_pct || 0.05).toFixed(2) + "%"}${d.execution_status === "QUOTE_ONLY" ? " QO" : ""})</span>`
                 : "";
             const tag = isBuy
                 ? " <span style='font-size:9px; color:#38bdf8;'>(BUY)</span>"
@@ -2312,7 +2321,8 @@ function updateDashboardUI(payload) {
             const clickAttr = isAlt && d.available_pair
                 ? ` onclick="quickSwitchPair('${d.available_pair}')" title="Click to switch to ${d.available_pair}" style="cursor:pointer;"`
                 : "";
-            const valText = d.spot_price > 0 ? `$${d.spot_price.toFixed(dec)}` : (isNoPool ? "N/A" : "--");
+            const naLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "N/A");
+            const valText = d.spot_price > 0 ? `$${d.spot_price.toFixed(dec)}` : (isNoPool ? naLabel : "--");
             const idAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniswap"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiSwap"' : "");
             const lblAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
             return `
@@ -2705,13 +2715,20 @@ function updateDashboardUI(payload) {
             const roleBadge = isBuy
                 ? '<span class="badge badge-blue" style="font-size:10px; margin-left:4px;">BEST BUY</span>'
                 : (isSell ? '<span class="badge badge-green" style="font-size:10px; margin-left:4px;">BEST SELL</span>' : "");
+            const dispBaseRes = (d.is_v3 && d.pool_base_reserve > 0) ? d.pool_base_reserve : d.base_reserve;
+            const dispQuoteRes = (d.is_v3 && d.pool_quote_reserve > 0) ? d.pool_quote_reserve : d.quote_reserve;
+            const isDyn = Boolean(d.is_dynamic_fee || d.fee_label === "V3 DYNAMIC" || d.dex === "Camelot_V3");
+            const v3ProtoTxt = isDyn ? "V3 DYNAMIC" : `V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%`;
+            const v3Tooltip = isDyn ? ` title="Algebra Dynamic Fee (${Number(d.fee_pct || 0.01).toFixed(2)}%)"` : "";
+            const noPoolLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "NO POOL");
+            const noPoolCls = noPoolLabel === "N/A ON ARB" ? "badge-gray" : "badge-red";
             const qoBadge = d.is_v3 && d.execution_status === "QUOTE_ONLY"
-                ? `<span class="badge badge-yellow" style="font-size:9px; margin-left:4px;" title="V3 Quoter active (${Number(d.fee_pct || 0.05).toFixed(2)}% tier); configure V3ToV2RouterAdapter for atomic execution">QUOTE_ONLY (${Number(d.fee_pct || 0.05).toFixed(2)}%)</span>`
-                : (d.is_v3 ? `<span class="badge badge-blue" style="font-size:9px; margin-left:4px;">V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%</span>` : "");
+                ? `<span class="badge badge-yellow" style="font-size:9px; margin-left:4px;" title="V3 Quoter active (${Number(d.fee_pct || 0.05).toFixed(2)}% tier); configure V3ToV2RouterAdapter for atomic execution">QUOTE_ONLY (${v3ProtoTxt})</span>`
+                : (d.is_v3 ? `<span class="badge badge-blue" style="font-size:9px; margin-left:4px;"${v3Tooltip}>${v3ProtoTxt}</span>` : "");
             const srcBadge = isAlt
                 ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:10px; cursor:pointer;" onclick="quickSwitchPair('${d.available_pair}')">ALT: ${d.available_pair} ➔</span>`
                 : (isNoPool
-                    ? '<span class="badge badge-red" style="font-size:10px;">NO POOL</span>'
+                    ? `<span class="badge ${noPoolCls}" style="font-size:10px;">${noPoolLabel}</span>`
                     : (d.source === "on-chain-rpc"
                         ? '<span class="badge badge-green">ON-CHAIN RPC</span>'
                         : '<span class="badge badge-yellow">MOCK SIMULATED</span>'));
@@ -2729,11 +2746,11 @@ function updateDashboardUI(payload) {
                         </div>
                         <div class="pool-stat-row">
                             <span class="pool-stat-label">Base Reserve (${dBase}):</span>
-                            <strong class="pool-stat-val">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</strong>
+                            <strong class="pool-stat-val">${dispBaseRes.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</strong>
                         </div>
                         <div class="pool-stat-row">
                             <span class="pool-stat-label">Quote Reserve (${dQuote}):</span>
-                            <strong class="pool-stat-val">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</strong>
+                            <strong class="pool-stat-val">$${dispQuoteRes.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</strong>
                         </div>
                     </div>
                 </div>
@@ -2753,21 +2770,29 @@ function updateDashboardUI(payload) {
             const [dBase, dQuote] = dispPair.includes("/") ? dispPair.split("/") : [baseSym, quoteSym];
             const isBuy = !isAlt && !isNoPool && best.buy_dex === d.dex;
             const isSell = !isAlt && !isNoPool && best.sell_dex === d.dex;
+            const dispBaseRes = (d.is_v3 && d.pool_base_reserve > 0) ? d.pool_base_reserve : d.base_reserve;
+            const dispQuoteRes = (d.is_v3 && d.pool_quote_reserve > 0) ? d.pool_quote_reserve : d.quote_reserve;
+            const isDyn = Boolean(d.is_dynamic_fee || d.fee_label === "V3 DYNAMIC" || d.dex === "Camelot_V3");
+            const v3ProtoTxt = isDyn ? "V3 DYNAMIC" : `V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%`;
+            const v3Tooltip = isDyn ? ` title="Algebra Dynamic Fee (${Number(d.fee_pct || 0.01).toFixed(2)}%)"` : "";
+            const noPoolLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "NO POOL");
             const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
             const pairCell = isAlt && d.available_pair
                 ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 8px; font-size:10px;">Switch ${d.available_pair}</button>`
-                : dispPair;
-            const protoCell = d.is_v3
-                ? `<span class="badge badge-blue" style="font-size:9px;">V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
-                : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 0.30%</span>`;
-            const srcBadgeCls = isNoPool ? "badge-red" : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
-            const srcTxt = isNoPool ? "NO POOL" : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
+                : (isNoPool && noPoolLabel === "N/A ON ARB" ? "--" : dispPair);
+            const protoCell = isNoPool && noPoolLabel === "N/A ON ARB"
+                ? `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 (Unavail)</span>`
+                : (d.is_v3
+                    ? `<span class="badge ${isDyn ? "badge-yellow" : "badge-blue"}" style="font-size:9px;"${v3Tooltip}>${v3ProtoTxt}${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
+                    : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 0.30%</span>`);
+            const srcBadgeCls = isNoPool ? (noPoolLabel === "N/A ON ARB" ? "badge-gray" : "badge-red") : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
+            const srcTxt = isNoPool ? noPoolLabel : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
             return `
                 <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>
                     <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
                     <td>${pairCell}</td>
-                    <td class="num">${d.base_reserve.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}</td>
-                    <td class="num">$${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}</td>
+                    <td class="num">${isNoPool ? "--" : `${dispBaseRes.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}`}</td>
+                    <td class="num">${isNoPool ? "--" : `$${dispQuoteRes.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}`}</td>
                     <td>${protoCell}</td>
                     <td class="num"><span class="badge ${srcBadgeCls}" style="font-size:9px;">${srcTxt}</span></td>
                 </tr>
@@ -2777,14 +2802,19 @@ function updateDashboardUI(payload) {
 
     // Live Multi-DEX Pool Depth Ratio Gauge (scoped to pools active on current sym)
     const depthDexes = activeOnlyDexes.length > 0 ? activeOnlyDexes : orderedDexes;
-    const totalPoolDepth = depthDexes.reduce((acc, d) => acc + Math.max(0, d.quote_reserve), 0);
+    const getDepthQuoteVal = (d) => {
+        if (d.is_v3 && d.pool_tvl_usd > 0) return Number(d.pool_tvl_usd);
+        if (d.is_v3 && d.pool_quote_reserve > 0) return Number(d.pool_quote_reserve);
+        return Math.max(0, Number(d.quote_reserve || 0));
+    };
+    const totalPoolDepth = depthDexes.reduce((acc, d) => acc + Math.max(0, getDepthQuoteVal(d)), 0);
     const depthBarContainer = document.getElementById("depthBarContainer");
     const depthLabelsGrid = document.getElementById("depthLabelsGrid");
     const depthRatioSummary = document.getElementById("depthRatioSummary");
 
     if (depthDexes.length > 0 && depthBarContainer && depthLabelsGrid) {
         const shares = depthDexes.map(d =>
-            totalPoolDepth > 0 ? (Math.max(0, d.quote_reserve) / totalPoolDepth) * 100.0 : (100.0 / depthDexes.length)
+            totalPoolDepth > 0 ? (Math.max(0, getDepthQuoteVal(d)) / totalPoolDepth) * 100.0 : (100.0 / depthDexes.length)
         );
         depthBarContainer.innerHTML = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
@@ -2795,7 +2825,8 @@ function updateDashboardUI(payload) {
         depthLabelsGrid.innerHTML = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const pct = Math.round(shares[idx]);
-            return `<span style="color:${st.border};">${d.label}: $${d.quote_reserve.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span>`;
+            const qDisp = getDepthQuoteVal(d);
+            return `<span style="color:${st.border};">${d.label}: $${qDisp.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span>`;
         }).join("");
 
         if (depthRatioSummary) {

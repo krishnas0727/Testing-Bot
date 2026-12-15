@@ -342,6 +342,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "swap_router": "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
                 "factory": "0x0BFbCF9fa4f9C56B0F40a671Ad40E0805A091865",
                 "fee_tiers": [100, 500, 3000],
+                "reserve_fee_tiers": [100, 500, 2500, 3000, 10000],
+                "max_fee_tier_bps": 10000,
                 "uses_deadline": True,
                 "adapter_env": "PANCAKESWAP_V3_ADAPTER_ADDRESS",
                 "adapter_address": os.getenv("PANCAKESWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_PANCAKESWAP_V3_ADAPTER", "")),
@@ -357,6 +359,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             },
             "Camelot_V3": {
                 "protocol_type": "algebra",
+                "is_dynamic_fee": True,
+                "fee_label": "V3 DYNAMIC",
                 "quoter_v2": "0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E",
                 "swap_router": "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
                 "factory": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
@@ -366,6 +370,9 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "adapter_env": "CAMELOT_V3_ADAPTER_ADDRESS",
                 "adapter_address": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")),
             },
+        },
+        "unavailable_dex_labels": {
+            "PancakeSwap_V2": "N/A ON ARB",
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",

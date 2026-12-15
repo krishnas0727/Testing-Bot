@@ -819,6 +819,151 @@ class DEXApiTests(unittest.TestCase):
                 app_mod.stop_background_spread_collector(timeout=2.0)
                 app_mod.clear_latest_live_quotes()
 
+    def test_pancakeswap_v3_queries_all_tiers_and_selects_highest_liquidity(self):
+        """PancakeSwap V3 WETH/USDC queries [100, 500, 2500, 3000, 10000] and picks the highest-liquidity pool."""
+        import dex_engine
+
+        arb = config.CHAIN_REGISTRY[42161]
+        pc_cfg = arb["v3_protocols"]["PancakeSwap_V3"]
+        self.assertEqual(pc_cfg["reserve_fee_tiers"], [100, 500, 2500, 3000, 10000])
+
+        weth_addr = arb["tokens"]["WETH"]["address"].lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        factory_addr = pc_cfg["factory"].lower()
+        quoter_addr = pc_cfg["quoter_v2"].lower()
+        pools_by_tier = {
+            100: "0x1111111111111111111111111111111111110100",
+            500: "0x1111111111111111111111111111111111110500",
+            2500: "0x1111111111111111111111111111111111112500",
+            3000: "0x0000000000000000000000000000000000000000",
+            10000: "0x1111111111111111111111111111111111119999",
+        }
+        liq_by_pool = {
+            pools_by_tier[100]: 91_567_902_066_957,
+            pools_by_tier[500]: 20_374_635_218_167_370,
+            pools_by_tier[2500]: 985_399_089_083,
+            pools_by_tier[10000]: 218_296_498_430,
+        }
+        bal_by_pool = {
+            pools_by_tier[100]: (int(97.5 * 1e18), int(5027.0 * 1e6)),
+            pools_by_tier[500]: (int(323.45 * 1e18), int(36048.0 * 1e6)),
+            pools_by_tier[2500]: (int(0.02 * 1e18), int(27.0 * 1e6)),
+            pools_by_tier[10000]: (int(0.05 * 1e18), int(113.0 * 1e6)),
+        }
+        queried_tiers = set()
+
+        def fake_eth_call(to_addr, calldata, block="latest", chain_id=None):
+            t = str(to_addr or "").lower()
+            cd = str(calldata or "").lower()
+            if t == factory_addr and cd.startswith("0x1698ee82"):
+                tier = int(cd[-64:], 16)
+                queried_tiers.add(tier)
+                return "0x" + pools_by_tier.get(tier, "0x" + "0" * 40)[2:].rjust(64, "0")
+            if t in liq_by_pool and cd.startswith("0x1a686502"):
+                return "0x" + hex(liq_by_pool[t])[2:].zfill(64)
+            if t in (weth_addr, usdc_addr) and cd.startswith("0x70a08231"):
+                spender = ("0x" + cd[-40:]).lower()
+                b_weth, b_usdc = bal_by_pool.get(spender, (0, 0))
+                amt = b_weth if t == weth_addr else b_usdc
+                return "0x" + hex(amt)[2:].zfill(64)
+            if t == quoter_addr and cd.startswith("0xc6a5026a"):
+                fee_val = int(cd[-128:-64], 16)
+                tok_in = ("0x" + cd[10:74][-40:]).lower()
+                if tok_in == usdc_addr:
+                    # Tier 100 quotes slightly more output than tier 500, yet highest liquidity (tier 500) must win
+                    weth_out = int((5.0 / (2990.0 if fee_val == 100 else 3000.0)) * 1e18)
+                    return "0x" + hex(weth_out)[2:].zfill(64)
+                return "0x" + hex(int(4.99 * 1e6))[2:].zfill(64)
+            return "0x"
+
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._V3_POOL_ADDR_CACHE.clear()
+        with patch("dex_engine.eth_call", side_effect=fake_eth_call):
+            q = dex_engine.fetch_v3_quote("PancakeSwap_V3", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+
+        self.assertEqual(queried_tiers, {100, 500, 2500, 3000, 10000})
+        self.assertEqual(q["fee_tier_bps"], 500)
+        self.assertAlmostEqual(q["fee_pct"], 0.05, places=4)
+        self.assertEqual(q["pool_address"].lower(), pools_by_tier[500])
+        self.assertAlmostEqual(q["pool_base_reserve"], 323.45, delta=0.1)
+        self.assertAlmostEqual(q["pool_quote_reserve"], 36048.0, delta=1.0)
+        self.assertFalse(q["is_dynamic_fee"])
+
+    def test_camelot_v3_algebra_pool_by_pair_balances_and_dynamic_fee(self):
+        """Camelot V3 uses Algebra poolByPair(), live token balances, and globalState() dynamic fee -> V3 DYNAMIC."""
+        import dex_engine
+
+        arb = config.CHAIN_REGISTRY[42161]
+        cam_cfg = arb["v3_protocols"]["Camelot_V3"]
+        weth_addr = arb["tokens"]["WETH"]["address"].lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        factory_addr = cam_cfg["factory"].lower()
+        quoter_addr = cam_cfg["quoter_v2"].lower()
+        pool_addr = "0xb1026b8e7276e7ac75410f1fcbbe21796e8f7526"
+
+        def fake_eth_call(to_addr, calldata, block="latest", chain_id=None):
+            t = str(to_addr or "").lower()
+            cd = str(calldata or "").lower()
+            if t == factory_addr and cd.startswith("0xd9a641e1"):
+                return "0x" + pool_addr[2:].rjust(64, "0")
+            if t == pool_addr and cd.startswith("0x1a686502"):
+                return "0x" + hex(9_876_543_210_000_000)[2:].zfill(64)
+            if t == pool_addr and cd.startswith("0xe76c01e4"):
+                # 8-word Algebra globalState: feeZto=150 (0.015%), feeOtz=150 (0.015%)
+                words = [2935289917473423634160153, 0, 150, 150, 60011, 150, 150, 1]
+                return "0x" + "".join(hex(w)[2:].zfill(64) for w in words)
+            if t in (weth_addr, usdc_addr) and cd.startswith("0x70a08231"):
+                amt = int(142.5 * 1e18) if t == weth_addr else int(195_000.0 * 1e6)
+                return "0x" + hex(amt)[2:].zfill(64)
+            if t == quoter_addr and cd.startswith("0x2d9ebd1d"):
+                tok_in = ("0x" + cd[10:74][-40:]).lower()
+                if tok_in == usdc_addr:
+                    return "0x" + hex(int((5.0 / 3000.0) * 1e18))[2:].zfill(64) + hex(300)[2:].zfill(64)
+                return "0x" + hex(int(4.99 * 1e6))[2:].zfill(64) + hex(150)[2:].zfill(64)
+            return "0x"
+
+        dex_engine._MISSING_PAIR_CACHE.clear()
+        dex_engine._V3_POOL_ADDR_CACHE.clear()
+        with patch("dex_engine.eth_call", side_effect=fake_eth_call):
+            q = dex_engine.fetch_v3_quote("Camelot_V3", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+
+        self.assertTrue(q["is_dynamic_fee"])
+        self.assertEqual(q["fee_label"], "V3 DYNAMIC")
+        self.assertEqual(q["fee_tier_bps"], 150)
+        self.assertAlmostEqual(q["fee_pct"], 0.015, places=4)
+        self.assertEqual(q["pool_address"].lower(), pool_addr)
+        self.assertAlmostEqual(q["pool_base_reserve"], 142.5, delta=0.01)
+        self.assertAlmostEqual(q["pool_quote_reserve"], 195_000.0, delta=1.0)
+
+    def test_pancakeswap_v2_marked_na_on_arb_and_ui_badges(self):
+        """Arbitrum /api/prices marks missing PancakeSwap_V2 as N/A ON ARB and UI includes V3 DYNAMIC & N/A ON ARB."""
+        import arbitrage
+
+        sample_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 3333.0, "quote_reserve": 10_000_000.0, "pool_base_reserve": 400.0, "pool_quote_reserve": 1_200_000.0, "is_v3": True, "fee_pct": 0.05, "fee_tier_bps": 500, "source": "on-chain-rpc"},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3001.0, "base_reserve": 3332.0, "quote_reserve": 10_000_000.0, "pool_base_reserve": 323.45, "pool_quote_reserve": 36048.0, "is_v3": True, "fee_pct": 0.05, "fee_tier_bps": 500, "source": "on-chain-rpc"},
+            "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 3002.0, "base_reserve": 3331.0, "quote_reserve": 10_000_000.0, "pool_base_reserve": 142.5, "pool_quote_reserve": 195_000.0, "is_v3": True, "fee_pct": 0.015, "fee_tier_bps": 150, "is_dynamic_fee": True, "fee_label": "V3 DYNAMIC", "source": "on-chain-rpc"},
+        }
+        with patch("arbitrage.get_all_dex_quotes", return_value={}):
+            dex_prices = arbitrage.enrich_dex_prices_for_chain(
+                chain_id=42161,
+                active_symbol="WETH/USDC",
+                prices={k: v["spot_price"] for k, v in sample_quotes.items()},
+                reserves=sample_quotes,
+                alt_fetch_amount=5.0,
+                trading_mode="LIVE",
+            )
+        self.assertEqual(dex_prices["PancakeSwap_V2"]["status"], "NO_POOL")
+        self.assertEqual(dex_prices["PancakeSwap_V2"]["na_reason"], "N/A ON ARB")
+        self.assertEqual(dex_prices["Camelot_V3"]["fee_label"], "V3 DYNAMIC")
+        self.assertTrue(dex_prices["Camelot_V3"]["is_dynamic_fee"])
+        self.assertAlmostEqual(dex_prices["PancakeSwap_V3"]["pool_base_reserve"], 323.45, delta=0.01)
+
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn("V3 DYNAMIC", js_body)
+        self.assertIn("N/A ON ARB", js_body)
+        self.assertIn("pool_base_reserve", js_body)
+
 
 if __name__ == "__main__":
     unittest.main()

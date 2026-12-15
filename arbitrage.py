@@ -350,25 +350,41 @@ def enrich_dex_prices_for_chain(
         src_dict: Dict[str, Any],
     ) -> Dict[str, Any]:
         is_v3 = bool(src_dict.get("is_v3") or config.is_v3_dex(dex, chain_id=chain_id))
+        dyn_fee = bool(
+            src_dict.get("is_dynamic_fee")
+            or ((config.get_v3_protocol_config(dex, chain_id=chain_id) or {}).get("is_dynamic_fee"))
+        ) if is_v3 else False
         default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
         fee_pct_v = float(src_dict.get("fee_pct")) if src_dict.get("fee_pct") is not None else default_fee
         fee_bps_v = int(src_dict.get("fee_tier_bps") or round(fee_pct_v * 100))
+        fee_label_v = str(src_dict.get("fee_label") or ("V3 DYNAMIC" if dyn_fee else (f"V3 {fee_pct_v:.2f}%" if is_v3 else f"V2 {fee_pct_v:.2f}%")))
+        unavailable_labels = chain_info.get("unavailable_dex_labels") or {}
+        na_reason = str(src_dict.get("na_reason") or (unavailable_labels.get(dex, "") if status == "NO_POOL" else ""))
         adapter_ok = bool(src_dict.get("v3_adapter_configured") or config.is_v3_adapter_configured(dex, chain_id=chain_id)) if is_v3 else True
         exec_st = src_dict.get("execution_status") or ("EXECUTABLE" if adapter_ok else "QUOTE_ONLY")
         return {
             "dex": dex,
             "label": dex.replace("_", " "),
             "status": status,
+            "status_label": na_reason or status,
+            "na_reason": na_reason,
             "available_pair": avail_pair,
             "spot_price": round(spot_v, 6 if spot_v < 10.0 else 4) if spot_v > 0 else 0.0,
             "base_reserve": float(src_dict.get("base_reserve", 0.0)),
             "quote_reserve": float(src_dict.get("quote_reserve", 0.0)),
+            "pool_address": str(src_dict.get("pool_address") or ""),
+            "pool_liquidity": int(src_dict.get("pool_liquidity") or 0),
+            "pool_base_reserve": float(src_dict.get("pool_base_reserve", 0.0) or 0.0),
+            "pool_quote_reserve": float(src_dict.get("pool_quote_reserve", 0.0) or 0.0),
+            "pool_tvl_usd": float(src_dict.get("pool_tvl_usd", 0.0) or 0.0),
             "source": src_dict.get("source", "rpc" if status != "NO_POOL" else "unavailable"),
             "router": src_dict.get("router") or routers.get(dex, ""),
             "factory": factories.get(dex, ""),
             "is_v3": is_v3,
             "fee_pct": fee_pct_v,
             "fee_tier_bps": fee_bps_v,
+            "is_dynamic_fee": dyn_fee,
+            "fee_label": fee_label_v,
             "v3_adapter_configured": adapter_ok,
             "execution_status": exec_st,
         }
@@ -540,10 +556,17 @@ def _evaluate_single_pair(
         reserves[dex_name] = {
             "base_reserve": q["base_reserve"],
             "quote_reserve": q["quote_reserve"],
+            "pool_address": str(q.get("pool_address") or ""),
+            "pool_liquidity": int(q.get("pool_liquidity") or 0),
+            "pool_base_reserve": float(q.get("pool_base_reserve", 0.0) or 0.0),
+            "pool_quote_reserve": float(q.get("pool_quote_reserve", 0.0) or 0.0),
+            "pool_tvl_usd": float(q.get("pool_tvl_usd", 0.0) or 0.0),
             "source": q.get("source", "rpc"),
             "is_v3": is_v3_dex,
             "fee_pct": q_fee_pct,
             "fee_tier_bps": q_fee_bps,
+            "is_dynamic_fee": bool(q.get("is_dynamic_fee") or ((config.get_v3_protocol_config(dex_name, chain_id=chain_id_val) or {}).get("is_dynamic_fee"))) if is_v3_dex else False,
+            "fee_label": str(q.get("fee_label") or ("V3 DYNAMIC" if (is_v3_dex and (q.get("is_dynamic_fee") or ((config.get_v3_protocol_config(dex_name, chain_id=chain_id_val) or {}).get("is_dynamic_fee")))) else (f"V3 {q_fee_pct:.2f}%" if is_v3_dex else f"V2 {q_fee_pct:.2f}%"))),
             "v3_adapter_configured": q_adapter_ok,
             "execution_status": q_exec_st,
         }
@@ -556,16 +579,25 @@ def _evaluate_single_pair(
             "dex": dex_name,
             "label": dex_name.replace("_", " "),
             "status": "ACTIVE",
+            "status_label": "ACTIVE",
+            "na_reason": "",
             "available_pair": active_symbol,
             "spot_price": round(float(prices.get(dex_name, 0.0)), 6 if float(prices.get(dex_name, 0.0)) < 10.0 else 4),
             "base_reserve": float((reserves.get(dex_name) or {}).get("base_reserve", 0.0)),
             "quote_reserve": float((reserves.get(dex_name) or {}).get("quote_reserve", 0.0)),
+            "pool_address": str((reserves.get(dex_name) or {}).get("pool_address") or ""),
+            "pool_liquidity": int((reserves.get(dex_name) or {}).get("pool_liquidity") or 0),
+            "pool_base_reserve": float((reserves.get(dex_name) or {}).get("pool_base_reserve", 0.0) or 0.0),
+            "pool_quote_reserve": float((reserves.get(dex_name) or {}).get("pool_quote_reserve", 0.0) or 0.0),
+            "pool_tvl_usd": float((reserves.get(dex_name) or {}).get("pool_tvl_usd", 0.0) or 0.0),
             "source": (reserves.get(dex_name) or {}).get("source", "rpc"),
             "router": (chain_routers_map or {}).get(dex_name, ""),
             "factory": (chain_factories_map or {}).get(dex_name, ""),
             "is_v3": bool((reserves.get(dex_name) or {}).get("is_v3")),
             "fee_pct": float((reserves.get(dex_name) or {}).get("fee_pct", default_fee_pct)),
             "fee_tier_bps": int((reserves.get(dex_name) or {}).get("fee_tier_bps", 3000)),
+            "is_dynamic_fee": bool((reserves.get(dex_name) or {}).get("is_dynamic_fee", False)),
+            "fee_label": str((reserves.get(dex_name) or {}).get("fee_label") or ""),
             "v3_adapter_configured": bool((reserves.get(dex_name) or {}).get("v3_adapter_configured", True)),
             "execution_status": (reserves.get(dex_name) or {}).get("execution_status", "EXECUTABLE"),
         }
