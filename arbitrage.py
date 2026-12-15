@@ -40,6 +40,7 @@ from dex_engine import (
     is_v3_execution_ready,
     simulate_atomic_arbitrage,
 )
+from notifier import send_trade_email_async
 
 last_trade_time = 0
 last_trade_key = None
@@ -2066,17 +2067,46 @@ def execute_real_trade(
                 else:
                     print(f"[TRADE SIMULATED] net_profit=${actual_net:.6f} USDT (paper mode, no on-chain tx)", flush=True)
                 save_trade(trade_data, user_id=user_id)
+                if mode != "MOCK":
+                    send_trade_email_async({
+                        **trade_data,
+                        "chain_id": active_cid,
+                        "spread_pct": float(route.get("spread_pct", 0.0)),
+                        "net_profit": actual_net,
+                    })
     else:
         print(f"[TRADE FAILED] {result.get('message', 'Unknown error')} — NOT recording profit.", flush=True)
         if result.get("status") in ("REVERTED", "FAILED") and result.get("tx_hash"):
             gas_lost = float(result.get("gas_cost_usdt", 0.0))
-            save_trade({
+            fail_payload = {
                 "user_id": user_id,
                 "tx_hash": result["tx_hash"], "chain_id": active_cid, "buy_dex": buy_dex, "sell_dex": sell_dex,
                 "token_pair": symbol_str, "amount_in": trade_amt, "amount_out": trade_amt,
                 "gross_profit": 0.0, "net_profit": -gas_lost, "gas_used": int(result.get("gas_used", 0)),
                 "gas_cost_usdt": gas_lost, "status": "FAILED", "mode": mode,
-            }, user_id=user_id)
+            }
+            save_trade(fail_payload, user_id=user_id)
+            if mode != "MOCK":
+                send_trade_email_async({
+                    **fail_payload,
+                    "spread_pct": float(route.get("spread_pct", 0.0)),
+                    "reason": str(result.get("message") or result.get("status") or "Execution reverted/failed"),
+                })
+        elif mode != "MOCK" and result.get("status") in ("EXECUTION_ERROR", "TX_FAILED", "REVERTED", "FAILED"):
+            gas_lost = float(result.get("gas_cost_usdt", 0.0))
+            send_trade_email_async({
+                "status": str(result.get("status") or "FAILED"),
+                "chain_id": active_cid,
+                "buy_dex": buy_dex,
+                "sell_dex": sell_dex,
+                "token_pair": symbol_str,
+                "amount_in": trade_amt,
+                "spread_pct": float(route.get("spread_pct", 0.0)),
+                "gas_cost_usdt": gas_lost,
+                "net_profit": -gas_lost,
+                "tx_hash": str(result.get("tx_hash") or ""),
+                "reason": str(result.get("message") or "Critical live execution failure"),
+            })
 
     return result
 

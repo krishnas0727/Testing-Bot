@@ -981,6 +981,207 @@ class DEXApiTests(unittest.TestCase):
         self.assertNotIn("N/A ON ARB", js_body)
         self.assertIn("pool_base_reserve", js_body)
 
+    def test_gmail_smtp_async_notifier_and_test_email_endpoint(self):
+        """Non-blocking Gmail SMTP notifier sends IST + Arbiscan alert and /api/notifications/test-email returns delivery/error feedback."""
+        from unittest.mock import MagicMock
+        import notifier
+
+        tx_hash = "0x" + "d" * 64
+        sent_messages = []
+
+        mock_server = MagicMock()
+        mock_server.send_message.side_effect = lambda msg: sent_messages.append(msg)
+        mock_ssl_cm = MagicMock()
+        mock_ssl_cm.__enter__.return_value = mock_server
+
+        # 1. Disabled by default when NOTIFY_EMAIL_ENABLED=false
+        with patch.dict(os.environ, {"NOTIFY_EMAIL_ENABLED": "false"}, clear=False):
+            t_disabled = notifier.send_trade_email_async({"tx_hash": tx_hash, "net_profit": 0.02})
+            self.assertIsNone(t_disabled)
+
+        # 2. Async daemon thread dispatch with mocked smtplib.SMTP_SSL
+        env_cfg = {
+            "NOTIFY_EMAIL_ENABLED": "true",
+            "SMTP_SENDER_EMAIL": "bot@gmail.com",
+            "SMTP_APP_PASSWORD": "app-password-16ch",
+            "NOTIFY_RECIPIENT_EMAIL": "trader@gmail.com",
+        }
+        with patch.dict(os.environ, env_cfg, clear=False), \
+             patch("notifier.smtplib.SMTP_SSL", return_value=mock_ssl_cm) as smtp_cls:
+            t_bg = notifier.send_trade_email_async({
+                "status": "CONFIRMED",
+                "chain_id": 42161,
+                "token_pair": "ARB/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "amount_in": 5.0,
+                "spread_pct": 0.45,
+                "gas_cost_usdt": 0.0095,
+                "net_profit": 0.0125,
+                "tx_hash": tx_hash,
+            })
+            self.assertIsNotNone(t_bg)
+            self.assertTrue(t_bg.daemon)
+            t_bg.join(timeout=3.0)
+
+        smtp_cls.assert_called_once_with("smtp.gmail.com", 465, timeout=10)
+        mock_server.login.assert_called_once_with("bot@gmail.com", "app-password-16ch")
+        self.assertEqual(len(sent_messages), 1)
+        body = sent_messages[0].get_content()
+        self.assertIn("IST", body)
+        self.assertIn("ARB/USDC", body)
+        self.assertIn("Uniswap_V3 -> PancakeSwap_V3", body)
+        self.assertIn("$5.0000 USDT", body)
+        self.assertIn("0.4500%", body)
+        self.assertIn("$0.0095 USDT", body)
+        self.assertIn("+$0.0125 USDT", body)
+        self.assertIn(f"https://arbiscan.io/tx/{tx_hash}", body)
+
+        # 3. POST /api/notifications/test-email endpoint (success & missing credential error) & Settings UI button
+        sent_messages.clear()
+        with patch.dict(os.environ, env_cfg, clear=False), \
+             patch("notifier.smtplib.SMTP_SSL", return_value=mock_ssl_cm):
+            res_ok = self.client.post("/api/notifications/test-email", json={"chain_id": 42161})
+        self.assertEqual(res_ok.status_code, 200)
+        ok_data = res_ok.get_json()
+        self.assertTrue(ok_data["success"])
+        self.assertEqual(ok_data["recipient"], "trader@gmail.com")
+        self.assertEqual(len(sent_messages), 1)
+
+        with patch.dict(os.environ, {"SMTP_SENDER_EMAIL": "", "SMTP_APP_PASSWORD": "", "NOTIFY_RECIPIENT_EMAIL": ""}, clear=False):
+            res_err = self.client.post("/api/notifications/test-email", json={"chain_id": 42161})
+        self.assertEqual(res_err.status_code, 400)
+        err_data = res_err.get_json()
+        self.assertFalse(err_data["success"])
+        self.assertIn("Missing SMTP environment configuration", err_data["message"])
+
+        index_html = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="btnSendTestEmail"', index_html)
+        self.assertIn("Send Test Email", index_html)
+        self.assertIn("sendTestEmailAlert", js_body)
+        self.assertIn("/api/notifications/test-email", js_body)
+
+    def test_execute_arbitrage_triggers_email_notifier_only_in_live_mode(self):
+        """execute_arbitrage_trade fires non-blocking send_trade_email_async on live confirmation/failure and skips MOCK."""
+        import arbitrage
+
+        sample_route = {
+            "buy_dex": "Uniswap_V3",
+            "sell_dex": "PancakeSwap_V3",
+            "token_pair": "WETH/USDC",
+            "chain_id": 42161,
+            "buy_price": 3000.0,
+            "sell_price": 3020.0,
+            "spread_pct": 0.67,
+            "max_price_impact_pct": 0.05,
+            "execution_status": "EXECUTABLE",
+        }
+        profit_ok = {
+            "is_profitable": True,
+            "net_profit_usdt": 0.015,
+            "net_profit_pct": 0.30,
+            "gross_profit_usdt": 0.025,
+            "gas_cost_usdt": 0.010,
+            "slippage_cost_usdt": 0.0,
+            "weth_out": 0.00166,
+            "usdt_out": 5.025,
+            "min_usdt_out": 5.001,
+            "buy_impact_pct": 0.02,
+            "sell_impact_pct": 0.02,
+            "is_gas_acceptable": True,
+            "max_price_impact_pct": 0.02,
+        }
+        mock_settings = {
+            "chain_id": 42161,
+            "trading_mode": "LIVE",
+            "emergency_stop": False,
+            "live_trading_armed": True,
+            "wallet_address": "0x" + "1" * 40,
+            "trade_amount": 5.0,
+            "max_trade_amount": 20.0,
+            "min_profit": 0.005,
+            "max_daily_loss": 50.0,
+            "max_gas_price_gwei": 5.0,
+            "max_price_impact_pct": 1.0,
+            "slippage_pct": 0.5,
+        }
+        exec_ok = {
+            "success": True,
+            "tx_hash": "0x" + "f" * 64,
+            "trade": {
+                "tx_hash": "0x" + "f" * 64,
+                "chain_id": 42161,
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "token_pair": "WETH/USDC",
+                "amount_in": 5.0,
+                "amount_out": 5.025,
+                "gross_profit": 0.025,
+                "net_profit": 0.015,
+                "gas_cost_usdt": 0.010,
+            },
+        }
+        quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 100.0, "quote_reserve": 300_000.0, "fee_pct": 0.05},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3020.0, "base_reserve": 100.0, "quote_reserve": 302_000.0, "fee_pct": 0.05},
+        }
+
+        wb_ok = {
+            "is_connected": True,
+            "wallet_address": "0x" + "1" * 40,
+            "total_stable_usdt": 100.0,
+            "eth": 0.05,
+        }
+        gas_ok = {
+            "gas_units": 250_000,
+            "gas_price_wei": 20_000_000,
+            "gas_price_gwei": 0.02,
+            "gas_cost_usd": 0.010,
+            "l2_gas_cost_usd": 0.009,
+            "l1_fee_usd": 0.001,
+            "total_gas_cost_usd": 0.010,
+            "is_gas_acceptable": True,
+        }
+
+        with patch("arbitrage.config.TRADING_MODE", "LIVE"), \
+             patch("arbitrage.config.EMERGENCY_STOP", False), \
+             patch("arbitrage.load_all_bot_settings", return_value=mock_settings), \
+             patch("arbitrage.daily_loss_limit_reached", return_value=False), \
+             patch("wallet_manager.get_wallet_balances", return_value=wb_ok), \
+             patch("arbitrage.get_all_dex_quotes", return_value=quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+             patch("arbitrage._calculate_net_profit", return_value=profit_ok), \
+             patch("arbitrage.resolve_user_contract_address", return_value="0x" + "2" * 40), \
+             patch("arbitrage.config.PRIVATE_KEY", "0x" + "9" * 64), \
+             patch("arbitrage.execute_atomic_trade", return_value=exec_ok), \
+             patch("arbitrage.save_trade"), \
+             patch("arbitrage.send_trade_email_async") as mock_notify:
+            res = arbitrage.execute_real_trade(sample_route, is_manual=True, user_id=1)
+
+        self.assertTrue(res["success"], res)
+        mock_notify.assert_called_once()
+        notified = mock_notify.call_args[0][0]
+        self.assertEqual(notified["tx_hash"], "0x" + "f" * 64)
+        self.assertAlmostEqual(notified["spread_pct"], 0.67, places=2)
+        self.assertAlmostEqual(notified["net_profit"], 0.015, places=4)
+
+        # In MOCK mode, send_trade_email_async must NOT fire
+        mock_settings_mock = {**mock_settings, "trading_mode": "MOCK"}
+        with patch("arbitrage.config.TRADING_MODE", "MOCK"), \
+             patch("arbitrage.config.EMERGENCY_STOP", False), \
+             patch("arbitrage.load_all_bot_settings", return_value=mock_settings_mock), \
+             patch("arbitrage.daily_loss_limit_reached", return_value=False), \
+             patch("arbitrage.get_all_dex_quotes", return_value=quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+             patch("arbitrage._calculate_net_profit", return_value=profit_ok), \
+             patch("arbitrage.execute_atomic_trade", return_value=exec_ok), \
+             patch("arbitrage.save_trade"), \
+             patch("arbitrage.send_trade_email_async") as mock_notify_mock:
+            res_mock = arbitrage.execute_real_trade(sample_route, is_manual=True, user_id=1)
+        self.assertTrue(res_mock["success"], res_mock)
+        mock_notify_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

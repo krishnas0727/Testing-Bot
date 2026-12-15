@@ -4164,6 +4164,48 @@ async function testRpcEndpoint() {
     }
 }
 
+async function sendTestEmailAlert() {
+    const btn = document.getElementById("btnSendTestEmail");
+    const msg = document.getElementById("testEmailStatusMsg");
+    if (btn) btn.disabled = true;
+    if (msg) {
+        msg.style.color = "var(--text-muted)";
+        msg.innerText = "Sending test alert via Gmail SMTP...";
+    }
+    try {
+        const res = await fetch("/api/notifications/test-email", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chain_id: currentSelectedChainId })
+        });
+        const json = await res.json();
+        if (json.success) {
+            const okText = `✓ ${json.message || "Test email sent!"}`;
+            if (msg) {
+                msg.style.color = "var(--profit-color)";
+                msg.innerText = okText;
+            }
+            showToast(okText, "success");
+        } else {
+            const errText = `✗ ${json.message || "Failed to send test email."}`;
+            if (msg) {
+                msg.style.color = "var(--loss-color)";
+                msg.innerText = errText;
+            }
+            showToast(errText, "error");
+        }
+    } catch (err) {
+        const errText = "✗ Error: " + err;
+        if (msg) {
+            msg.style.color = "var(--loss-color)";
+            msg.innerText = errText;
+        }
+        showToast(errText, "error");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
 // ============================================================
 // TRADES AUDIT LOG
 // ============================================================

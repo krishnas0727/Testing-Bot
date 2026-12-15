@@ -141,6 +141,7 @@ from database import (
     utc_now_iso,
     utc_now_ms,
 )
+from notifier import get_email_config, send_trade_email_async, send_trade_email_sync
 
 app = Flask(__name__)
 app.secret_key = getattr(config, "SECRET_KEY", None)
@@ -2411,6 +2412,19 @@ def confirm_live_trade_api():
                 tx_hash=tx_hash,
                 user_id=uid
             )
+            send_trade_email_async({
+                "status": "REVERTED",
+                "chain_id": target_chain_id,
+                "buy_dex": req.get("buy_dex") or "Uniswap_V2",
+                "sell_dex": req.get("sell_dex") or "SushiSwap_V2",
+                "token_pair": req.get("token_pair") or user_settings.get("symbol", getattr(config, "SYMBOL", "WETH/USDC")),
+                "amount_in": float(req.get("amount_in", 0.0)),
+                "spread_pct": float(req.get("spread_pct", 0.0)),
+                "gas_cost_usdt": 0.0,
+                "net_profit": 0.0,
+                "tx_hash": tx_hash,
+                "reason": "Transaction reverted on-chain (EVM status 0x0)",
+            })
             return jsonify({
                 "success": False,
                 "status": "REVERTED",
@@ -2589,6 +2603,10 @@ def confirm_live_trade_api():
             tx_hash=tx_hash,
             user_id=uid
         )
+        send_trade_email_async({
+            **trade_data,
+            "spread_pct": float(req.get("spread_pct", 0.0)),
+        })
 
         return jsonify({
             "success": True,
@@ -3227,6 +3245,38 @@ def settings_api():
     except Exception as exc:
         print(f"[DEX App] Error in /api/settings: {exc}", flush=True)
         return jsonify({"success": False, "message": "Failed to process settings request."}), 500
+
+
+@app.route("/api/notifications/test-email", methods=["POST"])
+@require_user_auth
+def notifications_test_email_api():
+    """Send an immediate Gmail SMTP test trade alert and report delivery/error feedback."""
+    try:
+        uid = g.user_id
+        user_settings = load_all_bot_settings(user_id=uid)
+        req = request.get_json(silent=True) or {}
+        chain_id = int(req.get("chain_id") or user_settings.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
+        sample_trade = {
+            "status": "TEST",
+            "chain_id": chain_id,
+            "token_pair": str(req.get("token_pair") or user_settings.get("symbol") or "WETH/USDC"),
+            "buy_dex": str(req.get("buy_dex") or "Uniswap_V3"),
+            "sell_dex": str(req.get("sell_dex") or "PancakeSwap_V3"),
+            "amount_in": float(req.get("amount_in") or user_settings.get("trade_amount") or 5.0),
+            "spread_pct": float(req.get("spread_pct") if req.get("spread_pct") is not None else 0.42),
+            "gas_cost_usdt": float(req.get("gas_cost_usdt") if req.get("gas_cost_usdt") is not None else 0.0095),
+            "net_profit": float(req.get("net_profit") if req.get("net_profit") is not None else 0.0115),
+            "tx_hash": str(req.get("tx_hash") or ("0x" + "a" * 64)),
+        }
+        email_cfg = get_email_config()
+        res = send_trade_email_sync(sample_trade, force=True, is_test=True)
+        status_code = 200 if res.get("success") else 400
+        return jsonify({
+            **res,
+            "enabled": bool(email_cfg.get("enabled", False)),
+        }), status_code
+    except Exception as exc:
+        return jsonify({"success": False, "message": f"Test email error: {str(exc)}"}), 500
 
 
 @app.route("/api/chain/switch", methods=["POST"])
