@@ -4,7 +4,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>DEX Arbitrage Terminal - Web3 & Smart Contracts</title>
+    <title>ArbiPulse — Arbitrum L2 DEX Arbitrage Terminal</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <!-- Local First-Party Vendor Libraries (Prevents Browser Tracking Prevention Block Warnings) -->
@@ -52,8 +52,8 @@
     <div class="logo">
         <div class="logo-icon">⚡</div>
         <div style="display:flex; flex-direction:column; gap:2px;">
-            <span style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">NEXUS ARB</span>
-            <span style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">PRO L2 ATOMIC</span>
+            <span style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
+            <span style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">ARBITRUM L2 ATOMIC</span>
         </div>
     </div>
 
@@ -104,7 +104,7 @@
     <!-- TOP HEADER -->
     <header>
         <div class="header-titles">
-            <h1 id="pageTitle">DEX Arbitrage Terminal</h1>
+            <h1 id="pageTitle">ArbiPulse — Arbitrum L2 Terminal</h1>
             <p id="pageSubtitle">100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX V2 Real-Time Scanner)</p>
         </div>
         <div class="header-status-strip">
@@ -1074,17 +1074,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                             <label>Max Daily Loss Limit (USDT)</label>
                             <input type="number" id="cfgMaxDailyLoss" class="form-control" step="0.01" min="0.01">
                         </div>
-
-                        <div class="form-group" style="margin-top:16px; padding:12px; border-radius:8px; background:rgba(15,23,42,0.65); border:1px solid var(--border);">
-                            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-                                <div>
-                                    <label style="margin:0; font-weight:700; color:var(--text-primary);">Gmail SMTP Trade Alerts</label>
-                                    <small style="display:block; color:var(--text-muted); font-size:11px;">Non-blocking alerts on live trade execution via .env SMTP credentials.</small>
-                                </div>
-                                <button type="button" id="btnSendTestEmail" class="btn btn-secondary" onclick="sendTestEmailAlert()" style="white-space:nowrap;">Send Test Email</button>
-                            </div>
-                            <small id="testEmailStatusMsg" style="font-size:11px; min-height:16px; margin-top:6px; display:block;"></small>
-                        </div>
                     </div>
                 </div>
 
@@ -1372,6 +1361,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.9"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.11"></script>
 </body>
 </html>

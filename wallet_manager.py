@@ -52,7 +52,7 @@ def _rpc_call_with_url(rpc_url: str, method: str, params: list) -> Any:
         req = urllib.request.Request(
             rpc_url,
             data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "NexusArb/1.0"},
+            headers={"Content-Type": "application/json", "User-Agent": "ArbiPulse/1.0"},
             method="POST",
         )
         timeout = getattr(config, "REQUEST_TIMEOUT_MS", 10000) / 1000
@@ -103,7 +103,7 @@ def fetch_token_balance_onchain(
         req = urllib.request.Request(
             url,
             data=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "NexusArb/1.0"},
+            headers={"Content-Type": "application/json", "User-Agent": "ArbiPulse/1.0"},
             method="POST",
         )
         timeout = getattr(config, "REQUEST_TIMEOUT_MS", 10000) / 1000

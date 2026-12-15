@@ -1057,10 +1057,9 @@ class DEXApiTests(unittest.TestCase):
 
         index_html = self.client.get("/").get_data(as_text=True)
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
-        self.assertIn('id="btnSendTestEmail"', index_html)
-        self.assertIn("Send Test Email", index_html)
-        self.assertIn("sendTestEmailAlert", js_body)
-        self.assertIn("/api/notifications/test-email", js_body)
+        self.assertNotIn('id="btnSendTestEmail"', index_html)
+        self.assertNotIn('id="testEmailStatusMsg"', index_html)
+        self.assertNotIn("sendTestEmailAlert", js_body)
 
     def test_execute_arbitrage_triggers_email_notifier_only_in_live_mode(self):
         """execute_arbitrage_trade fires non-blocking send_trade_email_async on live confirmation/failure and skips MOCK."""

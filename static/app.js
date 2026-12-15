@@ -1328,7 +1328,7 @@ function switchTab(event, tabName) {
 
     // Update header titles
     const titles = {
-        dashboard: { title: "NEXUS ARB — L2 Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX Real-Time Scanner)" },
+        dashboard: { title: "ArbiPulse — Arbitrum L2 Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX Real-Time Scanner)" },
         prices: { title: "DEX Pools & Liquidity Reserves", sub: "Live On-Chain Constant-Product Pool Reserves via Web3 JSON-RPC" },
         arbitrage: { title: "DEX-to-DEX Atomic Execution", sub: "Atomic Multi-Hop Arbitrage Execution via DexArbitrage.sol" },
         trades: { title: "On-Chain & Simulated Trade Audit Log", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
@@ -4161,48 +4161,6 @@ async function testRpcEndpoint() {
             msg.style.color = "var(--loss-color)";
             msg.innerText = "✗ Error: " + err;
         }
-    }
-}
-
-async function sendTestEmailAlert() {
-    const btn = document.getElementById("btnSendTestEmail");
-    const msg = document.getElementById("testEmailStatusMsg");
-    if (btn) btn.disabled = true;
-    if (msg) {
-        msg.style.color = "var(--text-muted)";
-        msg.innerText = "Sending test alert via Gmail SMTP...";
-    }
-    try {
-        const res = await fetch("/api/notifications/test-email", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chain_id: currentSelectedChainId })
-        });
-        const json = await res.json();
-        if (json.success) {
-            const okText = `✓ ${json.message || "Test email sent!"}`;
-            if (msg) {
-                msg.style.color = "var(--profit-color)";
-                msg.innerText = okText;
-            }
-            showToast(okText, "success");
-        } else {
-            const errText = `✗ ${json.message || "Failed to send test email."}`;
-            if (msg) {
-                msg.style.color = "var(--loss-color)";
-                msg.innerText = errText;
-            }
-            showToast(errText, "error");
-        }
-    } catch (err) {
-        const errText = "✗ Error: " + err;
-        if (msg) {
-            msg.style.color = "var(--loss-color)";
-            msg.innerText = errText;
-        }
-        showToast(errText, "error");
-    } finally {
-        if (btn) btn.disabled = false;
     }
 }
 
