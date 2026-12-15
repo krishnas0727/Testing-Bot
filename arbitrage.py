@@ -354,9 +354,9 @@ def enrich_dex_prices_for_chain(
             src_dict.get("is_dynamic_fee")
             or ((config.get_v3_protocol_config(dex, chain_id=chain_id) or {}).get("is_dynamic_fee"))
         ) if is_v3 else False
-        default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+        default_fee = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30)) if is_v3 else config.get_v2_fee_pct(dex, chain_id=chain_id)
         fee_pct_v = float(src_dict.get("fee_pct")) if src_dict.get("fee_pct") is not None else default_fee
-        fee_bps_v = int(src_dict.get("fee_tier_bps") or round(fee_pct_v * 100))
+        fee_bps_v = int(src_dict.get("fee_tier_bps") or (round(fee_pct_v * 100) if is_v3 else config.get_v2_fee_bps(dex, chain_id=chain_id)))
         fee_label_v = str(src_dict.get("fee_label") or ("V3 DYNAMIC" if dyn_fee else (f"V3 {fee_pct_v:.2f}%" if is_v3 else f"V2 {fee_pct_v:.2f}%")))
         unavailable_labels = chain_info.get("unavailable_dex_labels") or {}
         na_reason = str(src_dict.get("na_reason") or (unavailable_labels.get(dex, "") if status == "NO_POOL" else ""))

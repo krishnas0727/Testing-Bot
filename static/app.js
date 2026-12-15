@@ -627,7 +627,7 @@ const CLIENT_FACTORY_ADDRESSES = {
     42161: {
         Uniswap_V2: "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
         SushiSwap_V2: "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
-        PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
+        PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E",
         Swapr_V2: "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
         ZyberSwap_V2: "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
         Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b",
@@ -886,7 +886,7 @@ function populateDexSelectors(chainId, dexEntries = [], buyDex = "", sellDex = "
     const fmtOpt = (e) => {
         const suffix = e.status === "ALT_PAIR" && e.available_pair
             ? ` (Alt: ${e.available_pair})`
-            : (e.status === "NO_POOL" ? ` (${e.na_reason || (Number(chainId) === 42161 && e.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "No pool")})` : "");
+            : (e.status === "NO_POOL" ? ` (${e.na_reason || "No pool"})` : "");
         return `<option value="${e.dex}">${e.label}${suffix}</option>`;
     };
     const buyHtml = ['<option value="">AUTO (Best Buy)</option>'].concat(entries.map(fmtOpt)).join("");
@@ -2321,7 +2321,7 @@ function updateDashboardUI(payload) {
             const clickAttr = isAlt && d.available_pair
                 ? ` onclick="quickSwitchPair('${d.available_pair}')" title="Click to switch to ${d.available_pair}" style="cursor:pointer;"`
                 : "";
-            const naLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "N/A");
+            const naLabel = d.na_reason || "N/A";
             const valText = d.spot_price > 0 ? `$${d.spot_price.toFixed(dec)}` : (isNoPool ? naLabel : "--");
             const idAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniswap"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiSwap"' : "");
             const lblAttr = d.dex === "Uniswap_V2" ? ' id="tickerUniLabel"' : (d.dex === "SushiSwap_V2" ? ' id="tickerSushiLabel"' : "");
@@ -2720,8 +2720,8 @@ function updateDashboardUI(payload) {
             const isDyn = Boolean(d.is_dynamic_fee || d.fee_label === "V3 DYNAMIC" || d.dex === "Camelot_V3");
             const v3ProtoTxt = isDyn ? "V3 DYNAMIC" : `V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%`;
             const v3Tooltip = isDyn ? ` title="Algebra Dynamic Fee (${Number(d.fee_pct || 0.01).toFixed(2)}%)"` : "";
-            const noPoolLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "NO POOL");
-            const noPoolCls = noPoolLabel === "N/A ON ARB" ? "badge-gray" : "badge-red";
+            const noPoolLabel = d.na_reason || "NO POOL";
+            const noPoolCls = d.na_reason ? "badge-gray" : "badge-red";
             const qoBadge = d.is_v3 && d.execution_status === "QUOTE_ONLY"
                 ? `<span class="badge badge-yellow" style="font-size:9px; margin-left:4px;" title="V3 Quoter active (${Number(d.fee_pct || 0.05).toFixed(2)}% tier); configure V3ToV2RouterAdapter for atomic execution">QUOTE_ONLY (${v3ProtoTxt})</span>`
                 : (d.is_v3 ? `<span class="badge badge-blue" style="font-size:9px; margin-left:4px;"${v3Tooltip}>${v3ProtoTxt}</span>` : "");
@@ -2775,17 +2775,17 @@ function updateDashboardUI(payload) {
             const isDyn = Boolean(d.is_dynamic_fee || d.fee_label === "V3 DYNAMIC" || d.dex === "Camelot_V3");
             const v3ProtoTxt = isDyn ? "V3 DYNAMIC" : `V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%`;
             const v3Tooltip = isDyn ? ` title="Algebra Dynamic Fee (${Number(d.fee_pct || 0.01).toFixed(2)}%)"` : "";
-            const noPoolLabel = d.na_reason || (Number(activeChainId) === 42161 && d.dex === "PancakeSwap_V2" ? "N/A ON ARB" : "NO POOL");
+            const noPoolLabel = d.na_reason || "NO POOL";
             const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
             const pairCell = isAlt && d.available_pair
                 ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 8px; font-size:10px;">Switch ${d.available_pair}</button>`
-                : (isNoPool && noPoolLabel === "N/A ON ARB" ? "--" : dispPair);
-            const protoCell = isNoPool && noPoolLabel === "N/A ON ARB"
+                : (isNoPool && d.na_reason ? "--" : dispPair);
+            const protoCell = isNoPool && d.na_reason
                 ? `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 (Unavail)</span>`
                 : (d.is_v3
                     ? `<span class="badge ${isDyn ? "badge-yellow" : "badge-blue"}" style="font-size:9px;"${v3Tooltip}>${v3ProtoTxt}${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
-                    : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 0.30%</span>`);
-            const srcBadgeCls = isNoPool ? (noPoolLabel === "N/A ON ARB" ? "badge-gray" : "badge-red") : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
+                    : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 ${Number(d.fee_pct !== undefined ? d.fee_pct : 0.30).toFixed(2)}%</span>`);
+            const srcBadgeCls = isNoPool ? (d.na_reason ? "badge-gray" : "badge-red") : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
             const srcTxt = isNoPool ? noPoolLabel : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
             return `
                 <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>

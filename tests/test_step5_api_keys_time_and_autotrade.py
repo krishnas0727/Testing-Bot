@@ -588,7 +588,7 @@ class Step5Tests(unittest.TestCase):
         )
         self.assertEqual(
             arb["factories"]["PancakeSwap_V2"].lower(),
-            "0x02a84c1b3bbd7401a5f7fa08a384ebc70bb5749e",
+            "0x02a84c1b3bbd7401a5f7fa98a384ebc70bb5749e",
         )
         for pair in ("WETH/USDC", "WETH/USDT", "USDC/USDT"):
             self.assertIn(pair, arb["supported_pairs"])

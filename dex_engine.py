@@ -1817,13 +1817,15 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
     base_res = pool["base_reserve"]
     quote_res = pool["quote_reserve"]
     spot_price = pool["spot_price"]
+    dex_fee_pct = config.get_v2_fee_pct(dex_name, chain_id=chain_id)
+    dex_fee_bps = config.get_v2_fee_bps(dex_name, chain_id=chain_id)
 
     # Buy quote: Swap amount_usdt -> WETH
     weth_received = calculate_amount_out(
         amount_in=amount_usdt,
         reserve_in=quote_res,
         reserve_out=base_res,
-        fee_pct=config.DEX_PROTOCOL_FEE_PCT
+        fee_pct=dex_fee_pct
     )
     buy_effective_price = amount_usdt / weth_received if weth_received > 0 else spot_price
     buy_price_impact = calculate_price_impact(amount_usdt, weth_received, 1.0 / spot_price if spot_price > 0 else 0)
@@ -1835,7 +1837,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
             amount_in=weth_to_sell,
             reserve_in=base_res,
             reserve_out=quote_res,
-            fee_pct=config.DEX_PROTOCOL_FEE_PCT
+            fee_pct=dex_fee_pct
         )
         sell_effective_price = (usdt_returned / weth_to_sell) if weth_to_sell > 0 else spot_price
         sell_price_impact = calculate_price_impact(weth_to_sell, usdt_returned, spot_price)
@@ -1846,7 +1848,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
             amount_in=marginal_weth,
             reserve_in=base_res,
             reserve_out=quote_res,
-            fee_pct=config.DEX_PROTOCOL_FEE_PCT
+            fee_pct=dex_fee_pct
         )
         sell_effective_price = (usdt_marginal / marginal_weth) if marginal_weth > 0 else spot_price
         sell_price_impact = calculate_price_impact(marginal_weth, usdt_marginal, spot_price)
@@ -1860,8 +1862,8 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
         "quote_reserve": quote_res,
         "buy_price_impact_pct": round(buy_price_impact, 3),
         "sell_price_impact_pct": round(sell_price_impact, 3),
-        "fee_pct": float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30)),
-        "fee_tier_bps": int(round(float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30)) * 100)),
+        "fee_pct": dex_fee_pct,
+        "fee_tier_bps": dex_fee_bps,
         "is_v3": False,
         "execution_status": "EXECUTABLE",
         "source": pool["source"],
@@ -2166,16 +2168,18 @@ def fetch_all_quotes_multicall3(
             _last_uniswap_spot = spot_price
             _last_uniswap_spot_by_chain[cid] = spot_price
 
+        dex_v2_fee_pct = config.get_v2_fee_pct(dex_name, chain_id=cid)
+        dex_v2_fee_bps = config.get_v2_fee_bps(dex_name, chain_id=cid)
         router_out_raw = v2_router_outs.get((pair_str, dex_name))
         if router_out_raw and amount_usdt > 0:
             weth_received = float(from_raw_units(router_out_raw, pm["base_dec"]))
         else:
-            weth_received = calculate_amount_out(amount_usdt, quote_res, base_res, fee_pct=v2_fee_pct)
+            weth_received = calculate_amount_out(amount_usdt, quote_res, base_res, fee_pct=dex_v2_fee_pct)
         buy_effective_price = (amount_usdt / weth_received) if weth_received > 0 else spot_price
         buy_price_impact = calculate_price_impact(amount_usdt, weth_received, 1.0 / spot_price if spot_price > 0 else 0.0)
         weth_to_sell = weth_received if weth_received > 0 else ((amount_usdt / spot_price) if spot_price > 0 else 0.0)
         if weth_to_sell > 0:
-            usdt_returned = calculate_amount_out(weth_to_sell, base_res, quote_res, fee_pct=v2_fee_pct)
+            usdt_returned = calculate_amount_out(weth_to_sell, base_res, quote_res, fee_pct=dex_v2_fee_pct)
             sell_effective_price = (usdt_returned / weth_to_sell) if weth_to_sell > 0 else spot_price
             sell_price_impact = calculate_price_impact(weth_to_sell, usdt_returned, spot_price)
         else:
@@ -2191,8 +2195,8 @@ def fetch_all_quotes_multicall3(
             "quote_reserve": quote_res,
             "buy_price_impact_pct": round(buy_price_impact, 3),
             "sell_price_impact_pct": round(sell_price_impact, 3),
-            "fee_pct": v2_fee_pct,
-            "fee_tier_bps": v2_fee_bps,
+            "fee_pct": dex_v2_fee_pct,
+            "fee_tier_bps": dex_v2_fee_bps,
             "is_v3": False,
             "execution_status": "EXECUTABLE",
             "source": "on-chain-rpc",

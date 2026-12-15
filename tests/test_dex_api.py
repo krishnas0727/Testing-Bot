@@ -935,9 +935,23 @@ class DEXApiTests(unittest.TestCase):
         self.assertAlmostEqual(q["pool_base_reserve"], 142.5, delta=0.01)
         self.assertAlmostEqual(q["pool_quote_reserve"], 195_000.0, delta=1.0)
 
-    def test_pancakeswap_v2_marked_na_on_arb_and_ui_badges(self):
-        """Arbitrum /api/prices marks missing PancakeSwap_V2 as N/A ON ARB and UI includes V3 DYNAMIC & N/A ON ARB."""
+    def test_pancakeswap_v2_live_config_fee_bps_and_no_pool_badge(self):
+        """Arbitrum PancakeSwap_V2 configures official V2 factory/router with 25 bps (0.25%) and clean NO_POOL fallback."""
         import arbitrage
+        import dex_engine
+
+        arb = config.CHAIN_REGISTRY[42161]
+        self.assertNotIn("PancakeSwap_V2", arb.get("unavailable_dex_labels") or {})
+        self.assertEqual(arb["factories"]["PancakeSwap_V2"], "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E")
+        self.assertEqual(arb["routers"]["PancakeSwap_V2"], "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb")
+        self.assertEqual(config.get_v2_fee_bps("PancakeSwap_V2", chain_id=42161), 25)
+        self.assertAlmostEqual(config.get_v2_fee_pct("PancakeSwap_V2", chain_id=42161), 0.25, places=4)
+
+        with patch("dex_engine.get_dex_reserves", return_value={"base_reserve": 500.0, "quote_reserve": 1_500_000.0, "spot_price": 3000.0, "source": "on-chain-rpc"}):
+            q_pc2 = dex_engine.get_dex_quote("PancakeSwap_V2", 5.0, "WETH", "USDC", chain_id=42161, trading_mode="LIVE")
+        self.assertEqual(q_pc2["fee_tier_bps"], 25)
+        self.assertAlmostEqual(q_pc2["fee_pct"], 0.25, places=4)
+        self.assertFalse(q_pc2["is_v3"])
 
         sample_quotes = {
             "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 3333.0, "quote_reserve": 10_000_000.0, "pool_base_reserve": 400.0, "pool_quote_reserve": 1_200_000.0, "is_v3": True, "fee_pct": 0.05, "fee_tier_bps": 500, "source": "on-chain-rpc"},
@@ -954,14 +968,17 @@ class DEXApiTests(unittest.TestCase):
                 trading_mode="LIVE",
             )
         self.assertEqual(dex_prices["PancakeSwap_V2"]["status"], "NO_POOL")
-        self.assertEqual(dex_prices["PancakeSwap_V2"]["na_reason"], "N/A ON ARB")
+        self.assertEqual(dex_prices["PancakeSwap_V2"]["status_label"], "NO_POOL")
+        self.assertEqual(dex_prices["PancakeSwap_V2"]["na_reason"], "")
+        self.assertEqual(dex_prices["PancakeSwap_V2"]["fee_tier_bps"], 25)
+        self.assertAlmostEqual(dex_prices["PancakeSwap_V2"]["fee_pct"], 0.25, places=4)
         self.assertEqual(dex_prices["Camelot_V3"]["fee_label"], "V3 DYNAMIC")
         self.assertTrue(dex_prices["Camelot_V3"]["is_dynamic_fee"])
         self.assertAlmostEqual(dex_prices["PancakeSwap_V3"]["pool_base_reserve"], 323.45, delta=0.01)
 
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn("V3 DYNAMIC", js_body)
-        self.assertIn("N/A ON ARB", js_body)
+        self.assertNotIn("N/A ON ARB", js_body)
         self.assertIn("pool_base_reserve", js_body)
 
 

@@ -371,13 +371,18 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "adapter_address": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")),
             },
         },
-        "unavailable_dex_labels": {
-            "PancakeSwap_V2": "N/A ON ARB",
+        "v2_protocols": {
+            "PancakeSwap_V2": {
+                "factory": "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E",
+                "router": "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
+                "fee_bps": 25,
+                "fee_pct": 0.25,
+            },
         },
         "factories": {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
             "SushiSwap_V2": "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
-            "PancakeSwap_V2": "0x02a84c1b3BBD7401a5f7fa08a384EBC70bB5749E",
+            "PancakeSwap_V2": "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E",
             "Camelot_V3": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
             "Swapr_V2": "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
             "ZyberSwap_V2": "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
@@ -831,6 +836,38 @@ def validate_chain_dex_routers(
         return False, "Arbitrage unavailable: fewer than two valid DEX routers configured.", valid_dexes
 
     return True, "Valid DEX routers configured.", valid_dexes
+
+
+def get_v2_protocol_config(dex_name: str, chain_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Return optional per-DEX V2 config (factory, router, fee_bps, fee_pct) on chain_id."""
+    cid = int(chain_id if chain_id is not None else CHAIN_ID)
+    v2_map = CHAIN_REGISTRY.get(cid, {}).get("v2_protocols") or {}
+    if dex_name in v2_map:
+        return dict(v2_map[dex_name])
+    d_low = str(dex_name or "").strip().lower()
+    for k, v in v2_map.items():
+        if k.lower() == d_low:
+            return dict(v)
+    return None
+
+
+def get_v2_fee_pct(dex_name: str, chain_id: Optional[int] = None) -> float:
+    """Return per-DEX V2 swap fee percentage (e.g. 0.25 for PancakeSwap_V2, 0.30 default)."""
+    cfg = get_v2_protocol_config(dex_name, chain_id=chain_id)
+    if cfg:
+        if cfg.get("fee_pct") is not None:
+            return float(cfg["fee_pct"])
+        if cfg.get("fee_bps") is not None:
+            return round(float(cfg["fee_bps"]) / 100.0, 4)
+    return float(DEX_PROTOCOL_FEE_PCT)
+
+
+def get_v2_fee_bps(dex_name: str, chain_id: Optional[int] = None) -> int:
+    """Return per-DEX V2 swap fee in standard basis points (e.g. 25 for 0.25%, 30 for 0.30%)."""
+    cfg = get_v2_protocol_config(dex_name, chain_id=chain_id)
+    if cfg and cfg.get("fee_bps") is not None:
+        return int(cfg["fee_bps"])
+    return int(round(get_v2_fee_pct(dex_name, chain_id=chain_id) * 100))
 
 
 def get_v3_protocol_config(dex_name: str, chain_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
