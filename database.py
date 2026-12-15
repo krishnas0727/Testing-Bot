@@ -1620,6 +1620,7 @@ def get_spread_logs_24h(
     limit: int = 200,
     offset: int = 0,
     pair: str = "ALL",
+    peaks_only: bool = False,
 ) -> Dict[str, Any]:
     """Return paginated permanent max-spread logs in IST, today's IST count, total count, and peak summary."""
     lim = max(1, min(500, int(limit or 200)))
@@ -1641,31 +1642,55 @@ def get_spread_logs_24h(
         today_count = int((cur.fetchone() or [0])[0] or 0)
 
         if filter_pair:
-            cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE pair = ?", (pair_norm,))
-            filtered_count = int((cur.fetchone() or [0])[0] or 0)
             cur.execute(
                 """
-                SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
-                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
                 FROM spread_logs_24h
                 WHERE pair = ?
-                ORDER BY id DESC
-                LIMIT ? OFFSET ?
+                ORDER BY max_spread_pct DESC, id DESC
+                LIMIT 1
                 """,
-                (pair_norm, lim, off),
+                (pair_norm,),
             )
         else:
-            filtered_count = total_count
             cur.execute(
                 """
-                SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
-                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
                 FROM spread_logs_24h
-                ORDER BY id DESC
-                LIMIT ? OFFSET ?
-                """,
-                (lim, off),
+                ORDER BY max_spread_pct DESC, id DESC
+                LIMIT 1
+                """
             )
+        peak_row = cur.fetchone()
+        peak_id = int(peak_row["id"]) if peak_row else -1
+
+        where_clauses = []
+        where_params: List[Any] = []
+        if filter_pair:
+            where_clauses.append("pair = ?")
+            where_params.append(pair_norm)
+        if peaks_only:
+            where_clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0 OR id = ?)")
+            where_params.append(peak_id)
+
+        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        if where_clauses:
+            cur.execute(f"SELECT COUNT(*) FROM spread_logs_24h {where_sql}", tuple(where_params))
+            filtered_count = int((cur.fetchone() or [0])[0] or 0)
+        else:
+            filtered_count = total_count
+
+        cur.execute(
+            f"""
+            SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                   buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+            FROM spread_logs_24h
+            {where_sql}
+            ORDER BY id DESC
+            LIMIT ? OFFSET ?
+            """,
+            tuple(where_params) + (lim, off),
+        )
 
         rows = [
             {
@@ -1684,34 +1709,13 @@ def get_spread_logs_24h(
             for r in cur.fetchall()
         ]
 
-        if filter_pair:
-            cur.execute(
-                """
-                SELECT pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
-                FROM spread_logs_24h
-                WHERE pair = ?
-                ORDER BY max_spread_pct DESC, id DESC
-                LIMIT 1
-                """,
-                (pair_norm,),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
-                FROM spread_logs_24h
-                ORDER BY max_spread_pct DESC, id DESC
-                LIMIT 1
-                """
-            )
-        peak_row = cur.fetchone()
-
         return {
             "logs": rows,
             "total_count": total_count,
             "today_count": today_count,
             "today_ist_date": today_ist,
             "filtered_count": filtered_count,
+            "peaks_only": bool(peaks_only),
             "max_rows": MAX_SPREAD_LOGS_24H,
             "limit": lim,
             "offset": off,

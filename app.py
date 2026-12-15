@@ -4387,6 +4387,7 @@ def spread_logs_api():
         raw_limit = request.args.get("limit", "200")
         raw_offset = request.args.get("offset", "0")
         pair_filter = str(request.args.get("pair", "ALL") or "ALL").strip()
+        peaks_only = str(request.args.get("peaks_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
         try:
             limit_val = max(1, min(500, int(raw_limit)))
         except (TypeError, ValueError):
@@ -4396,7 +4397,7 @@ def spread_logs_api():
         except (TypeError, ValueError):
             offset_val = 0
 
-        res = database.get_spread_logs_24h(limit=limit_val, offset=offset_val, pair=pair_filter)
+        res = database.get_spread_logs_24h(limit=limit_val, offset=offset_val, pair=pair_filter, peaks_only=peaks_only)
         today_cnt = int(res.get("today_count", res["total_count"]))
         return jsonify({
             "success": True,

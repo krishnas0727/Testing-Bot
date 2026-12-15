@@ -1181,6 +1181,82 @@ class DEXApiTests(unittest.TestCase):
         self.assertTrue(res_mock["success"], res_mock)
         mock_notify_mock.assert_not_called()
 
+    def test_spread_logs_peak_highlighting_summary_chip_and_peaks_only_filter(self):
+        """24/7 Spread Logs highlights peak/threshold rows, renders Peak Summary chip, and filters via peaks_only."""
+        import database
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "peak_logs.db")):
+            database.create_database()
+            database.ensure_spread_logs_table()
+            base_epoch = 1797318000
+            database.record_spread_log_24h({
+                "timestamp_ist": "2026-12-15 14:30:01 IST",
+                "epoch_sec": base_epoch,
+                "pair": "WETH/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "Camelot_V3",
+                "buy_price": 3000.0,
+                "sell_price": 3001.2,
+                "max_spread_pct": 0.04,
+                "required_spread_pct": 0.25,
+                "est_net_usdt": -0.008,
+            })
+            database.record_spread_log_24h({
+                "timestamp_ist": "2026-12-15 14:30:02 IST",
+                "epoch_sec": base_epoch + 1,
+                "pair": "ARB/USDC",
+                "buy_dex": "Camelot_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "buy_price": 0.2500,
+                "sell_price": 0.2512,
+                "max_spread_pct": 0.48,
+                "required_spread_pct": 0.25,
+                "est_net_usdt": 0.0115,
+            })
+            database.record_spread_log_24h({
+                "timestamp_ist": "2026-12-15 14:30:03 IST",
+                "epoch_sec": base_epoch + 2,
+                "pair": "USDC/USDT",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "buy_price": 1.0000,
+                "sell_price": 1.0029,
+                "max_spread_pct": 0.29,
+                "required_spread_pct": 0.25,
+                "est_net_usdt": 0.0020,
+            })
+
+            res_all = self.client.get("/api/spread-logs?limit=50&offset=0&pair=ALL")
+            self.assertEqual(res_all.status_code, 200)
+            data_all = res_all.get_json()
+            self.assertEqual(data_all["filtered_count"], 3)
+            self.assertEqual(data_all["peak_pair"], "ARB/USDC")
+            self.assertAlmostEqual(data_all["peak_spread_pct"], 0.48, places=4)
+            self.assertEqual(data_all["peak_buy_dex"], "Camelot_V3")
+            self.assertEqual(data_all["peak_sell_dex"], "PancakeSwap_V3")
+            self.assertEqual(data_all["peak_timestamp_ist"], "2026-12-15 14:30:02 IST")
+
+            res_peaks = self.client.get("/api/spread-logs?limit=50&offset=0&pair=ALL&peaks_only=true")
+            self.assertEqual(res_peaks.status_code, 200)
+            data_peaks = res_peaks.get_json()
+            self.assertTrue(data_peaks["peaks_only"])
+            self.assertEqual(data_peaks["filtered_count"], 2)
+            peak_pairs = [r["pair"] for r in data_peaks["logs"]]
+            self.assertEqual(peak_pairs, ["USDC/USDT", "ARB/USDC"])
+
+        index_html = self.client.get("/").get_data(as_text=True)
+        css_body = self.client.get("/static/style.css").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
+        self.assertIn('id="btnTogglePeaksOnly"', index_html)
+        self.assertIn("app.js?v=4.12", index_html)
+        self.assertIn(".peak-spread-row", css_body)
+        self.assertIn(".peak-badge", css_body)
+        self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
+        self.assertIn("peak-spread-row", js_body)
+        self.assertIn('<span class="peak-badge">PEAK</span>', js_body)
+
 
 if __name__ == "__main__":
     unittest.main()

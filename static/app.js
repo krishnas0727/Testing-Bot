@@ -1811,9 +1811,11 @@ function startPolling() {
 const _SPREAD_LOGS_PAGE_SIZE = 100;
 let _spreadLogsOffset = 0;
 let _spreadLogsPair = "ALL";
+let _spreadLogsPeaksOnly = false;
 let _spreadLogsTotalFiltered = 0;
 let _spreadLogsPollingTimer = null;
 let _isFetchingSpreadLogs = false;
+let _lastSpreadLogsData = null;
 
 function startSpreadLogsPolling() {
     fetchSpreadLogs(true);
@@ -1836,6 +1838,20 @@ function stopSpreadLogsPolling() {
 function onSpreadLogsPairChange(pairVal) {
     _spreadLogsPair = String(pairVal || "ALL").trim() || "ALL";
     _spreadLogsOffset = 0;
+    fetchSpreadLogs(true);
+}
+
+function toggleSpreadLogsPeaksOnly() {
+    _spreadLogsPeaksOnly = !_spreadLogsPeaksOnly;
+    _spreadLogsOffset = 0;
+    const btn = document.getElementById("btnTogglePeaksOnly");
+    if (btn) {
+        btn.classList.toggle("active", _spreadLogsPeaksOnly);
+        btn.innerText = _spreadLogsPeaksOnly ? "🔥 Peaks Only: ON" : "🔥 Peaks Only";
+    }
+    if (_lastSpreadLogsData) {
+        renderSpreadLogsSummaryAndRows(_lastSpreadLogsData);
+    }
     fetchSpreadLogs(true);
 }
 
@@ -1862,11 +1878,23 @@ function downloadSpreadLogsCsv() {
     document.body.removeChild(link);
 }
 
+function isSpreadLogPeakOrThresholdRow(item) {
+    const maxSp = Number(item.max_spread_pct || 0);
+    const reqSp = Number(item.required_spread_pct || 0);
+    const estNet = Number(item.est_net_usdt || 0);
+    return (reqSp > 0 && maxSp >= reqSp) || estNet > 0;
+}
+
 function renderSpreadLogsSummaryAndRows(data) {
+    _lastSpreadLogsData = data;
     const countEl = document.getElementById("spreadLogsCountBadge");
     const totalPermEl = document.getElementById("spreadLogsTotalPermanent");
     const peakSpreadEl = document.getElementById("spreadLogsPeakSpread");
     const peakPairEl = document.getElementById("spreadLogsPeakPair");
+    const chipPairEl = document.getElementById("spreadLogsChipPair");
+    const chipSpreadEl = document.getElementById("spreadLogsChipSpread");
+    const chipRouteEl = document.getElementById("spreadLogsChipRoute");
+    const chipTimeEl = document.getElementById("spreadLogsChipTime");
     const pageInfoEl = document.getElementById("spreadLogsPageInfo");
     const prevBtn = document.getElementById("spreadLogsPrevBtn");
     const nextBtn = document.getElementById("spreadLogsNextBtn");
@@ -1886,23 +1914,65 @@ function renderSpreadLogsSummaryAndRows(data) {
     if (totalPermEl) {
         totalPermEl.innerText = totalCount.toLocaleString("en-US");
     }
-    const peakSpread = Number(data.peak_spread_pct || 0);
+
+    const rawLogs = Array.isArray(data.logs) ? data.logs : [];
+    let bestLoadedIdx = -1;
+    let bestLoadedSpread = -Infinity;
+    rawLogs.forEach((item, idx) => {
+        const sp = Number(item.max_spread_pct || 0);
+        if (sp > bestLoadedSpread) {
+            bestLoadedSpread = sp;
+            bestLoadedIdx = idx;
+        }
+    });
+    const bestLoadedRow = bestLoadedIdx >= 0 ? rawLogs[bestLoadedIdx] : null;
+
+    const peakSpread = Number(data.peak_spread_pct !== undefined ? data.peak_spread_pct : (bestLoadedRow ? bestLoadedRow.max_spread_pct : 0));
+    const peakPairStr = String((data.peak_pair && data.peak_pair !== "--") ? data.peak_pair : (bestLoadedRow ? bestLoadedRow.pair : "--"));
+    const peakBuy = String(data.peak_buy_dex || (bestLoadedRow ? bestLoadedRow.buy_dex : "") || "");
+    const peakSell = String(data.peak_sell_dex || (bestLoadedRow ? bestLoadedRow.sell_dex : "") || "");
+    const peakRouteStr = (peakBuy && peakSell) ? `${peakBuy} -> ${peakSell}` : "--";
+    const peakTimeStr = String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
+
     if (peakSpreadEl) {
         peakSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
         peakSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8");
     }
     if (peakPairEl) {
-        peakPairEl.innerText = String(data.peak_pair || "--");
+        peakPairEl.innerText = peakPairStr;
     }
+    if (chipPairEl) chipPairEl.innerText = peakPairStr;
+    if (chipSpreadEl) {
+        chipSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
+        chipSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : "#fbbf24";
+    }
+    if (chipRouteEl) chipRouteEl.innerText = peakRouteStr;
+    if (chipTimeEl) chipTimeEl.innerText = peakTimeStr;
 
-    const logs = Array.isArray(data.logs) ? data.logs : [];
+    const logs = _spreadLogsPeaksOnly
+        ? rawLogs.filter((item, idx) => idx === bestLoadedIdx || isSpreadLogPeakOrThresholdRow(item))
+        : rawLogs;
+
+    let displayPeakIdx = -1;
+    let displayPeakSpread = -Infinity;
+    logs.forEach((item, idx) => {
+        const sp = Number(item.max_spread_pct || 0);
+        if (sp > displayPeakSpread) {
+            displayPeakSpread = sp;
+            displayPeakIdx = idx;
+        }
+    });
+
+    const effectiveTotal = (_spreadLogsPeaksOnly && data.peaks_only !== true) ? logs.length : filteredCount;
     const startIdx = logs.length > 0 ? (_spreadLogsOffset + 1) : 0;
     const endIdx = _spreadLogsOffset + logs.length;
     if (pageInfoEl) {
-        pageInfoEl.innerText = `Showing ${startIdx}–${endIdx} of ${filteredCount.toLocaleString("en-US")} entries`;
+        pageInfoEl.innerText = _spreadLogsPeaksOnly
+            ? `Showing ${startIdx}–${endIdx} of ${effectiveTotal.toLocaleString("en-US")} peak entries`
+            : `Showing ${startIdx}–${endIdx} of ${effectiveTotal.toLocaleString("en-US")} entries`;
     }
     if (prevBtn) prevBtn.disabled = (_spreadLogsOffset <= 0);
-    if (nextBtn) nextBtn.disabled = ((_spreadLogsOffset + logs.length) >= filteredCount);
+    if (nextBtn) nextBtn.disabled = ((_spreadLogsOffset + logs.length) >= effectiveTotal);
 
     if (!tbody) return;
     if (logs.length === 0) {
@@ -1910,7 +1980,7 @@ function renderSpreadLogsSummaryAndRows(data) {
         return;
     }
 
-    tbody.innerHTML = logs.map(item => {
+    tbody.innerHTML = logs.map((item, idx) => {
         const tsEsc = String(item.timestamp_ist || item.timestamp_utc || "--").replace(/</g, "&lt;");
         const pairEsc = String(item.pair || "--").replace(/</g, "&lt;");
         const buyDex = String(item.buy_dex || "").replace(/</g, "&lt;");
@@ -1924,18 +1994,26 @@ function renderSpreadLogsSummaryAndRows(data) {
         const maxSp = Number(item.max_spread_pct || 0);
         const reqSp = Number(item.required_spread_pct || 0);
         const estNet = Number(item.est_net_usdt || 0);
+        const isHighestRow = (idx === displayPeakIdx && maxSp > 0);
+        const isThresholdRow = isSpreadLogPeakOrThresholdRow(item);
+        const isPeakHighlighted = isHighestRow || isThresholdRow;
+        const rowClass = isHighestRow
+            ? ' class="peak-spread-row is-top-peak"'
+            : (isPeakHighlighted ? ' class="peak-spread-row"' : "");
+        const peakBadgeHtml = isHighestRow ? ' <span class="peak-badge">PEAK</span>' : "";
+
         const isLogGreen = maxSp >= reqSp && estNet >= 0.005;
         const isLogAmber = !isLogGreen && ((maxSp >= reqSp && estNet <= 0) || (estNet > -0.05 && (maxSp - reqSp) >= -0.10));
-        const spColor = isLogGreen ? "#10b981" : (isLogAmber ? "#f59e0b" : "#94a3b8");
+        const spColor = isHighestRow ? "#fbbf24" : (isLogGreen ? "#10b981" : (isLogAmber ? "#f59e0b" : "#94a3b8"));
         const netColor = estNet >= 0.005 ? "#10b981" : (estNet > 0 ? "#34d399" : "#f87171");
         const netSign = estNet >= 0 ? "+" : "-";
-        return `<tr>
+        return `<tr${rowClass}>
             <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${tsEsc}</td>
-            <td style="font-family:var(--font-mono); font-weight:700; color:#f8fafc;">${pairEsc}</td>
+            <td style="font-family:var(--font-mono); font-weight:700; color:#f8fafc;">${pairEsc}${peakBadgeHtml}</td>
             <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${routeStr}</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${buyPStr}</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${sellPStr}</td>
-            <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${spColor};">${maxSp >= 0 ? "+" : ""}${maxSp.toFixed(4)}%</td>
+            <td class="num peak-spread-val" style="font-family:var(--font-mono); font-weight:700; color:${spColor};">${maxSp >= 0 ? "+" : ""}${maxSp.toFixed(4)}%</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${reqSp.toFixed(4)}%</td>
             <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${netColor};">${netSign}$${Math.abs(estNet).toFixed(4)}</td>
         </tr>`;
@@ -1948,7 +2026,7 @@ async function fetchSpreadLogs(force = false) {
     if (_isFetchingSpreadLogs && !force) return;
     _isFetchingSpreadLogs = true;
     try {
-        const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}`;
+        const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}&peaks_only=${_spreadLogsPeaksOnly ? "true" : "false"}`;
         const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
         const data = await res.json();
         if (!res.ok || !data || !data.success) {
