@@ -1570,6 +1570,8 @@ def _calculate_net_profit(
     chain_id: Optional[int] = None,
     trading_mode: Optional[str] = None,
     max_gas_price_gwei: Optional[float] = None,
+    gas_cost_override_usd: Optional[float] = None,
+    slippage_pct: Optional[float] = None,
 ) -> dict:
     """Calculate complete net profit for a proposed arbitrage trade.
 
@@ -1621,22 +1623,25 @@ def _calculate_net_profit(
 
     # Slippage protection boundary (amountOutMin):
     # min_usdt_out is an execution-protection boundary enforced on-chain, not a realized cash expense.
-    slippage_pct = float(getattr(config, "SLIPPAGE_PCT", 0.5))
-    min_usdt_out = calculate_slippage_min_out(usdt_out, slippage_pct)
+    eff_slippage_pct = float(slippage_pct if slippage_pct is not None else getattr(config, "SLIPPAGE_PCT", 0.5))
+    min_usdt_out = calculate_slippage_min_out(usdt_out, eff_slippage_pct)
     slippage_cost_usdt = 0.0
+    slippage_buffer_usdt = round(max(0.0, usdt_out - min_usdt_out), 6)
 
-    # Real on-chain gas cost in USD (estimated gas units × gas price × ETH price)
-    # Atomic arbitrage ≈ 200,000 – 300,000 gas units
+    # Real on-chain gas cost in USD aligned 1:1 with estimate_arbitrage_gas_cost_usd / _evaluate_single_pair
     eth_price_f = float(eth_price_usdt) if eth_price_usdt is not None else 0.0
     if eth_price_f <= 0:
         return {"is_profitable": False, "net_profit_usdt": -999.0, "skip_reason": "MISSING_PRICE_DATA: ETH spot price unavailable for gas conversion"}
 
-    GAS_UNITS_ESTIMATE = 250_000
-    gas_cost_eth = (GAS_UNITS_ESTIMATE * gas_price_gwei * 1e-9)
-    raw_l2_gas_usd = gas_cost_eth * eth_price_f
     buy_cid = chain_id if chain_id is not None else (buy_q.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
     eff_mode = str(trading_mode or getattr(config, "TRADING_MODE", "MOCK")).upper()
-    gas_cost_usdt = _effective_gas_cost_usd(raw_l2_gas_usd, trade_amt, chain_id=buy_cid, trading_mode=eff_mode)
+    if gas_cost_override_usd is not None and float(gas_cost_override_usd) > 0:
+        raw_l2_gas_usd = float(gas_cost_override_usd)
+    else:
+        GAS_UNITS_ESTIMATE = int(getattr(config, "ESTIMATED_GAS_UNITS", 250_000))
+        gas_cost_eth = (GAS_UNITS_ESTIMATE * gas_price_gwei * 1e-9)
+        raw_l2_gas_usd = gas_cost_eth * eth_price_f
+    gas_cost_usdt = round(_effective_gas_cost_usd(raw_l2_gas_usd, trade_amt, chain_id=buy_cid, trading_mode=eff_mode), 4)
 
     # Gross profit = expected raw output − input
     # (DEX swap fees and pool price impact are already embedded in usdt_out via constant-product formula)
@@ -1657,7 +1662,7 @@ def _calculate_net_profit(
     is_impact_ok = max_impact <= float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
     min_profit_threshold = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
     if eff_mode != "MOCK":
-        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
+        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
 
     is_profitable = (
         net_profit_usdt > 0.0
@@ -1679,6 +1684,8 @@ def _calculate_net_profit(
         "dex_fee_leg2_usdt": round(fee_leg2_usdt, 6),
         "gas_cost_usdt": round(gas_cost_usdt, 6),
         "slippage_cost_usdt": round(slippage_cost_usdt, 6),
+        "slippage_buffer_usdt": round(slippage_buffer_usdt, 6),
+        "slippage_pct": round(eff_slippage_pct, 4),
         "net_profit_usdt": round(net_profit_usdt, 6),
         "net_profit_pct": round(net_profit_pct, 4),
         "buy_impact_pct": round(buy_impact, 4),
@@ -1703,7 +1710,9 @@ def execute_real_trade(
     custom_amount: Optional[float] = None,
     is_manual: bool = False,
     *,
-    user_id: int
+    user_id: int,
+    force_execute: bool = False,
+    slippage_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Execute atomic DEX arbitrage trade with rigorous pre-execution profitability gate.
 
@@ -1752,6 +1761,15 @@ def execute_real_trade(
     route = market.get("best_route") if "best_route" in market else market
     if not route:
         return _skip("No valid DEX route available")
+    eff_force_execute = bool(
+        (force_execute or market.get("force_execute") or route.get("force_execute"))
+        and is_manual
+    )
+    eff_slippage_pct = float(
+        slippage_pct
+        if slippage_pct is not None
+        else (route.get("slippage_pct") if route.get("slippage_pct") is not None else user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))
+    )
 
     # Resolve chain_id & symbol strictly from route or user settings (no global config.SYMBOL/WALLET_ADDRESS fallback)
     raw_cid = route.get("chain_id") if route.get("chain_id") is not None else user_settings.get("chain_id")
@@ -1799,8 +1817,20 @@ def execute_real_trade(
     if passed_impact > limit_impact:
         return _skip(f"Price impact ({passed_impact:.2f}%) exceeds safety limit ({limit_impact:.2f}%)")
 
-    if not route.get("is_profitable", True) or float(route.get("net_profit_usdt", 1.0)) <= 0:
-        return _skip("Unprofitable spread: Net profit is zero or negative")
+    if not eff_force_execute and (not route.get("is_profitable", True) or float(route.get("net_profit_usdt", 1.0)) <= 0):
+        return _skip(
+            "Unprofitable spread: Net profit is zero or negative",
+            route=f"{symbol_str} • {buy_dex} -> {sell_dex}" if buy_dex and sell_dex else symbol_str,
+            buy_dex=buy_dex,
+            sell_dex=sell_dex,
+            amount_in=float(custom_amount if custom_amount is not None else route.get("amount_in", 0.0)),
+            gross_return_usdt=float(route.get("gross_return_usdt", 0.0)),
+            gross_profit_usdt=float(route.get("gross_profit_usdt", 0.0)),
+            gas_cost_usdt=float(route.get("gas_cost_usdt", 0.0)),
+            slippage_buffer_usdt=round(float(route.get("gross_return_usdt", 0.0)) * (eff_slippage_pct / 100.0), 6),
+            slippage_pct=eff_slippage_pct,
+            net_profit_usdt=float(route.get("net_profit_usdt", 0.0)),
+        )
 
     # Gate 5: Trade sizing bounds & wallet balance guard (enforced across both MOCK and LIVE/TESTNET)
     min_trade_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
@@ -1833,9 +1863,11 @@ def execute_real_trade(
             )
 
         req_val = float(custom_amount) if custom_amount is not None else float(route.get("amount_in", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
+        if not is_manual and req_val > effective_max_trade:
+            req_val = effective_max_trade
         if req_val < min_trade_req:
             return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} USDT is below minimum (${min_trade_req:.6f} USDT).")
-        if req_val > effective_max_trade:
+        if is_manual and req_val > effective_max_trade:
             return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} USDT exceeds maximum allowed (${effective_max_trade:.4f} USDT).")
 
         trade_amt = calculate_dynamic_trade_amount(
@@ -1906,18 +1938,23 @@ def execute_real_trade(
     fresh_buy_q = fresh_quotes[buy_dex]
     fresh_sell_q = fresh_quotes[sell_dex]
 
-    # Validate that the spread still exists (sell price > buy price)
-    if fresh_sell_q["spot_price"] <= fresh_buy_q["spot_price"]:
+    # Validate that the spread still exists (sell price > buy price) unless force_execute live test override is set
+    if not eff_force_execute and fresh_sell_q["spot_price"] <= fresh_buy_q["spot_price"]:
         return _skip(
             f"INSUFFICIENT_PROFIT: Spread disappeared — "
-            f"{buy_dex} ${fresh_buy_q['spot_price']:.2f} vs {sell_dex} ${fresh_sell_q['spot_price']:.2f}"
+            f"{buy_dex} ${fresh_buy_q['spot_price']:.2f} vs {sell_dex} ${fresh_sell_q['spot_price']:.2f}",
+            route=f"{symbol_str} • {buy_dex} -> {sell_dex}",
+            buy_dex=buy_dex,
+            sell_dex=sell_dex,
+            amount_in=trade_amt,
+            slippage_pct=eff_slippage_pct,
         )
 
     fresh_spread_pct = (
         ((fresh_sell_q["spot_price"] - fresh_buy_q["spot_price"]) / fresh_buy_q["spot_price"]) * 100.0
         if fresh_buy_q["spot_price"] > 0 else 0.0
     )
-    if should_skip_high_fee_v2_route(buy_dex, sell_dex, fresh_spread_pct):
+    if not eff_force_execute and should_skip_high_fee_v2_route(buy_dex, sell_dex, fresh_spread_pct):
         min_v2_sp = float(getattr(config, "HIGH_FEE_V2_MIN_SPREAD_PCT", 1.20))
         return _skip(
             f"HIGH_FEE_V2_SKIPPED: {buy_dex}->{sell_dex} spread ({fresh_spread_pct:.2f}%) "
@@ -1938,7 +1975,7 @@ def execute_real_trade(
     gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=active_cid)
     fresh_gas_gwei = gas_info["gas_price_gwei"]
 
-    # Full net profit recalculation with fresh data
+    # Full net profit recalculation with fresh data (aligned identically with _build_unified_quote_payload)
     effective_gas_ceiling = config.get_max_gas_price_gwei(user_settings)
     profit_check = _calculate_net_profit(
         trade_amt=trade_amt,
@@ -1946,29 +1983,40 @@ def execute_real_trade(
         sell_q=fresh_sell_q,
         gas_price_gwei=fresh_gas_gwei,
         eth_price_usdt=avg_eth_price,
+        chain_id=active_cid,
+        trading_mode=mode,
         max_gas_price_gwei=effective_gas_ceiling,
+        gas_cost_override_usd=gas_info.get("l2_gas_cost_usd", gas_info.get("gas_cost_usd")),
+        slippage_pct=eff_slippage_pct,
     )
 
     print(
         f"[PROFIT CHECK] Gross=${profit_check['gross_profit_usdt']:.6f} "
         f"Gas=${profit_check['gas_cost_usdt']:.6f} "
         f"Net=${profit_check['net_profit_usdt']:.6f} "
-        f"Profitable={profit_check['is_profitable']}",
+        f"Profitable={profit_check['is_profitable']} Force={eff_force_execute}",
         flush=True
     )
 
-    # Gate 8: Net profit must be > 0 after real costs (realistic gas cost)
+    # Gate 8: Net profit must be > 0 after real costs (unless explicit manual force_execute live test override is active)
     min_profit_threshold = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
     if mode == "LIVE":
-        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
+        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
 
-    if not profit_check.get("is_profitable") or float(profit_check.get("net_profit_usdt", 0.0)) <= 0 or float(profit_check.get("net_profit_usdt", 0.0)) < min_profit_threshold:
+    if not eff_force_execute and (not profit_check.get("is_profitable") or float(profit_check.get("net_profit_usdt", 0.0)) <= 0 or float(profit_check.get("net_profit_usdt", 0.0)) < min_profit_threshold):
         reason = profit_check.get("skip_reason") or f"INSUFFICIENT_PROFIT: Net profit (${profit_check.get('net_profit_usdt', 0.0):.6f} USDT) is not above threshold (${min_profit_threshold:.6f} USDT)"
         print(f"[PROFIT CHECK] BLOCKED: {reason}", flush=True)
         return _skip(reason,
+                     route=f"{symbol_str} • {buy_dex} -> {sell_dex}",
+                     buy_dex=buy_dex,
+                     sell_dex=sell_dex,
+                     amount_in=trade_amt,
+                     gross_return_usdt=profit_check.get("usdt_out", 0.0),
                      gross_profit_usdt=profit_check["gross_profit_usdt"],
                      gas_cost_usdt=profit_check["gas_cost_usdt"],
                      slippage_cost_usdt=profit_check["slippage_cost_usdt"],
+                     slippage_buffer_usdt=profit_check.get("slippage_buffer_usdt", 0.0),
+                     slippage_pct=eff_slippage_pct,
                      net_profit_usdt=profit_check["net_profit_usdt"],
                      net_profit_pct=profit_check["net_profit_pct"])
 
@@ -2012,19 +2060,22 @@ def execute_real_trade(
         "live_trading_armed": is_armed,
         "contract_address": contract_addr,
         "allow_unsigned_tx": bool(route.get("allow_unsigned_tx", False)),
+        "force_execute": eff_force_execute,
+        "slippage_pct": eff_slippage_pct,
         "amount_in": trade_amt,
         "weth_amount": profit_check["weth_out"],
         "gross_return_usdt": round(profit_check["usdt_out"], 6),
         "gross_profit_usdt": profit_check["gross_profit_usdt"],
         "gas_cost_usdt": profit_check["gas_cost_usdt"],
         "slippage_cost_usdt": profit_check["slippage_cost_usdt"],
+        "slippage_buffer_usdt": profit_check.get("slippage_buffer_usdt", 0.0),
         "net_profit_usdt": profit_check["net_profit_usdt"],
         "net_profit_percent": profit_check["net_profit_pct"],
         "buy_price_impact_pct": profit_check["buy_impact_pct"],
         "sell_price_impact_pct": profit_check["sell_impact_pct"],
         "max_price_impact_pct": max_impact,
         "min_output_usdt": profit_check["min_usdt_out"],
-        "is_profitable": True,
+        "is_profitable": bool(profit_check.get("is_profitable") or eff_force_execute),
         "is_gas_acceptable": True,
         "verified_at_execution": True,
         "token_pair": symbol_str,
@@ -2047,9 +2098,9 @@ def execute_real_trade(
             trade_data["verified_net_profit"] = profit_check["net_profit_usdt"]
             trade_data["user_id"] = user_id
 
-            # Final safety check: NEVER record a trade as successful if net profit is <= 0
+            # Final safety check: NEVER record a negative trade as successful unless force_execute live test override is set
             actual_net = float(trade_data.get("net_profit", profit_check["net_profit_usdt"]))
-            if actual_net <= 0:
+            if actual_net <= 0 and not eff_force_execute:
                 print(f"[TRADE BLOCKED] Net profit is negative or zero (${actual_net:.6f} USDT). Not saving as confirmed.", flush=True)
                 trade_data["status"] = "FAILED"
                 result["success"] = False

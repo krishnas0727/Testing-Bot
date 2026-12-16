@@ -1892,6 +1892,7 @@ function startPolling() {
         if (typeof fetchMultiPairData === "function") fetchMultiPairData();
     }
     if (typeof fetchLiveSpreads === "function") fetchLiveSpreads();
+    if (typeof fetchAutoTradeStatus === "function") fetchAutoTradeStatus();
     if (!_marketPollingTimer) {
         _marketPollingTimer = setInterval(() => {
             if (currentAuthUser && !isFetchingMarket) {
@@ -2753,6 +2754,12 @@ function updateDashboardUI(payload) {
             autoBadge.className = "badge badge-green";
         }
     }
+    updateAutoTradeHeaderReason(payload.auto_trade_status || {
+        auto_trade_enabled: Boolean(settings.auto_trade),
+        status_code: statusTitle,
+        reason: payload.last_skip_reason || statusSubtitle || "",
+        execution_status: engineStatusText,
+    });
 
     const kpiStatusEl = document.getElementById("kpiStatus");
     if (kpiStatusEl) {
@@ -3131,6 +3138,21 @@ function formatDexProtocolFeesLabel(buyFeePct, sellFeePct, isV3Route = false) {
     return `DEX Protocol Fees (${fmt(b)}% + ${fmt(s)}%${v3Tag}):`;
 }
 
+let _latestExecutionPlanState = null;
+
+function getActiveSlippagePct() {
+    const activeSlipBtn = document.querySelector(".slippage-btn.active");
+    if (activeSlipBtn) {
+        const parsedBtn = parseFloat(String(activeSlipBtn.innerText || "").replace("%", ""));
+        if (Number.isFinite(parsedBtn) && parsedBtn > 0) return parsedBtn;
+    }
+    const cfgVal = parseFloat(document.getElementById("cfgSlippage")?.value || "");
+    if (Number.isFinite(cfgVal) && cfgVal > 0) return cfgVal;
+    const stored = parseFloat(safeStorage.getItem("userSlippagePct") || "");
+    if (Number.isFinite(stored) && stored > 0) return stored;
+    return 0.5;
+}
+
 function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null) {
     const amt = Number(targetAmount || bestRoute?.amount_in || selectedTradeAmount || 5.0);
     const quoteSym = getActiveQuoteCurrency(bestRoute);
@@ -3145,6 +3167,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
     setText("arbAmountIn", `$${amt.toFixed(2)} ${quoteSym}`);
 
     if (!bestRoute || !bestRoute.buy_dex || !bestRoute.sell_dex || availFlag === false || isStale) {
+        _latestExecutionPlanState = null;
         setText("arbPlanTypeTag", isStale ? "(Quote Stale)" : "(Quote Unavailable)");
         setText("arbRouteText", isStale ? "Quote stale (re-fetching...)" : "Quote unavailable");
         setText("arbAmountOut", "--");
@@ -3157,7 +3180,29 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
             netProfEl.innerText = isStale ? "Quote stale" : "Quote unavailable";
             netProfEl.style.color = "var(--text-muted)";
         }
-        const planBadge = document.getElementById("arbPlanBadge");
+        const activeSlipPct = Number(bestRoute.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
+    const slippageBufferUsdt = Number((grossOut * (activeSlipPct / 100.0)).toFixed(6));
+    const displayedPair = activePair || currentSelectedSymbol || "WETH/USDT";
+    const displayedRouteLabel = `${displayedPair} • ${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`;
+    _latestExecutionPlanState = {
+        pair: displayedPair,
+        buy_dex: String(bestRoute.buy_dex || ""),
+        sell_dex: String(bestRoute.sell_dex || ""),
+        amount_usdt: amt,
+        gross_return_usdt: grossOut,
+        gross_profit_usdt: grossOut - amt,
+        gas_cost_usdt: gasCost,
+        dex_fees_usdt: dexFeesVal,
+        slippage_pct: activeSlipPct,
+        slippage_buffer_usdt: slippageBufferUsdt,
+        net_profit_usdt: netProf,
+        net_profit_percent: netPct,
+        quote_sym: quoteSym,
+        route_label: displayedRouteLabel,
+        best_route: { ...bestRoute, amount_in: amt, gross_return_usdt: grossOut, gas_cost_usdt: gasCost, net_profit_usdt: netProf, slippage_pct: activeSlipPct },
+    };
+
+    const planBadge = document.getElementById("arbPlanBadge");
         if (planBadge) {
             planBadge.innerText = isStale ? "QUOTE STALE" : "QUOTE UNAVAILABLE";
             planBadge.className = "badge badge-yellow";
@@ -3209,6 +3254,28 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         netProfEl.innerText = `${sign}$${netProf.toFixed(4)} ${quoteSym} (${sign}${netPct.toFixed(2)}%)`;
         netProfEl.style.color = netProf > 0 ? "var(--profit-color)" : (netProf < 0 ? "var(--loss-color)" : "var(--text-muted)");
     }
+
+    const activeSlipPct = Number(bestRoute.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
+    const slippageBufferUsdt = Number((grossOut * (activeSlipPct / 100.0)).toFixed(6));
+    const displayedPair = activePair || currentSelectedSymbol || "WETH/USDT";
+    const displayedRouteLabel = `${displayedPair} • ${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`;
+    _latestExecutionPlanState = {
+        pair: displayedPair,
+        buy_dex: String(bestRoute.buy_dex || ""),
+        sell_dex: String(bestRoute.sell_dex || ""),
+        amount_usdt: amt,
+        gross_return_usdt: grossOut,
+        gross_profit_usdt: grossOut - amt,
+        gas_cost_usdt: gasCost,
+        dex_fees_usdt: dexFeesVal,
+        slippage_pct: activeSlipPct,
+        slippage_buffer_usdt: slippageBufferUsdt,
+        net_profit_usdt: netProf,
+        net_profit_percent: netPct,
+        quote_sym: quoteSym,
+        route_label: displayedRouteLabel,
+        best_route: { ...bestRoute, amount_in: amt, gross_return_usdt: grossOut, gas_cost_usdt: gasCost, net_profit_usdt: netProf, slippage_pct: activeSlipPct },
+    };
 
     const planBadge = document.getElementById("arbPlanBadge");
     if (planBadge) {
@@ -3495,37 +3562,68 @@ async function executeCurrentTrade() {
     const headerMode = document.getElementById("headerTradingModeSelect")?.value;
     const isLiveMode = (headerMode === "LIVE") || (latestMarketData && (latestMarketData.trading_mode === "LIVE" || (latestMarketData.settings && latestMarketData.settings.trading_mode === "LIVE")));
     const hasServerSigner = latestMarketData && Boolean(latestMarketData.has_private_key);
-    let bestRoute = latestMarketData?.best_route || latestMarketData?.data?.best_route;
+    const forceExecute = Boolean(document.getElementById("chkBypassProfitGuard")?.checked);
+    const customInp = document.getElementById("customTradeInput");
+    if (customInp && parseFloat(customInp.value) > 0) {
+        selectedTradeAmount = parseFloat(customInp.value);
+    }
+    const targetChainId = currentSelectedChainId || 42161;
+    const slippagePct = getActiveSlippagePct();
+    let tradeAmtToSend = Number(selectedTradeAmount || 5.0);
+    if (latestMarketData && latestMarketData.wallet) {
+        const avail = Number(latestMarketData.wallet.total_stable_usdt || 0);
+        if (avail > 0 && (!tradeAmtToSend || tradeAmtToSend > avail)) {
+            tradeAmtToSend = Math.max(0.0001, Math.floor(avail * 0.95 * 10000) / 10000);
+        }
+    }
 
-    // If market data or best route is not yet populated, fetch it on-demand immediately
-    if (!latestMarketData || !bestRoute) {
-        showToast("Fetching real-time DEX route quote...", "info");
-        const customInp = document.getElementById("customTradeInput");
-        const amt = (customInp && parseFloat(customInp.value) > 0) ? parseFloat(customInp.value) : (selectedTradeAmount || 10.0);
+    const explicitBuyDex = (document.getElementById("buyDexSelect")?.value || "").trim();
+    const explicitSellDex = (document.getElementById("sellDexSelect")?.value || "").trim();
+    const activePlan = _latestExecutionPlanState;
+    let bestRoute = (activePlan && activePlan.best_route)
+        ? activePlan.best_route
+        : (latestMarketData?.best_route || latestMarketData?.data?.best_route);
+
+    const planPair = activePlan?.pair || bestRoute?.token_pair || (currentPairMode === "auto" ? _latestLiveSpreadBestPair : currentSelectedSymbol) || "";
+    const desiredBuyDex = explicitBuyDex || currentSelectedRoute?.buy_dex || bestRoute?.buy_dex || "";
+    const desiredSellDex = explicitSellDex || currentSelectedRoute?.sell_dex || bestRoute?.sell_dex || "";
+    const needsFreshUnifiedQuote = !bestRoute
+        || Math.abs(Number(bestRoute.amount_in || 0) - tradeAmtToSend) > 0.001
+        || (desiredBuyDex && bestRoute.buy_dex !== desiredBuyDex)
+        || (desiredSellDex && bestRoute.sell_dex !== desiredSellDex)
+        || (currentPairMode === "manual" && currentSelectedSymbol && bestRoute.token_pair && bestRoute.token_pair !== currentSelectedSymbol);
+
+    if (needsFreshUnifiedQuote) {
+        showToast("Syncing exact Execution Plan quote...", "info");
         try {
-            const targetChainId = currentSelectedChainId || 8453;
-            const symParam = currentPairMode === "auto" ? "AUTO" : currentSelectedSymbol;
-            const symQs = symParam ? `&symbol=${encodeURIComponent(symParam)}` : "";
-            const res = await fetch(`/api/market?amount=${amt}&chain_id=${targetChainId}${symQs}${metamaskAccount ? `&address=${metamaskAccount}` : ''}`);
-            const json = await res.json();
-            if (json.success && json.data) {
-                latestMarketData = {
-                    ...json.data,
-                    data: json.data,
-                    market: json.data,
-                    wallet: json.wallet || {},
-                    summary: json.summary || {},
-                    settings: json.settings || {},
-                    trading_mode: json.summary?.trading_mode || json.settings?.trading_mode || (headerMode || "MOCK"),
-                    has_private_key: Boolean(json.settings?.has_private_key),
-                    chain_id: targetChainId,
-                    best_route: json.data?.best_route || null
-                };
-                updateDashboardUI(json);
-                bestRoute = json.data?.best_route;
+            const qParams = new URLSearchParams();
+            qParams.set("chain_id", String(targetChainId));
+            qParams.set("amount", String(tradeAmtToSend));
+            if (currentPairMode === "auto" && !explicitBuyDex && !explicitSellDex) {
+                qParams.set("symbol", planPair || "AUTO");
+            } else if (planPair) {
+                qParams.set("symbol", planPair);
+            }
+            if (desiredBuyDex && desiredSellDex) {
+                qParams.set("buy_dex", desiredBuyDex);
+                qParams.set("sell_dex", desiredSellDex);
+            }
+            const qRes = await fetch(`/api/arbitrage/quote?${qParams.toString()}`, { cache: "no-store" });
+            const qJson = await qRes.json();
+            if (qJson && qJson.success && qJson.best_route) {
+                latestMarketData = latestMarketData || {};
+                latestMarketData.best_route = qJson.best_route;
+                latestMarketData.trading_mode = qJson.trading_mode || latestMarketData.trading_mode;
+                latestMarketData._lastSuccessTs = Date.now();
+                renderExecutionPlanFromRoute(qJson.best_route, qJson.trade_amount || tradeAmtToSend, {
+                    is_unified_quote: true,
+                    arbitrage_available: true,
+                    trading_mode: qJson.trading_mode,
+                });
+                bestRoute = _latestExecutionPlanState?.best_route || qJson.best_route;
             }
         } catch (e) {
-            console.warn("[ExecuteTrade] Quote fetch error:", e);
+            console.warn("[ExecuteTrade] Unified quote sync error:", e);
         }
     }
 
@@ -3534,20 +3632,38 @@ async function executeCurrentTrade() {
         return;
     }
 
-    // Strict pre-check: Never submit if latest net profit is not strictly positive (> 0)
-    if (bestRoute && Number(bestRoute.net_profit_usdt || 0) <= 0) {
-        const netLoss = Math.abs(Number(bestRoute.net_profit_usdt || 0));
-        const activeCid = currentSelectedChainId || 8453;
-        const isTestnet = (activeCid === 11155111 || activeCid === 84532);
+    const evalState = _latestExecutionPlanState || {};
+    const evalNetProfit = Number(evalState.net_profit_usdt ?? bestRoute.net_profit_usdt ?? 0);
+    const evalGrossOut = Number(evalState.gross_return_usdt ?? bestRoute.gross_return_usdt ?? tradeAmtToSend);
+    const evalGasCost = Number(evalState.gas_cost_usdt ?? bestRoute.gas_cost_usdt ?? 0);
+    const evalSlipBuffer = Number(evalState.slippage_buffer_usdt ?? (evalGrossOut * (slippagePct / 100.0)));
+    const evalPair = evalState.pair || bestRoute.token_pair || (currentPairMode === "manual" ? currentSelectedSymbol : "") || "";
+    const evalBuyDex = explicitBuyDex || evalState.buy_dex || bestRoute.buy_dex || "";
+    const evalSellDex = explicitSellDex || evalState.sell_dex || bestRoute.sell_dex || "";
+    const evalRouteStr = `${evalPair ? `${evalPair} • ` : ""}${evalBuyDex.replace("_", " ")} ➔ ${evalSellDex.replace("_", " ")}`;
+
+    // Strict pre-check: Never submit if expected net profit <= 0 unless user explicitly checks Bypass Profit Guard
+    if (!forceExecute && evalNetProfit <= 0) {
+        const netLoss = Math.abs(evalNetProfit);
+        const isTestnet = (targetChainId === 11155111 || targetChainId === 84532);
         const advice = isTestnet
-            ? "On Sepolia testnet, DEX pools have small test liquidity. Reduce Trade Amount to $0.50 or $1.00 to avoid high slippage, or switch to MOCK mode for instant risk-free testing."
-            : "Current market spread does not cover DEX fees and gas. Waiting for a profitable opportunity.";
+            ? "On testnet, pools have shallow liquidity. Reduce Trade Amount or switch to MOCK mode."
+            : "Current market spread does not cover DEX fees and gas. Enable \"Bypass Profit Guard (Test Live Execution)\" only for intentional live test swaps.";
 
         showExecModal("Execution Guard: Capital Protected", "Verifying profitability against on-chain pool depth...");
         renderExecutionResult({
             success: false,
             status: "TRADE SKIPPED",
-            message: `Trade aborted before transaction submission: Expected net profit is -$${netLoss.toFixed(4)} USDT after gas and slippage. Capital was protected from loss.`,
+            route: evalRouteStr,
+            buy_dex: evalBuyDex,
+            sell_dex: evalSellDex,
+            amount_in: tradeAmtToSend,
+            gross_return_usdt: evalGrossOut,
+            gas_cost_usdt: evalGasCost,
+            slippage_buffer_usdt: evalSlipBuffer,
+            slippage_pct: slippagePct,
+            net_profit_usdt: evalNetProfit,
+            message: `Trade aborted before transaction submission: Expected net profit is -$${netLoss.toFixed(4)} USDT after gas and DEX fees. Capital was protected from loss.`,
             skip_reason: `Negative Net Profit (-$${netLoss.toFixed(4)} USDT). ${advice}`
         });
         showToast(`Cannot execute trade: Expected net profit is -$${netLoss.toFixed(4)} USDT. Must be > 0.`, "warning");
@@ -3555,36 +3671,41 @@ async function executeCurrentTrade() {
     }
 
     // In LIVE mode without server private key, route to MetaMask non-custodial signing
-    const selectedOrBestRoute = currentSelectedRoute || bestRoute;
+    const selectedOrBestRoute = {
+        ...bestRoute,
+        token_pair: evalPair || bestRoute.token_pair,
+        buy_dex: evalBuyDex || bestRoute.buy_dex,
+        sell_dex: evalSellDex || bestRoute.sell_dex,
+        amount_in: tradeAmtToSend,
+        slippage_pct: slippagePct,
+        force_execute: forceExecute,
+    };
     if (isLiveMode && !hasServerSigner) {
         showToast("Routing to MetaMask for secure non-custodial signing...", "info");
-        await executeMetaMaskOnChainTrade({ freshRoute: selectedOrBestRoute });
+        await executeMetaMaskOnChainTrade({ freshRoute: selectedOrBestRoute, forceExecute });
         return;
     }
 
     // In LIVE mode with server private key, prompt explicit confirmation modal before broadcast
     if (isLiveMode && hasServerSigner) {
-        const targetChainId = currentSelectedChainId || 8453;
         const targetChainInfo = SUPPORTED_CHAINS[targetChainId] || { name: `Chain ${targetChainId}`, short: "ETH" };
-        const tradeAmt = selectedTradeAmount || 0.10;
         const ethPrice = Number(latestMarketData?.summary?.eth_price_usdt || 3000);
         const gasPriceGwei = Number(latestMarketData?.gas_price_gwei || 0.01);
         const estGasUnits = 250000;
         const estGasNative = (estGasUnits * gasPriceGwei * 1e-9);
-        const estGasUsd = estGasNative * ethPrice;
+        const estGasUsd = evalGasCost > 0 ? evalGasCost : (estGasNative * ethPrice);
         const nativeSym = targetChainInfo.short || "ETH";
-        const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? '<0.01' : estGasUsd.toFixed(3)} USDT)`;
-        const slippageVal = parseFloat(document.getElementById("cfgSlippage")?.value || "0.5");
-        const priceImpactVal = parseFloat(latestMarketData?.best_route?.price_impact_pct || 0.05);
+        const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? estGasUsd.toFixed(4) : estGasUsd.toFixed(3)} USDT)`;
+        const priceImpactVal = parseFloat(bestRoute?.max_price_impact_pct || bestRoute?.price_impact_pct || 0.05);
 
         try {
             await new Promise((resolve, reject) => {
                 showLiveTradeConfirmModal({
                     networkName: `${targetChainInfo.name} (Chain ID ${targetChainId})`,
-                    inputStr: `${tradeAmt.toFixed(4)} USDT`,
-                    outputStr: `~${(tradeAmt / (ethPrice || 3000)).toFixed(6)} WETH`,
+                    inputStr: `${tradeAmtToSend.toFixed(4)} ${getActiveQuoteCurrency(selectedOrBestRoute)}`,
+                    outputStr: `$${evalGrossOut.toFixed(4)} ${getActiveQuoteCurrency(selectedOrBestRoute)}`,
                     gasStr: gasStr,
-                    slippageStr: `${slippageVal.toFixed(1)}%`,
+                    slippageStr: `${slippagePct.toFixed(2)}%`,
                     priceImpactStr: `${priceImpactVal < 0.01 ? '< 0.01' : priceImpactVal.toFixed(2)}%`,
                     recipientStr: "Autonomous Server Wallet (Smart Router Contract)"
                 }, () => resolve(), () => reject(new Error("LIVE_CONFIRMATION_CANCELLED")));
@@ -3595,33 +3716,26 @@ async function executeCurrentTrade() {
         }
     }
 
-    showExecModal("Executing Atomic DEX Arbitrage", "Submitting transaction to DEX Arbitrage Smart Contract...");
+    showExecModal(
+        forceExecute ? "Executing Live Test Swap (Guard Bypassed)" : "Executing Atomic DEX Arbitrage",
+        "Submitting transaction to DEX Arbitrage Smart Contract..."
+    );
     try {
-        const customInp = document.getElementById("customTradeInput");
-        if (customInp && parseFloat(customInp.value) > 0) {
-            selectedTradeAmount = parseFloat(customInp.value);
-        }
-        let tradeAmtToSend = selectedTradeAmount;
-        if (latestMarketData && latestMarketData.wallet) {
-            const avail = Number(latestMarketData.wallet.total_stable_usdt || 0);
-            if (avail > 0 && (!tradeAmtToSend || tradeAmtToSend > avail)) {
-                tradeAmtToSend = Math.max(0.0001, Math.floor(avail * 0.95 * 10000) / 10000);
-            }
-        }
-        const activeRoute = currentSelectedRoute || bestRoute || {};
-        const tradeSymbol = currentPairMode === "auto"
-            ? (activeRoute.token_pair || "AUTO")
-            : (currentSelectedSymbol || activeRoute.token_pair || "");
-        const res = await fetch("/api/trade", {
+        const tradeSymbol = evalPair || (currentPairMode === "auto" ? "AUTO" : currentSelectedSymbol) || "";
+        const res = await fetch("/api/arbitrage/execute", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-                trade_amount: tradeAmtToSend,
-                wallet_address: metamaskAccount,
-                chain_id: currentSelectedChainId,
+                pair: tradeSymbol,
                 symbol: tradeSymbol,
-                buy_dex: activeRoute.buy_dex || "",
-                sell_dex: activeRoute.sell_dex || "",
+                buy_dex: evalBuyDex,
+                sell_dex: evalSellDex,
+                amount_usdt: tradeAmtToSend,
+                trade_amount: tradeAmtToSend,
+                slippage_pct: slippagePct,
+                chain_id: targetChainId,
+                force_execute: forceExecute,
+                wallet_address: metamaskAccount,
             })
         });
         const json = await res.json();
@@ -3630,19 +3744,20 @@ async function executeCurrentTrade() {
         if (json.status === "UNSIGNED_TX_READY" && json.unsigned_tx) {
             showToast("Unsigned atomic transaction ready. Please confirm in MetaMask...", "info");
             await submitUnsignedArbitrageTxViaMetaMask(json.unsigned_tx, {
-                route: json.route || bestRoute,
+                route: json.route || selectedOrBestRoute,
                 amount_in: tradeAmtToSend
             });
             return;
         }
         if (json.status === "LIVE_SIGNER_REQUIRED") {
             showToast("Server has no private key. Forwarding to MetaMask for on-chain signature...", "info");
-            await executeMetaMaskOnChainTrade();
+            await executeMetaMaskOnChainTrade({ freshRoute: selectedOrBestRoute, forceExecute });
             return;
         }
 
         renderExecutionResult(json);
         fetchMarketData();
+        fetchUnifiedArbitrageQuote(true);
         loadTrades();
         loadExecutionLogs();
     } catch (err) {
@@ -3715,6 +3830,31 @@ function renderExecutionResult(json) {
         ${json.skip_reason ? `
             <div style="background:${isInsufficient ? "rgba(239,68,68,0.1)" : "rgba(245,158,11,0.1)"}; border:1px solid ${isInsufficient ? "rgba(239,68,68,0.3)" : "rgba(245,158,11,0.3)"}; padding:8px 12px; border-radius:6px; margin-bottom:10px; font-size:12px; color:${isInsufficient ? "var(--loss-color)" : "#f59e0b"}; word-break:break-word;">
                 <strong>${isInsufficient ? "Balance Guard:" : "Diagnostic / Skip Reason:"}</strong> ${cleanMsg}
+            </div>
+        ` : ""}
+        ${(json.gross_return_usdt !== undefined || json.gas_cost_usdt !== undefined || json.slippage_buffer_usdt !== undefined || json.route) ? `
+            <div style="margin-top:8px; margin-bottom:10px; padding:10px 12px; background:rgba(30,41,59,0.55); border-radius:6px; border:1px solid rgba(148,163,184,0.18); font-size:11.5px;">
+                <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px;">Profit Breakdown</div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+                    <span style="color:var(--text-muted);">Route</span>
+                    <span style="font-weight:700; color:var(--text-bright); font-family:var(--font-mono);">${String(json.route || (json.buy_dex && json.sell_dex ? `${json.buy_dex} ➔ ${json.sell_dex}` : "--")).replace(/</g, "&lt;")}</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+                    <span style="color:var(--text-muted);">Gross Output</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#f8fafc;">$${Number(json.gross_return_usdt ?? json.amount_in ?? 0).toFixed(4)} USDT</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+                    <span style="color:var(--text-muted);">Estimated Gas</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#f59e0b;">-$${Math.abs(Number(json.gas_cost_usdt || 0)).toFixed(4)} USDT</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
+                    <span style="color:var(--text-muted);">Slippage Buffer (${Number(json.slippage_pct ?? 0.5).toFixed(2)}% max)</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#94a3b8;">$${Number(json.slippage_buffer_usdt ?? 0).toFixed(4)} USDT</span>
+                </div>
+                <div style="display:flex; justify-content:space-between; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15);">
+                    <span style="color:var(--text-muted); font-weight:700;">Net Profit</span>
+                    <span style="font-family:var(--font-mono); font-weight:700; color:${Number(json.net_profit_usdt || 0) > 0 ? "var(--profit-color)" : "var(--loss-color)"};">${Number(json.net_profit_usdt || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(json.net_profit_usdt || 0)).toFixed(4)} USDT</span>
+                </div>
             </div>
         ` : ""}
         ${json.tx_hash ? `
@@ -3877,30 +4017,103 @@ function onLiveConfirmProceed() {
 // AUTO TRADE & EMERGENCY STOP
 // ============================================================
 
+function updateAutoTradeHeaderReason(autoStatus) {
+    const reasonEl = document.getElementById("headerAutoTradeReason");
+    const autoBadge = document.getElementById("headerAutoTradeBadge");
+    if (!reasonEl) return;
+    if (!autoStatus || typeof autoStatus !== "object") {
+        reasonEl.style.display = "none";
+        reasonEl.innerText = "";
+        return;
+    }
+    const code = String(autoStatus.status_code || "").trim();
+    const rawReason = String(autoStatus.reason || autoStatus.last_skip_reason || "").trim();
+    if (!autoStatus.auto_trade_enabled && (!code || code === "STANDBY")) {
+        reasonEl.style.display = "none";
+        reasonEl.innerText = "";
+        reasonEl.title = "";
+        return;
+    }
+    if (autoBadge) {
+        if (code === "EXECUTING") {
+            autoBadge.innerText = "EXECUTING";
+            autoBadge.className = "badge badge-green";
+        } else if (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE") {
+            autoBadge.innerText = code === "EMERGENCY_STOP_ACTIVE" ? "BLOCKED" : "NO FUNDS";
+            autoBadge.className = "badge badge-red";
+        } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED") {
+            autoBadge.innerText = "STANDBY";
+            autoBadge.className = "badge badge-yellow";
+        } else if (code === "FILLED" || code === "ACTIVE") {
+            autoBadge.innerText = "ACTIVE";
+            autoBadge.className = "badge badge-green";
+        }
+    }
+    const displayTxt = rawReason || code;
+    if (displayTxt) {
+        reasonEl.innerText = displayTxt;
+        reasonEl.title = rawReason ? `${code}: ${rawReason}` : code;
+        reasonEl.style.display = "inline-block";
+        reasonEl.style.color = (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE")
+            ? "#f87171"
+            : ((code === "EXECUTING" || code === "FILLED" || code === "ACTIVE") ? "#34d399" : "#fbbf24");
+    } else {
+        reasonEl.style.display = "none";
+        reasonEl.innerText = "";
+    }
+}
+
+async function fetchAutoTradeStatus() {
+    try {
+        const res = await fetch(`/api/status?chain_id=${encodeURIComponent(currentSelectedChainId || 42161)}`, {
+            credentials: "same-origin",
+            cache: "no-store",
+        });
+        const json = await res.json();
+        if (json && json.success) {
+            updateAutoTradeHeaderReason(json);
+        }
+    } catch (_e) { /* non-fatal status poll */ }
+}
+
 async function quickToggleAutoTrade(enabled) {
-    safeStorage.setItem("userAutoTrade", String(Boolean(enabled)));
+    const toggleEl = document.getElementById("headerAutoTradeToggle");
     try {
         const res = await fetch("/api/auto-trade", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ enabled: Boolean(enabled) })
         });
+        if (res.status === 401) {
+            if (toggleEl) toggleEl.checked = !enabled;
+            safeStorage.setItem("userAutoTrade", String(!enabled));
+            showToast("Sign in required to persist Auto-Trade on server.", "warning");
+            if (typeof showAuthModal === "function") showAuthModal("login");
+            return;
+        }
         const json = await res.json();
         AppTime.syncFromPayload(json);
         if (json.success) {
+            safeStorage.setItem("userAutoTrade", String(Boolean(json.auto_trade)));
+            if (json.auto_trade_status) updateAutoTradeHeaderReason(json.auto_trade_status);
             showToast(`Auto Trade ${enabled ? "Activated" : "Deactivated"}`, enabled ? "success" : "info");
             if (typeof fetchMarketData === "function") fetchMarketData(true);
+            fetchAutoTradeStatus();
             if (enabled) {
                 setTimeout(() => {
+                    fetchAutoTradeStatus();
                     if (typeof fetchMarketData === "function") fetchMarketData();
                     if (typeof loadTrades === "function") loadTrades();
                     if (typeof loadExecutionLogs === "function") loadExecutionLogs();
                 }, 1500);
             }
         } else {
+            if (toggleEl) toggleEl.checked = !enabled;
             showToast(json.message || "Failed to update Auto Trade.", "warning");
         }
     } catch (err) {
+        if (toggleEl) toggleEl.checked = !enabled;
         showToast("Error updating Auto Trade: " + err, "error");
     }
 }
@@ -6307,6 +6520,10 @@ function selectSlippagePreset(val, event) {
     if (label) label.innerText = `${val}% ${val <= 0.5 ? '(Safe)' : '(Aggressive)'}`;
     safeStorage.setItem("userSlippagePct", String(val));
     persistUserSettingsPatch({ slippage_pct: Number(val) }, 100);
+    if (_latestExecutionPlanState && _latestExecutionPlanState.best_route) {
+        _latestExecutionPlanState.best_route.slippage_pct = Number(val);
+        renderExecutionPlanFromRoute(_latestExecutionPlanState.best_route, _latestExecutionPlanState.amount_usdt, { is_unified_quote: true });
+    }
     showToast(`Slippage tolerance set to ${val}%`, "info");
 }
 
@@ -6607,6 +6824,8 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         // MANDATORY PRE-SIGNING RECALCULATION & NET PROFIT GATE
         // NEVER submit or sign a trade unless recalculated netProfit > 0 AFTER gas, DEX fees and slippage!
         // ============================================================
+        const forceExecMm = Boolean(options?.forceExecute || document.getElementById("chkBypassProfitGuard")?.checked);
+        const activeSlipMm = Number(route.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
         showExecModal("Verifying Net Profitability", `Recalculating fresh quote, gas, fees and slippage on ${targetChainInfo.name}...`, 1);
         let verifyProfitData;
         try {
@@ -6615,11 +6834,15 @@ async function executeMetaMaskOnChainTrade(options = {}) {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     trade_amount: tradeAmt,
+                    amount_usdt: tradeAmt,
                     chain_id: targetChainId,
                     wallet_address: metamaskAccount,
+                    pair: activeRoutePair || (currentPairMode === "manual" ? currentSelectedSymbol : ""),
                     symbol: activeRoutePair || (currentPairMode === "manual" ? currentSelectedSymbol : ""),
                     buy_dex: route.buy_dex || currentSelectedRoute?.buy_dex || "",
                     sell_dex: route.sell_dex || currentSelectedRoute?.sell_dex || "",
+                    slippage_pct: activeSlipMm,
+                    force_execute: forceExecMm,
                 })
             });
             verifyProfitData = await verifyProfitRes.json();
@@ -6632,13 +6855,20 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             return;
         }
 
-        if (!verifyProfitData || !verifyProfitData.is_profitable || Number(verifyProfitData.net_profit_usdt || 0) <= 0) {
+        if (!forceExecMm && (!verifyProfitData || !verifyProfitData.is_profitable || Number(verifyProfitData.net_profit_usdt || 0) <= 0)) {
             const netVal = Number(verifyProfitData?.net_profit_usdt || 0);
             const lossStr = netVal <= 0 ? `-$${Math.abs(netVal).toFixed(4)} USDT` : `$${netVal.toFixed(4)} USDT`;
             const reason = verifyProfitData?.skip_reason || `Expected net profit is negative (${lossStr}) after ${Number(verifyProfitData?.gas_cost_usdt || 0).toFixed(4)} USDT gas and fees.`;
             renderExecutionResult({
                 success: false,
                 status: "INSUFFICIENT_PROFIT",
+                route: verifyProfitData?.route || `${activeRoutePair || ""} • ${route.buy_dex || ""} ➔ ${route.sell_dex || ""}`,
+                amount_in: tradeAmt,
+                gross_return_usdt: Number(verifyProfitData?.gross_return_usdt ?? (tradeAmt + Number(verifyProfitData?.gross_profit_usdt || 0))),
+                gas_cost_usdt: Number(verifyProfitData?.gas_cost_usdt || 0),
+                slippage_buffer_usdt: Number(verifyProfitData?.slippage_buffer_usdt || 0),
+                slippage_pct: Number(verifyProfitData?.slippage_pct ?? activeSlipMm),
+                net_profit_usdt: netVal,
                 message: `Trade aborted before transaction submission: ${reason} Capital protected.`
             });
             showToast(`Trade aborted: Net profit <= 0 (${reason})`, "warning");

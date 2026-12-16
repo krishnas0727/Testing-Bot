@@ -282,9 +282,126 @@ config.TRADING_MODE = "MOCK"
 user_execution_audit_logs: Dict[int, list] = {}
 user_last_trade_results: Dict[int, Optional[Dict[str, Any]]] = {}
 user_execution_statuses: Dict[int, str] = {}
+user_auto_trader_details: Dict[int, Dict[str, Any]] = {}
 MAX_AUDIT_LOGS = 50
 PENDING_SIGNATURE_LOG_COOLDOWN_SEC = 60.0
 _pending_signature_log_cache: Dict[Tuple[int, int, str, str, str], float] = {}
+
+
+def _set_auto_trader_status(
+    user_id: int,
+    exec_status: str,
+    status_code: str,
+    reason: str = "",
+    *,
+    effective_trade_amount: Optional[float] = None,
+    wallet_stable_balance: Optional[float] = None,
+    wallet_eth_balance: Optional[float] = None,
+    min_profit_threshold: Optional[float] = None,
+    best_net_profit_usdt: Optional[float] = None,
+) -> None:
+    """Update both human-readable execution status and structured auto-trader telemetry for user_id."""
+    user_execution_statuses[user_id] = exec_status
+    user_auto_trader_details[user_id] = {
+        "status_code": str(status_code or "STANDBY"),
+        "reason": str(reason or ""),
+        "execution_status": str(exec_status or "STANDBY"),
+        "effective_trade_amount": float(effective_trade_amount) if effective_trade_amount is not None else None,
+        "wallet_stable_balance": float(wallet_stable_balance) if wallet_stable_balance is not None else None,
+        "wallet_eth_balance": float(wallet_eth_balance) if wallet_eth_balance is not None else None,
+        "min_profit_threshold": float(min_profit_threshold) if min_profit_threshold is not None else None,
+        "best_net_profit_usdt": float(best_net_profit_usdt) if best_net_profit_usdt is not None else None,
+        "updated_at": utc_now_iso(),
+    }
+
+
+def _derive_auto_status_code(exec_status: str, last_res: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    txt = str(exec_status or "STANDBY").strip()
+    upper = txt.upper()
+    if "EMERGENCY STOP" in upper:
+        return "EMERGENCY_STOP_ACTIVE", txt
+    if "DAILY LOSS" in upper:
+        return "DAILY_LOSS_LIMIT", txt
+    if "INSUFFICIENT" in upper:
+        return "INSUFFICIENT_WALLET_BALANCE", txt
+    if "BELOW MIN PROFIT" in upper or "UNPROFITABLE SPREAD" in upper or "INSUFFICIENT_PROFIT" in upper:
+        return "BELOW_MIN_PROFIT_THRESHOLD", txt
+    if "EXECUTING" in upper:
+        return "EXECUTING", txt
+    if "ATOMIC TRADE FILLED" in upper:
+        return "FILLED", txt
+    if "PENDING_SIGNATURE" in upper or "METAMASK SIGNING REQUIRED" in upper:
+        return "PENDING_SIGNATURE", txt
+    if "NOT ARMED" in upper:
+        return "NOT_ARMED", txt
+    if "CONNECT WALLET" in upper:
+        return "INSUFFICIENT_WALLET_BALANCE", txt
+    if "NO PROFITABLE SPREAD" in upper:
+        return "NO_PROFITABLE_SPREAD", txt
+    if "QUOTE_ONLY" in upper:
+        return "QUOTE_ONLY", txt
+    if "AUTO TRADE DISABLED" in upper:
+        return "STANDBY", "Auto-Trade disabled"
+    if isinstance(last_res, dict) and last_res.get("skip_reason"):
+        sr = str(last_res.get("skip_reason") or "")
+        if "INSUFFICIENT" in sr.upper():
+            return "INSUFFICIENT_WALLET_BALANCE", sr
+        if "INSUFFICIENT_PROFIT" in sr.upper() or "MIN_PROFIT" in sr.upper():
+            return "BELOW_MIN_PROFIT_THRESHOLD", sr
+    if upper.startswith("AUTO-TRADING") or upper.startswith("ACTIVE"):
+        return "ACTIVE", txt
+    return "STANDBY", txt
+
+
+def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int] = None) -> Dict[str, Any]:
+    """Build complete auto-trader state and last skip/status reason payload for /api/status and UI badges."""
+    has_user = isinstance(user_id, int) and user_id > 0
+    user_settings = load_all_bot_settings(user_id=user_id) if has_user else {}
+    global_mode = str(getattr(config, "TRADING_MODE", "MOCK")).upper()
+    user_mode = str(user_settings.get("trading_mode", "") or global_mode).upper() if has_user else global_mode
+    mode = user_mode if user_mode in ("MOCK", "TESTNET", "LIVE") else global_mode
+    active_cid = int(chain_id if chain_id is not None else user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    auto_enabled = bool(user_settings.get("auto_trade", user_settings.get("auto_trade_enabled", False))) if has_user else bool(getattr(config, "AUTO_TRADE_ENABLED", False))
+    is_armed = bool(user_settings.get("live_trading_armed", False)) if has_user else bool(getattr(config, "LIVE_TRADING_ARMED", False))
+    is_emerg = is_effective_emergency_stop(user_settings, mode=mode) if has_user else emergency_stop_active()
+    exec_status = get_user_execution_status(user_id, chain_id=active_cid) if has_user else get_engine_status(chain_id=active_cid)
+    last_res = get_user_last_trade_result(user_id) if has_user else None
+    detail = dict(user_auto_trader_details.get(user_id) or {}) if has_user else {}
+
+    if not auto_enabled:
+        status_code, reason = "STANDBY", "Auto-Trade OFF"
+    elif detail.get("status_code") and detail.get("execution_status") == exec_status:
+        status_code = str(detail["status_code"])
+        reason = str(detail.get("reason") or exec_status)
+    else:
+        status_code, reason = _derive_auto_status_code(exec_status, last_res)
+
+    min_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)) or 0.005) if has_user else float(getattr(config, "MIN_PROFIT_USDT", 0.005))
+    if mode in ("LIVE", "TESTNET"):
+        min_req = max(min_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+
+    with _auto_trader_start_lock:
+        thread_alive = bool(_auto_trader_thread is not None and _auto_trader_thread.is_alive())
+
+    return {
+        "auto_trade_enabled": auto_enabled,
+        "auto_trader_running": thread_alive,
+        "trading_mode": mode,
+        "live_trading_armed": is_armed,
+        "emergency_stop": is_emerg,
+        "chain_id": active_cid,
+        "symbol": str(user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDC")) if has_user else str(getattr(config, "SYMBOL", "WETH/USDC")),
+        "status_code": status_code,
+        "reason": reason,
+        "last_skip_reason": reason if status_code != "FILLED" else "",
+        "execution_status": exec_status,
+        "effective_trade_amount": detail.get("effective_trade_amount"),
+        "wallet_stable_balance": detail.get("wallet_stable_balance"),
+        "wallet_eth_balance": detail.get("wallet_eth_balance"),
+        "min_profit_threshold": round(min_req, 6),
+        "best_net_profit_usdt": detail.get("best_net_profit_usdt"),
+        "updated_at": detail.get("updated_at") or utc_now_iso(),
+    }
 
 
 def clear_user_pending_signature_cache(user_id: Optional[int] = None) -> None:
@@ -553,11 +670,12 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
         try:
             user_settings = load_all_bot_settings(user_id=uid)
             if not user_settings:
-                user_execution_statuses[uid] = "STANDBY - MISSING USER SETTINGS"
+                _set_auto_trader_status(uid, "STANDBY - MISSING USER SETTINGS", "STANDBY", "Missing user settings")
                 skipped.append((uid, "MISSING_SETTINGS"))
                 continue
 
             if not bool(user_settings.get("auto_trade", user_settings.get("auto_trade_enabled", False))):
+                _set_auto_trader_status(uid, "STANDBY - AUTO TRADE DISABLED", "STANDBY", "Auto-Trade OFF")
                 continue
 
             user_mode = str(user_settings.get("trading_mode", "MOCK")).upper()
@@ -566,7 +684,7 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
 
             # Per-user safety: MOCK checks per-user emergency_stop; LIVE/TESTNET checks both global + per-user
             if bool(user_settings.get("emergency_stop", True)) or is_effective_emergency_stop(user_settings, mode=user_mode):
-                user_execution_statuses[uid] = "BLOCKED - EMERGENCY STOP ACTIVE"
+                _set_auto_trader_status(uid, "BLOCKED - EMERGENCY STOP ACTIVE", "EMERGENCY_STOP_ACTIVE", "Emergency stop is active")
                 skipped.append((uid, "EMERGENCY_STOP"))
                 continue
 
@@ -579,34 +697,34 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 except (TypeError, ValueError):
                     cid = 0
             if cid not in config.CHAIN_REGISTRY:
-                user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
+                _set_auto_trader_status(uid, "STANDBY - INVALID USER CHAIN OR SYMBOL", "STANDBY", "Invalid chain configuration")
                 skipped.append((uid, "INVALID_CONFIG"))
                 continue
 
             pair_sel = _resolve_pair_selection(cid, user_settings)
             symbol_str = pair_sel["active_symbol"]
             if "/" not in symbol_str:
-                user_execution_statuses[uid] = "STANDBY - INVALID USER CHAIN OR SYMBOL"
+                _set_auto_trader_status(uid, "STANDBY - INVALID USER CHAIN OR SYMBOL", "STANDBY", "Invalid symbol configuration")
                 skipped.append((uid, "INVALID_CONFIG"))
                 continue
 
             is_testnet_chain = bool(config.CHAIN_REGISTRY[cid].get("is_testnet", False))
             if user_mode in ("LIVE", "TESTNET"):
                 if not bool(user_settings.get("live_trading_armed", False)):
-                    user_execution_statuses[uid] = f"STANDBY - {user_mode} TRADING NOT ARMED"
+                    _set_auto_trader_status(uid, f"STANDBY - {user_mode} TRADING NOT ARMED", "NOT_ARMED", f"{user_mode} trading not armed")
                     skipped.append((uid, f"{user_mode}_NOT_ARMED"))
                     continue
                 if user_mode == "LIVE" and is_testnet_chain:
-                    user_execution_statuses[uid] = "STANDBY - CHAIN MISMATCH (TESTNET SELECTED FOR LIVE)"
+                    _set_auto_trader_status(uid, "STANDBY - CHAIN MISMATCH (TESTNET SELECTED FOR LIVE)", "STANDBY", "Testnet selected while LIVE mode active")
                     skipped.append((uid, "CHAIN_MISMATCH"))
                     continue
                 if user_mode == "TESTNET" and not is_testnet_chain:
-                    user_execution_statuses[uid] = "STANDBY - CHAIN MISMATCH (MAINNET SELECTED FOR TESTNET)"
+                    _set_auto_trader_status(uid, "STANDBY - CHAIN MISMATCH (MAINNET SELECTED FOR TESTNET)", "STANDBY", "Mainnet selected while TESTNET mode active")
                     skipped.append((uid, "CHAIN_MISMATCH"))
                     continue
 
             if daily_loss_limit_reached(user_id=uid, mode=user_mode):
-                user_execution_statuses[uid] = "BLOCKED - DAILY LOSS LIMIT REACHED"
+                _set_auto_trader_status(uid, "BLOCKED - DAILY LOSS LIMIT REACHED", "DAILY_LOSS_LIMIT", "Daily loss limit reached")
                 record_execution_event(
                     event_type="CIRCUIT_BREAKER",
                     route=symbol_str,
@@ -619,9 +737,88 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 skipped.append((uid, "DAILY_LOSS_LIMIT"))
                 continue
 
-            req_amt = user_settings.get("trade_amount")
+            min_trade_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+            raw_req_amt = user_settings.get("trade_amount")
+            req_amt_f = float(raw_req_amt if raw_req_amt is not None else getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))
+            max_cap = float(getattr(config, "MAX_TRADE_AMOUNT", 20.0))
+            if user_settings.get("max_trade_amount") is not None:
+                try:
+                    u_cap = float(user_settings["max_trade_amount"])
+                    if u_cap > 0:
+                        max_cap = min(max_cap, u_cap)
+                except (TypeError, ValueError):
+                    pass
+
+            effective_amt = max(min_trade_req, min(req_amt_f, max_cap))
+            wallet_stable_bal: Optional[float] = None
+            wallet_eth_bal: Optional[float] = None
+
+            if user_mode in ("LIVE", "TESTNET"):
+                user_wallet_addr = str(user_settings.get("wallet_address") or "").strip()
+                import wallet_manager as _wm
+                if "Mock" in type(get_wallet_balances).__name__:
+                    wb_auto = get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=cid, user_id=uid)
+                else:
+                    wb_auto = _wm.get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=cid, user_id=uid)
+                wallet_stable_bal = float(wb_auto.get("total_stable_usdt", 0.0))
+                wallet_eth_bal = float(wb_auto.get("eth", 0.0))
+                if not wb_auto.get("is_connected") or not wb_auto.get("wallet_address"):
+                    _set_auto_trader_status(
+                        uid,
+                        "INSUFFICIENT BALANCE: No Web3 wallet connected for LIVE execution",
+                        "INSUFFICIENT_WALLET_BALANCE",
+                        "Wallet disconnected",
+                        effective_trade_amount=0.0,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                    )
+                    skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
+                    continue
+                if wallet_stable_bal < min_trade_req:
+                    _set_auto_trader_status(
+                        uid,
+                        f"INSUFFICIENT BALANCE: Wallet has ${wallet_stable_bal:.4f} USDC/USDT",
+                        "INSUFFICIENT_WALLET_BALANCE",
+                        f"Wallet USDC/USDT ${wallet_stable_bal:.4f} below minimum ${min_trade_req:.4f}",
+                        effective_trade_amount=0.0,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                    )
+                    skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
+                    continue
+                if wallet_eth_bal < 0.0001:
+                    _set_auto_trader_status(
+                        uid,
+                        f"INSUFFICIENT BALANCE: Wallet has {wallet_eth_bal:.6f} ETH for gas",
+                        "INSUFFICIENT_WALLET_BALANCE",
+                        f"Low ETH gas balance ({wallet_eth_bal:.6f} ETH)",
+                        effective_trade_amount=0.0,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                    )
+                    skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
+                    continue
+                # Clamp trade size safely to available wallet balance and cap instead of skipping when requested amount (e.g. $50) exceeds balance
+                effective_amt = calculate_dynamic_trade_amount(
+                    wallet_stable_bal,
+                    requested_amount=req_amt_f,
+                    max_trade_amount=max_cap,
+                )
+                if effective_amt < min_trade_req:
+                    _set_auto_trader_status(
+                        uid,
+                        f"INSUFFICIENT BALANCE: Clamped trade size ${effective_amt:.4f} below minimum",
+                        "INSUFFICIENT_WALLET_BALANCE",
+                        "Clamped trade size below minimum",
+                        effective_trade_amount=effective_amt,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                    )
+                    skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
+                    continue
+
             market = analyze_market(
-                custom_amount=req_amt,
+                custom_amount=effective_amt,
                 chain_id=cid,
                 user_id=uid,
                 symbol=pair_sel["analyze_symbol"],
@@ -637,12 +834,35 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 )
             best = (market or {}).get("best_route") or {}
             if user_mode == "LIVE" and (best.get("profitability_status") == "UNREALISTIC_SPREAD_GUARD" or best.get("unrealistic_spread_guard")):
-                user_execution_statuses[uid] = f"BLOCKED - UNREALISTIC_SPREAD_GUARD ({float(best.get('spread_pct', 0.0)):.2f}%)"
+                _set_auto_trader_status(
+                    uid,
+                    f"BLOCKED - UNREALISTIC_SPREAD_GUARD ({float(best.get('spread_pct', 0.0)):.2f}%)",
+                    "UNREALISTIC_SPREAD_GUARD",
+                    f"Spread {float(best.get('spread_pct', 0.0)):.2f}% exceeded sanity cap",
+                    effective_trade_amount=effective_amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                )
                 skipped.append((uid, "UNREALISTIC_SPREAD_GUARD"))
                 continue
 
+            min_prof_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+            if user_mode in ("LIVE", "TESTNET"):
+                min_prof_req = max(min_prof_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+            np = float(best.get("net_profit_usdt", 0.0))
+
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
-                user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (NO PROFITABLE SPREAD)"
+                _set_auto_trader_status(
+                    uid,
+                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f})",
+                    "BELOW_MIN_PROFIT_THRESHOLD" if best else "NO_PROFITABLE_SPREAD",
+                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f}" if best else "No profitable cross-DEX spread",
+                    effective_trade_amount=effective_amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                    min_profit_threshold=min_prof_req,
+                    best_net_profit_usdt=np if best else 0.0,
+                )
                 skipped.append((uid, "NO_PROFITABLE_OPPORTUNITY"))
                 continue
 
@@ -655,20 +875,35 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     None,
                 )
                 if not exec_cand:
-                    user_execution_statuses[uid] = "STANDBY - V3 ROUTE IS QUOTE_ONLY"
+                    _set_auto_trader_status(
+                        uid,
+                        "STANDBY - V3 ROUTE IS QUOTE_ONLY",
+                        "QUOTE_ONLY",
+                        "V3 adapter required",
+                        effective_trade_amount=effective_amt,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                    )
                     skipped.append((uid, "QUOTE_ONLY"))
                     continue
                 market = {**market, "best_route": exec_cand, **{k: exec_cand[k] for k in ("buy_dex", "sell_dex", "token_pair", "net_profit_usdt", "amount_in") if k in exec_cand}}
                 best = exec_cand
+                np = float(best.get("net_profit_usdt", 0.0))
 
             route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
-            amt = float(req_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
-            np = float(best.get("net_profit_usdt", 0.0))
-            min_prof_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
-            if user_mode in ("LIVE", "TESTNET"):
-                min_prof_req = max(min_prof_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.01)))
+            amt = float(effective_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
             if np <= 0 or np < min_prof_req:
-                user_execution_statuses[uid] = "AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT)"
+                _set_auto_trader_status(
+                    uid,
+                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f})",
+                    "BELOW_MIN_PROFIT_THRESHOLD",
+                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f} USDT",
+                    effective_trade_amount=amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                    min_profit_threshold=min_prof_req,
+                    best_net_profit_usdt=np,
+                )
                 skipped.append((uid, "BELOW_MIN_PROFIT"))
                 continue
 
@@ -678,7 +913,17 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 pair_sym = str(best.get("token_pair") or symbol_str)
                 buy_dex_name = str(best.get("buy_dex") or "")
                 sell_dex_name = str(best.get("sell_dex") or "")
-                user_execution_statuses[uid] = "PENDING_SIGNATURE - METAMASK SIGNING REQUIRED"
+                _set_auto_trader_status(
+                    uid,
+                    "PENDING_SIGNATURE - METAMASK SIGNING REQUIRED",
+                    "PENDING_SIGNATURE",
+                    f"Awaiting MetaMask signature ({pair_sym} +${np:.4f})",
+                    effective_trade_amount=amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                    min_profit_threshold=min_prof_req,
+                    best_net_profit_usdt=np,
+                )
                 user_last_trade_results[uid] = {
                     "success": False,
                     "status": "PENDING_SIGNATURE",
@@ -711,28 +956,69 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 skipped.append((uid, "PENDING_SIGNATURE"))
                 continue
 
-            result = execute_real_trade(market, custom_amount=req_amt, is_manual=False, user_id=uid)
+            pair_exec = str(best.get("token_pair") or symbol_str)
+            _set_auto_trader_status(
+                uid,
+                f"EXECUTING - {pair_exec} ({route_name})",
+                "EXECUTING",
+                f"Executing {pair_exec} (${amt:.2f}, Est. +${np:.4f})",
+                effective_trade_amount=amt,
+                wallet_stable_balance=wallet_stable_bal,
+                wallet_eth_balance=wallet_eth_bal,
+                min_profit_threshold=min_prof_req,
+                best_net_profit_usdt=np,
+            )
+
+            result = execute_real_trade(market, custom_amount=amt, is_manual=False, user_id=uid)
             user_last_trade_results[uid] = result
 
             if result.get("success"):
                 clear_user_pending_signature_cache(uid)
-                user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
                 t = result.get("trade", {})
+                realized_np = float(t.get("net_profit", np))
+                _set_auto_trader_status(
+                    uid,
+                    "ATOMIC TRADE FILLED",
+                    "FILLED",
+                    f"Filled {pair_exec} (+${realized_np:.4f} USDT)",
+                    effective_trade_amount=amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                    min_profit_threshold=min_prof_req,
+                    best_net_profit_usdt=realized_np,
+                )
                 record_execution_event(
                     event_type="TRADE_FILLED",
                     route=route_name,
                     amount_in=amt,
                     net_profit=np,
                     status="FILLED",
-                    reason=f"Profit: +${t.get('net_profit', 0):.4f} USDT",
+                    reason=f"Profit: +${realized_np:.4f} USDT",
                     tx_hash=t.get("tx_hash", ""),
                     user_id=uid,
                 )
                 executed.append(uid)
             else:
                 reason = result.get("skip_reason") or result.get("message") or "Trade skipped"
-                status_label = result.get("status", "SKIPPED")
-                user_execution_statuses[uid] = f"{status_label}: {reason}"
+                status_label = str(result.get("status", "SKIPPED"))
+                up_reason = reason.upper()
+                if "INSUFFICIENT" in up_reason or "BALANCE" in status_label.upper():
+                    err_code = "INSUFFICIENT_WALLET_BALANCE"
+                elif "PROFIT" in up_reason:
+                    err_code = "BELOW_MIN_PROFIT_THRESHOLD"
+                else:
+                    err_code = status_label.replace(" ", "_")
+                _set_auto_trader_status(
+                    uid,
+                    f"{status_label}: {reason}",
+                    err_code,
+                    reason,
+                    effective_trade_amount=amt,
+                    wallet_stable_balance=wallet_stable_bal,
+                    wallet_eth_balance=wallet_eth_bal,
+                    min_profit_threshold=min_prof_req,
+                    best_net_profit_usdt=np,
+                )
                 record_execution_event(
                     event_type="TRADE_SKIPPED" if "SKIP" in status_label else "TRADE_FAILED",
                     route=route_name,
@@ -1323,14 +1609,27 @@ def market_api():
             and not base_engine_status.startswith("BLOCKED")
         ):
             best = market.get("best_route") if market else None
-            if best:
+            existing_detail = dict(user_auto_trader_details.get(uid) or {})
+            if existing_detail.get("status_code") in ("EXECUTING", "FILLED", "INSUFFICIENT_WALLET_BALANCE", "PENDING_SIGNATURE"):
+                current_exec_status = existing_detail.get("execution_status") or base_engine_status
+            elif best:
                 net_p = float(best.get("net_profit_usdt", 0.0))
                 min_net_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+                if mode in ("LIVE", "TESTNET"):
+                    min_net_req = max(min_net_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
                 if net_p <= 0 or net_p < min_net_req:
                     current_exec_status = (
                         f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
                         if net_p <= 0
-                        else f"STANDBY: Net profit (${net_p:.4f}) below minimum (${min_net_req:.3f} USDT)"
+                        else f"STANDBY: Net profit (${net_p:.4f}) below minimum (${min_net_req:.4f} USDT)"
+                    )
+                    _set_auto_trader_status(
+                        uid,
+                        current_exec_status,
+                        "BELOW_MIN_PROFIT_THRESHOLD",
+                        f"Net ${net_p:+.4f} < Min ${min_net_req:.4f}",
+                        best_net_profit_usdt=net_p,
+                        min_profit_threshold=min_net_req,
                     )
                 elif not best.get("is_gas_acceptable", True):
                     current_exec_status = "STANDBY: Gas price exceeds ceiling"
@@ -1344,6 +1643,7 @@ def market_api():
             current_exec_status = base_engine_status
 
         user_execution_statuses[uid] = current_exec_status
+        auto_status_payload = build_user_auto_trader_status(uid, chain_id=active_cid)
         user_logs = user_execution_audit_logs.get(uid, [])
         last_trade_res = get_user_last_trade_result(uid)
 
@@ -1412,6 +1712,7 @@ def market_api():
             "settings": current_settings(user_id=uid),
             "latest_trade": latest_trade,
             "execution_status": current_exec_status,
+            "auto_trade_status": auto_status_payload,
             "last_execution_result": last_trade_res,
             "last_skip_reason": (
                 last_trade_res.get("skip_reason", "")
@@ -1461,7 +1762,17 @@ def verify_profit_api():
         uid = g.user_id
         user_settings = load_all_bot_settings(user_id=uid)
         req_data = request.get_json(force=True, silent=True) or {}
-        trade_amount = float(req_data.get("trade_amount") or user_settings.get("trade_amount") or config.DEFAULT_TRADE_AMOUNT)
+        req_sym_vp = str(req_data.get("pair") or req_data.get("symbol") or "").strip()
+        if req_sym_vp.upper() == "AUTO":
+            req_sym_vp = ""
+        req_amt_vp = req_data.get("amount_usdt") if req_data.get("amount_usdt") is not None else req_data.get("trade_amount")
+        trade_amount = float(req_amt_vp or user_settings.get("trade_amount") or config.DEFAULT_TRADE_AMOUNT)
+        req_slip_vp = req_data.get("slippage_pct")
+        try:
+            eff_slippage_vp = float(req_slip_vp) if req_slip_vp is not None else float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))
+        except (TypeError, ValueError):
+            eff_slippage_vp = float(user_settings.get("slippage_pct", getattr(config, "SLIPPAGE_PCT", 0.5)))
+        force_exec_vp = (req_data.get("force_execute") is True) or (str(req_data.get("force_execute", "")).strip().lower() in ("1", "true", "yes", "on"))
         chain_id_param = req_data.get("chain_id")
 
         # Resolve per-request chain without mutating global config state
@@ -1578,6 +1889,8 @@ def verify_profit_api():
                     eth_price_usdt=avg_eth_price,
                     chain_id=active_chain_id,
                     trading_mode=vp_mode,
+                    gas_cost_override_usd=gas_info.get("l2_gas_cost_usd", gas_info.get("gas_cost_usd")),
+                    slippage_pct=eff_slippage_vp,
                 )
                 net = result.get("net_profit_usdt", -999.0)
                 if best_net is None or net > best_net:
@@ -1586,7 +1899,7 @@ def verify_profit_api():
                     best_buy_dex = buy_dex
                     best_sell_dex = sell_dex
 
-        if best_result is None or best_net is None or best_net <= 0:
+        if not force_exec_vp and (best_result is None or best_net is None or best_net <= 0):
             reason = (
                 unrealistic_skip_reason
                 or (best_result or {}).get("skip_reason")
@@ -1594,16 +1907,31 @@ def verify_profit_api():
             )
             return jsonify({
                 "is_profitable": False,
+                "route": f"{symbol_str} • {best_buy_dex or req_buy_dex} -> {best_sell_dex or req_sell_dex}",
+                "buy_dex": best_buy_dex or req_buy_dex,
+                "sell_dex": best_sell_dex or req_sell_dex,
+                "trade_amount": trade_amount,
+                "gross_return_usdt": float((best_result or {}).get("usdt_out", 0.0)),
                 "net_profit_usdt": float(best_net or 0),
                 "skip_reason": reason,
                 "gross_profit_usdt": float((best_result or {}).get("gross_profit_usdt", 0)),
                 "gas_cost_usdt": float((best_result or {}).get("gas_cost_usdt", 0)),
                 "slippage_cost_usdt": float((best_result or {}).get("slippage_cost_usdt", 0)),
+                "slippage_buffer_usdt": float((best_result or {}).get("slippage_buffer_usdt", 0)),
+                "slippage_pct": float((best_result or {}).get("slippage_pct", eff_slippage_vp)),
+            })
+        if best_result is None:
+            return jsonify({
+                "is_profitable": False,
+                "net_profit_usdt": 0.0,
+                "skip_reason": unrealistic_skip_reason or "INSUFFICIENT_PROFIT: Selected DEX route has no spread or liquidity.",
             })
 
         return jsonify({
-            "is_profitable": True,
+            "is_profitable": bool((best_net or 0) > 0 or force_exec_vp),
+            "force_execute": force_exec_vp,
             "symbol": symbol_str,
+            "route": f"{symbol_str} • {best_buy_dex} -> {best_sell_dex}",
             "buy_dex": best_buy_dex,
             "sell_dex": best_sell_dex,
             "chain_id": active_chain_id,
@@ -1611,9 +1939,12 @@ def verify_profit_api():
             "trade_amount": trade_amount,
             "net_profit_usdt": float(best_net),
             "net_profit_pct": float(best_result.get("net_profit_pct", 0)),
+            "gross_return_usdt": float(best_result.get("usdt_out", 0)),
             "gross_profit_usdt": float(best_result.get("gross_profit_usdt", 0)),
             "gas_cost_usdt": float(best_result.get("gas_cost_usdt", 0)),
             "slippage_cost_usdt": float(best_result.get("slippage_cost_usdt", 0)),
+            "slippage_buffer_usdt": float(best_result.get("slippage_buffer_usdt", 0)),
+            "slippage_pct": float(best_result.get("slippage_pct", eff_slippage_vp)),
             "dex_fees_usdt": float(best_result.get("dex_fees_usdt", 0)),
             "dex_fee_pct": float(best_result.get("dex_fee_pct", 0.30)),
             "dex_fee_fraction": float(best_result.get("dex_fee_fraction", 0.003)),
@@ -2151,6 +2482,7 @@ def prices_api():
 # ATOMIC TRADE & SIMULATION API
 # =====================================================
 
+@app.route("/api/arbitrage/execute", methods=["POST"])
 @app.route("/api/trade", methods=["POST"])
 @require_user_auth
 def manual_trade_api():
@@ -2179,7 +2511,8 @@ def manual_trade_api():
             }), 400
 
         req_data = request.get_json(silent=True) or {}
-        custom_amount = req_data.get("trade_amount")
+        raw_amt = req_data.get("amount_usdt") if req_data.get("amount_usdt") is not None else req_data.get("trade_amount")
+        custom_amount = raw_amt
 
         if custom_amount is not None:
             try:
@@ -2188,6 +2521,19 @@ def manual_trade_api():
                     raise ValueError
             except (TypeError, ValueError):
                 return jsonify({"success": False, "message": "Invalid trade amount."}), 400
+
+        req_slippage_raw = req_data.get("slippage_pct")
+        eff_slippage_pct = None
+        if req_slippage_raw is not None and str(req_slippage_raw).strip() != "":
+            try:
+                eff_slippage_pct = max(0.01, min(50.0, float(req_slippage_raw)))
+            except (TypeError, ValueError):
+                eff_slippage_pct = None
+
+        force_execute = (
+            (req_data.get("force_execute") is True)
+            or (str(req_data.get("force_execute", "")).strip().lower() in ("1", "true", "yes", "on"))
+        )
 
         # Router validation guard (Phase 8)
         raw_chain_id = req_data.get("chain_id")
@@ -2241,7 +2587,7 @@ def manual_trade_api():
                 "message": router_reason
             }), 400
 
-        req_trade_symbol = str(req_data.get("symbol") or "").strip()
+        req_trade_symbol = str(req_data.get("pair") or req_data.get("symbol") or "").strip()
         pair_sel_trade = _resolve_pair_selection(
             active_cid,
             user_settings,
@@ -2258,12 +2604,32 @@ def manual_trade_api():
         req_buy_dex = str(req_data.get("buy_dex") or (user_settings.get("preferred_buy_dex") if pair_sel_trade["pair_mode"] == "manual" else "") or "").strip()
         req_sell_dex = str(req_data.get("sell_dex") or (user_settings.get("preferred_sell_dex") if pair_sel_trade["pair_mode"] == "manual" else "") or "").strip()
         if req_buy_dex and req_sell_dex:
+            pin_sym = req_trade_symbol if (req_trade_symbol and req_trade_symbol.upper() != "AUTO") else (pair_sel_trade["active_symbol"] if req_trade_symbol.upper() != "AUTO" else "")
             _apply_preferred_route(
                 market,
                 buy_dex=req_buy_dex,
                 sell_dex=req_sell_dex,
-                symbol=pair_sel_trade["active_symbol"] if req_trade_symbol.upper() != "AUTO" else "",
+                symbol=pin_sym,
             )
+            # Honor explicit user DEX overrides even if filtered out of top opportunities
+            if isinstance(market, dict) and req_data.get("buy_dex") and req_data.get("sell_dex"):
+                cur_br = dict(market.get("best_route") or {})
+                if cur_br.get("buy_dex") != req_buy_dex or cur_br.get("sell_dex") != req_sell_dex or (pin_sym and cur_br.get("token_pair") != pin_sym):
+                    cur_br["buy_dex"] = req_buy_dex
+                    cur_br["sell_dex"] = req_sell_dex
+                    if pin_sym:
+                        cur_br["token_pair"] = pin_sym
+                    cur_br["chain_id"] = active_cid
+                    if custom_amount is not None:
+                        cur_br["amount_in"] = custom_amount
+                    # Clear cached pre-eval profitability from previous route so Gate 6+7+8 evaluates the overridden DEX pair fresh
+                    cur_br["is_profitable"] = True
+                    cur_br.pop("net_profit_usdt", None)
+                    market["best_route"] = cur_br
+                    market["buy_dex"] = req_buy_dex
+                    market["sell_dex"] = req_sell_dex
+                    if pin_sym:
+                        market["token_pair"] = pin_sym
         if not market:
             return jsonify({"success": False, "message": "Unable to fetch on-chain DEX reserves."}), 503
 
@@ -2281,7 +2647,14 @@ def manual_trade_api():
             else:
                 market["allow_unsigned_tx"] = True
 
-        result = execute_real_trade(market, custom_amount=custom_amount, is_manual=True, user_id=uid)
+        result = execute_real_trade(
+            market,
+            custom_amount=custom_amount,
+            is_manual=True,
+            user_id=uid,
+            force_execute=force_execute,
+            slippage_pct=eff_slippage_pct,
+        )
         user_last_trade_results[uid] = result
         best = market.get("best_route") or {}
         route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
@@ -3344,13 +3717,24 @@ def get_chains_api():
     })
 
 
-@app.route("/api/auto-trade", methods=["POST"])
+@app.route("/api/auto-trade", methods=["GET", "POST"])
 @require_user_auth
 def auto_trade_api():
-    """Toggle per-user automatic background trade execution."""
+    """Get or toggle per-user automatic background trade execution."""
     uid = g.user_id
-    req_data = request.get_json(silent=True) or {}
     user_settings = load_all_bot_settings(user_id=uid)
+    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
+    if request.method == "GET":
+        status_payload = build_user_auto_trader_status(uid, chain_id=active_cid)
+        return jsonify({
+            "success": True,
+            **status_payload,
+            "settings": current_settings(user_id=uid),
+            "server_time_utc": utc_now_iso(),
+            "server_timestamp_ms": utc_now_ms(),
+        })
+
+    req_data = request.get_json(silent=True) or {}
     if "enabled" in req_data:
         new_val = bool(req_data["enabled"])
     elif "auto_trade" in req_data:
@@ -3361,25 +3745,54 @@ def auto_trade_api():
         new_val = not bool(user_settings.get("auto_trade", False))
 
     save_bot_setting("auto_trade", new_val, user_id=uid)
-    active_cid = int(user_settings.get("chain_id", getattr(config, "CHAIN_ID", 8453)))
     if new_val:
         if user_settings.get("chain_id") is None:
             save_bot_setting("chain_id", active_cid, user_id=uid)
         if not str(user_settings.get("symbol") or "").strip():
-            default_sym = str(config.CHAIN_REGISTRY.get(active_cid, {}).get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
+            default_sym = str(config.CHAIN_REGISTRY.get(active_cid, {}).get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDC"))
             save_bot_setting("symbol", default_sym, user_id=uid)
+        if "pytest" not in sys.modules:
+            start_background_auto_trader()
         _wake_auto_trader_event.set()
     exec_status = get_engine_status(chain_id=active_cid, user_id=uid)
-    user_execution_statuses[uid] = exec_status
+    init_code, init_reason = _derive_auto_status_code(exec_status)
+    if not new_val:
+        init_code, init_reason = "STANDBY", "Auto-Trade OFF"
+    _set_auto_trader_status(uid, exec_status, init_code, init_reason)
+    auto_status_payload = build_user_auto_trader_status(uid, chain_id=active_cid)
     return jsonify({
         "success": True,
         "auto_trade": new_val,
         "auto_trade_enabled": new_val,
         "execution_status": exec_status,
+        "auto_trade_status": auto_status_payload,
         "settings": current_settings(user_id=uid),
         "server_time_utc": utc_now_iso(),
         "server_timestamp_ms": utc_now_ms(),
         "message": "Auto-trade enabled." if new_val else "Auto-trade disabled.",
+    })
+
+
+@app.route("/api/status", methods=["GET"])
+@app.route("/api/arbitrage", methods=["GET"])
+def auto_trader_status_api():
+    """Return live auto-trader status, threshold, balance clamping info, and last skip reason."""
+    uid = _resolve_optional_user_id()
+    req_cid = request.args.get("chain_id")
+    cid_arg = None
+    if req_cid:
+        try:
+            cid_arg = int(req_cid)
+        except (TypeError, ValueError):
+            cid_arg = None
+    status_payload = build_user_auto_trader_status(uid, chain_id=cid_arg)
+    last_res = get_user_last_trade_result(uid) if uid else None
+    return jsonify({
+        "success": True,
+        **status_payload,
+        "last_execution_result": last_res,
+        "server_time_utc": utc_now_iso(),
+        "server_timestamp_ms": utc_now_ms(),
     })
 
 

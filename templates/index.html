@@ -142,6 +142,7 @@
                     <span class="slider"></span>
                 </label>
                 <span id="headerAutoTradeBadge" class="badge badge-red" style="width:72px; min-width:72px; max-width:72px; text-align:center; display:inline-block; box-sizing:border-box;">STANDBY</span>
+                <span id="headerAutoTradeReason" class="auto-trade-reason" style="display:none; font-size:10px; font-family:var(--font-mono); color:#94a3b8; max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-left:1px solid #334155; padding-left:6px;" title=""></span>
             </div>
             <div class="toggle-pill" title="Backend Multicall3 scan latency and API round-trip speed">
                 <span class="toggle-label">Speed</span>
@@ -700,7 +701,12 @@
                         </div>
                     </div>
 
-                    <div style="margin-top:24px; display:flex; gap:12px;">
+                    <label id="bypassProfitGuardContainer" style="display:flex; align-items:center; gap:8px; margin-top:14px; padding:8px 10px; border-radius:6px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28); cursor:pointer; font-size:11.5px; color:#fbbf24; font-weight:600;">
+                        <input type="checkbox" id="chkBypassProfitGuard" style="width:15px; height:15px; accent-color:#f59e0b; cursor:pointer;" />
+                        <span>Bypass Profit Guard (Test Live Execution)</span>
+                    </label>
+
+                    <div style="margin-top:14px; display:flex; gap:12px;">
                         <button class="btn btn-secondary" style="flex:1;" onclick="simulateCurrentTrade()">🔬 Test Simulation</button>
                         <button id="btnExecuteSimTab" class="btn btn-primary" style="flex:1;" onclick="executeCurrentTrade()">⚡ Execute Arbitrage</button>
                     </div>
@@ -1332,6 +1338,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.16"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.18"></script>
 </body>
 </html>

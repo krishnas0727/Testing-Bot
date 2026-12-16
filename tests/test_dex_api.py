@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.16", index_html)
+        self.assertIn("app.js?v=4.18", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1432,6 +1432,214 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.", index_html)
         self.assertIn("renderSpreadLogsDailyBar", js_body)
         self.assertIn("arbipulse_spread_logs_${targetDate}.csv", js_body)
+
+    def test_arbitrage_execute_route_sync_breakdown_and_bypass_guard(self):
+        """Verify /api/arbitrage/execute honors route overrides, aligns gas/net math, returns breakdown on skip, and respects force_execute."""
+        from unittest.mock import MagicMock
+
+        mock_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 500.0, "quote_reserve": 1_500_000.0, "fee_pct": 0.05},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3001.0, "base_reserve": 500.0, "quote_reserve": 1_500_500.0, "fee_pct": 0.05},
+        }
+        gas_mock = {
+            "gas_units": 250_000,
+            "gas_price_wei": 20_000_000,
+            "gas_price_gwei": 0.02,
+            "gas_cost_usd": 0.015,
+            "l2_gas_cost_usd": 0.015,
+            "l1_fee_usd": 0.001,
+            "total_gas_cost_usd": 0.016,
+            "is_gas_acceptable": True,
+        }
+        fake_market = {
+            "success": True,
+            "arbitrage_available": True,
+            "chain_id": 42161,
+            "token_pair": "ARB/USDC",
+            "buy_dex": "Camelot_V3",
+            "sell_dex": "Uniswap_V3",
+            "best_route": {
+                "token_pair": "ARB/USDC",
+                "chain_id": 42161,
+                "buy_dex": "Camelot_V3",
+                "sell_dex": "Uniswap_V3",
+                "amount_in": 5.0,
+                "is_profitable": False,
+                "net_profit_usdt": -0.0088,
+            },
+            "opportunities": [],
+        }
+        exec_ok = {
+            "success": True,
+            "tx_hash": "0x" + "1" * 64,
+            "trade": {
+                "tx_hash": "0x" + "1" * 64,
+                "chain_id": 42161,
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "token_pair": "WETH/USDC",
+                "amount_in": 5.0,
+                "amount_out": 4.985,
+                "gross_profit": -0.015,
+                "net_profit": -0.030,
+                "gas_cost_usdt": 0.015,
+            },
+        }
+
+        database.save_bot_setting("chain_id", 42161, user_id=2)
+        database.save_bot_setting("trading_mode", "MOCK", user_id=2)
+        database.save_bot_setting("emergency_stop", False, user_id=2)
+
+        with patch("app.analyze_market", return_value=fake_market), \
+             patch("arbitrage.get_all_dex_quotes", return_value=mock_quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value=gas_mock), \
+             patch("arbitrage.execute_atomic_trade", return_value=exec_ok) as mock_exec, \
+             patch("arbitrage.save_trade"):
+            # 1. Without force_execute -> blocked by Profit Guard with full breakdown + user DEX override respected
+            res_skip = self.client.post("/api/arbitrage/execute", json={
+                "pair": "WETH/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "amount_usdt": 5.0,
+                "slippage_pct": 0.75,
+                "chain_id": 42161,
+                "force_execute": False,
+            })
+            self.assertEqual(res_skip.status_code, 400)
+            d_skip = res_skip.get_json()
+            self.assertFalse(d_skip["success"])
+            self.assertEqual(d_skip["status"], "TRADE SKIPPED")
+            self.assertIn("Uniswap_V3", str(d_skip.get("route", "")))
+            self.assertIn("PancakeSwap_V3", str(d_skip.get("route", "")))
+            self.assertIn("gross_return_usdt", d_skip)
+            self.assertIn("gas_cost_usdt", d_skip)
+            self.assertIn("slippage_buffer_usdt", d_skip)
+            self.assertAlmostEqual(float(d_skip["slippage_pct"]), 0.75, places=2)
+            self.assertLess(float(d_skip["net_profit_usdt"]), 0.0)
+            mock_exec.assert_not_called()
+
+            # 2. With force_execute=True -> bypasses Profit Guard cleanly and passes exact override route + slippage
+            res_force = self.client.post("/api/arbitrage/execute", json={
+                "pair": "WETH/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "amount_usdt": 5.0,
+                "slippage_pct": 0.75,
+                "chain_id": 42161,
+                "force_execute": True,
+            })
+            self.assertEqual(res_force.status_code, 200)
+            d_force = res_force.get_json()
+            self.assertTrue(d_force["success"], d_force)
+            mock_exec.assert_called_once()
+            exec_route_arg = mock_exec.call_args[0][0]
+            self.assertEqual(exec_route_arg["token_pair"], "WETH/USDC")
+            self.assertEqual(exec_route_arg["buy_dex"], "Uniswap_V3")
+            self.assertEqual(exec_route_arg["sell_dex"], "PancakeSwap_V3")
+            self.assertTrue(exec_route_arg["force_execute"])
+            self.assertAlmostEqual(float(exec_route_arg["slippage_pct"]), 0.75, places=2)
+
+        html_body = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="chkBypassProfitGuard"', html_body)
+        self.assertIn("Bypass Profit Guard (Test Live Execution)", html_body)
+        self.assertNotIn('id="chkBypassProfitGuard" checked', html_body)
+        self.assertIn("/api/arbitrage/execute", js_body)
+        self.assertIn("Slippage Buffer", js_body)
+        self.assertIn("Profit Breakdown", js_body)
+
+    def test_auto_trader_wallet_clamping_profit_threshold_and_status_endpoints(self):
+        """Auto-Trader clamps oversized trade_amount to wallet balance, executes +$0.0061 (>= 0.005), and exposes reasons via /api/status."""
+        import app as app_mod
+
+        uid = 2
+        database.save_bot_setting("chain_id", 42161, user_id=uid)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=uid)
+        database.save_bot_setting("emergency_stop", False, user_id=uid)
+        database.save_bot_setting("trade_amount", 50.0, user_id=uid)
+        database.save_bot_setting("max_trade_amount", 20.0, user_id=uid)
+        database.save_bot_setting("min_profit", 0.005, user_id=uid)
+        database.save_bot_setting("wallet_address", "0x" + "1" * 40, user_id=uid)
+
+        # 1. Toggle Auto-Trade ON via POST /api/auto-trade
+        res_toggle = self.client.post("/api/auto-trade", json={"enabled": True})
+        self.assertEqual(res_toggle.status_code, 200)
+        d_toggle = res_toggle.get_json()
+        self.assertTrue(d_toggle["auto_trade"])
+        self.assertIn("auto_trade_status", d_toggle)
+
+        # 2. Insufficient wallet balance sets explicit INSUFFICIENT_WALLET_BALANCE reason in /api/status and /api/arbitrage
+        empty_wb = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 0.0, "eth": 0.05}
+        with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+             patch("app.get_wallet_balances", return_value=empty_wb), \
+             patch("app.config.EMERGENCY_STOP", False):
+            c_empty = app_mod.run_auto_trader_cycle()
+            self.assertEqual(c_empty["executed"], [])
+            self.assertEqual(c_empty["skipped"], [(uid, "INSUFFICIENT_WALLET_BALANCE")])
+
+        st_res = self.client.get("/api/status").get_json()
+        arb_res = self.client.get("/api/arbitrage").get_json()
+        self.assertEqual(st_res["status_code"], "INSUFFICIENT_WALLET_BALANCE")
+        self.assertIn("0.0000", st_res["last_skip_reason"])
+        self.assertEqual(arb_res["status_code"], "INSUFFICIENT_WALLET_BALANCE")
+
+        # 3. Funded wallet ($10.00 USDC -> clamped $9.50 from $50.00 setting) with +$0.0061 net profit executes in LIVE mode (>= 0.005)
+        import arbitrage as arb_mod
+        arb_mod._user_last_trade.pop(uid, None)
+        funded_wb = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 10.0, "eth": 0.05}
+        fake_market = {
+            "chain_id": 42161,
+            "arbitrage_available": True,
+            "is_profitable": True,
+            "token_pair": "ARB/USDC",
+            "best_route": {
+                "chain_id": 42161,
+                "token_pair": "ARB/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "amount_in": 9.5,
+                "net_profit_usdt": 0.0061,
+                "is_profitable": True,
+                "execution_status": "EXECUTABLE",
+                "max_price_impact_pct": 0.02,
+            },
+            "opportunities": [],
+        }
+        mock_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 1.000, "base_reserve": 50000.0, "quote_reserve": 50000.0, "fee_pct": 0.01},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 1.002, "base_reserve": 50000.0, "quote_reserve": 50100.0, "fee_pct": 0.01},
+        }
+        gas_ok = {"gas_units": 250000, "gas_price_wei": 20000000, "gas_price_gwei": 0.02, "gas_cost_usd": 0.0074, "l2_gas_cost_usd": 0.0074, "l1_fee_usd": 0.001, "total_gas_cost_usd": 0.0084, "is_gas_acceptable": True}
+        exec_ok = {"success": True, "tx_hash": "0x" + "7" * 64, "trade": {"tx_hash": "0x" + "7" * 64, "net_profit": 0.0061}}
+
+        with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+             patch("app.get_wallet_balances", return_value=funded_wb), \
+             patch("app.analyze_market", return_value=fake_market) as mock_am, \
+             patch("arbitrage.get_all_dex_quotes", return_value=mock_quotes), \
+             patch("dex_engine.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+             patch("arbitrage.resolve_user_contract_address", return_value="0x" + "2" * 40), \
+             patch("arbitrage.execute_atomic_trade", return_value=exec_ok), \
+             patch("arbitrage.save_trade"), \
+             patch("arbitrage.send_trade_email_async"), \
+             patch("wallet_manager.get_wallet_balances", return_value=funded_wb), \
+             patch("app.config.PRIVATE_KEY", "0x" + "9" * 64), \
+             patch("app.config.LIVE_MIN_NET_PROFIT_USDT", 0.005), \
+             patch("app.config.EMERGENCY_STOP", False):
+            c_ok = app_mod.run_auto_trader_cycle()
+            self.assertEqual(c_ok["executed"], [uid], c_ok)
+            self.assertAlmostEqual(float(mock_am.call_args[1]["custom_amount"]), 9.5, places=2)
+
+        st_after = self.client.get("/api/status").get_json()
+        self.assertEqual(st_after["status_code"], "FILLED")
+        self.assertAlmostEqual(float(st_after["effective_trade_amount"]), 9.5, places=2)
+
+        # Verify top-bar reason element in HTML & JS
+        html_body = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="headerAutoTradeReason"', html_body)
+        self.assertIn("updateAutoTradeHeaderReason", js_body)
+        self.assertIn("fetchAutoTradeStatus", js_body)
 
 
 if __name__ == "__main__":

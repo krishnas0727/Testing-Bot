@@ -352,15 +352,16 @@ def _build_arb_params_tuple(
     if amount_in_raw <= 0:
         raise ValueError("amount_in rounds to zero.")
 
+    force_execute = bool(plan.get("force_execute", False))
     gas_cost_est_usd = float(plan.get("gas_cost_usdt", 0.0))
     margin_usd = float(
         min_profit_override
         if min_profit_override is not None
-        else (user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01))
+        else (user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005))
     )
-    min_profit_raw = int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
+    min_profit_raw = 0 if force_execute else int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
 
-    slippage_pct = float((user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
+    slippage_pct = float(plan.get("slippage_pct") if plan.get("slippage_pct") is not None else (user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
     slippage_bps = int(max(1, min(5000, round(slippage_pct * 100))))
     base_dec = int(base_tok.get("decimals", 18))
     leg1_expected_raw = int(plan.get("leg1_output_raw") or 0)
@@ -751,12 +752,13 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
         contract_addr = Web3.to_checksum_address(contract_addr)
         buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
+        force_execute = bool(plan.get("force_execute", False))
         try:
             params, meta = _build_arb_params_tuple(
                 plan,
                 cid,
                 user_settings=user_settings,
-                min_profit_override=float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.01)),
+                min_profit_override=0.0 if force_execute else float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005)),
             )
         except ValueError as exc:
             return _fail("TRADE SKIPPED", str(exc))
@@ -849,7 +851,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             t["quote_sim"] = t["requote"]
             quoted_profit = (leg2_raw - amount_in_raw) / 10 ** dec      # before gas; can be negative
             exp_profit = max(0.0, exp_profit_raw / 10 ** dec)
-            if not profitable or exp_profit_raw < min_profit_raw:
+            if not force_execute and (not profitable or exp_profit_raw < min_profit_raw):
                 return _fail("SIMULATION_FAILED",
                              f"On-chain router quote: {quoted_profit:+.4f} {quote_sym} before gas, need >= "
                              f"{min_profit_raw / 10 ** dec:.4f} (gas + margin). Spread gone / too thin. Nothing sent, no gas spent.", t)
@@ -921,7 +923,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 total_live_gas_cost_usd = updated_gas_usd + l1_fee_usd
 
                 expected_gross_usd = exp_profit if exp_profit > 0 else (float(quoted_profit) if quoted_profit > 0 else float(plan.get("gross_profit_usdt", 0.0)))
-                if expected_gross_usd > 0 and (expected_gross_usd - total_live_gas_cost_usd) <= 0:
+                if not force_execute and expected_gross_usd > 0 and (expected_gross_usd - total_live_gas_cost_usd) <= 0:
                     return _fail(
                         "UNPROFITABLE_AFTER_GAS_ESTIMATE",
                         f"Net profit after realistic gas estimate (${total_live_gas_cost_usd:.4f} USD) is "
