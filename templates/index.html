@@ -45,9 +45,6 @@
 
 <body>
 
-<!-- =====================================================
-     SIDEBAR NAVIGATION
-===================================================== -->
 <aside class="sidebar">
     <div class="logo">
         <div class="logo-icon">⚡</div>
@@ -105,7 +102,6 @@
     <header>
         <div class="header-titles">
             <h1 id="pageTitle">ArbiPulse — Arbitrum L2 Terminal</h1>
-            <p id="pageSubtitle">100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX V2 Real-Time Scanner)</p>
         </div>
         <div class="header-status-strip">
             <div class="toggle-pill">
@@ -293,17 +289,12 @@
         </div>
     </div>
 
-    <!-- =====================================================
-         TAB 1: DASHBOARD
-    ===================================================== -->
     <div id="tab-dashboard" class="tab-content active">
 
-        <!-- SINGLE SOURCE OF TRUTH: MARKET PRICES & SPREADS TABLE (TOP OF DASHBOARD) -->
         <div class="panel" id="liveSpreadsCard" style="margin-top:0;">
-            <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
+            <div class="panel-header" style="margin-bottom:10px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>Market Prices &amp; Spreads <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM 42161</span></h2>
-                    <p>Single-source live DEX buy/sell prices, V3 routes, spread differences, and estimated net profit ($5.00, 5s auto-refresh)</p>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     <span id="liveSpreadsUpdatedAgo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted); background:rgba(15,23,42,0.8); padding:4px 10px; border-radius:6px; border:1px solid #1e293b;">Updated --s ago</span>
@@ -332,12 +323,11 @@
             </div>
         </div>
 
-        <!-- SINGLE CLEAN LIVE SPREAD CHART (ONLY CHART ACROSS ENTIRE SITE) -->
         <div class="panel" id="liveSpreadChartCard">
-            <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
+            <div class="panel-header" style="margin-bottom:10px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">Auto-Best Active: --</span></h2>
-                    <p>Rolling last 60 seconds (<span style="color:#38bdf8; font-weight:600;">1s IST stream</span>) &bull; Profit Target Threshold: <span id="liveSpreadChartThresholdLabel" style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.3300%</span></p>
+                    <p>60s (<span style="color:#38bdf8; font-weight:600;">1s IST stream</span>) &bull; Target: <span id="liveSpreadChartThresholdLabel" style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.3300%</span></p>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -545,15 +535,11 @@
 
     </div>
 
-    <!-- =====================================================
-         TAB 2: DEX POOLS & LIVE RESERVES
-    ===================================================== -->
     <div id="tab-prices" class="tab-content">
         <div class="panel">
             <div class="panel-header">
                 <div>
                     <h2>Liquidity Pool Reserves &amp; Depth <span id="dexMatrixPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px;">WETH/USDC</span></h2>
-                    <p>On-chain reserve balances, fee tiers, and liquidity share per DEX (live prices &amp; spreads are consolidated on Dashboard)</p>
                 </div>
                 <span id="dexMatrixCount" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted);">Scanning pools...</span>
             </div>
@@ -595,15 +581,11 @@
         </div>
     </div>
 
-    <!-- =====================================================
-         TAB 3: DEX-TO-DEX ARBITRAGE
-    ===================================================== -->
     <div id="tab-arbitrage" class="tab-content">
         <div class="panel">
             <div class="panel-header">
                 <div>
                     <h2>DEX-to-DEX Atomic Execution Terminal</h2>
-                    <p>Configure sizing, slippage, or DEX override legs and execute atomically via DexArbitrage.sol</p>
                 </div>
             </div>
 
@@ -664,13 +646,6 @@
                                 <button type="button" class="size-btn slippage-btn" onclick="selectSlippagePreset(2.0, event)" style="padding:5px 4px; font-size:11px; text-align:center;">2.0%</button>
                             </div>
                         </div>
-                    </div>
-
-                    <div style="background:rgba(8,15,28,0.72); padding:14px; border-radius:8px; border:1px solid #263753;">
-                        <h4 style="font-size:13px; margin-bottom:8px; color:var(--text-bright);">Atomic Safety Guarantee</h4>
-                        <p style="font-size:11.5px; color:var(--text-muted); line-height:1.5; margin:0;">
-                            All trades route through <code>DexArbitrage.sol</code> in a single atomic transaction. If final received output is below input notional + threshold, the transaction reverts atomically with zero principal loss.
-                        </p>
                     </div>
                 </div>
 
@@ -736,15 +711,11 @@
 
     </div>
 
-    <!-- =====================================================
-         TAB 4: TRADES AUDIT LOG
-    ===================================================== -->
     <div id="tab-trades" class="tab-content">
         <div class="panel">
             <div class="panel-header" style="flex-wrap:wrap; gap:12px;">
                 <div>
                     <h2>On-Chain Trade Audit Log</h2>
-                    <p>Verified record of confirmed atomic DEX arbitrage executions</p>
                 </div>
                 <div style="display:flex; gap:10px; align-items:center;">
                     <div style="display:flex; background:rgba(15,23,42,0.8); border-radius:6px; padding:3px; border:1px solid #334155;">
@@ -782,12 +753,10 @@
             </div>
         </div>
 
-        <!-- ENGINE EXECUTION & SKIP DIAGNOSTICS STREAM -->
-        <div class="panel" style="margin-top:20px;">
+        <div class="panel" style="margin-top:14px;">
             <div class="panel-header" style="flex-wrap:wrap; gap:12px;">
                 <div>
-                    <h2>Engine Execution & Skip Diagnostics Stream</h2>
-                    <p>Live real-time trace of trade evaluations, simulation checks, and skip reasons for debugging</p>
+                    <h2>Engine Execution &amp; Skip Diagnostics Stream</h2>
                 </div>
                 <button class="btn btn-secondary" onclick="loadExecutionLogs()" style="font-size:12px;">🔄 Refresh Diagnostics</button>
             </div>
@@ -812,15 +781,12 @@
         </div>
     </div>
 
-    <!-- =====================================================
-         TAB 4B: 24/7 MAX SPREAD LOGS (86,400 ROLLING)
-    ===================================================== -->
     <div id="tab-spread-logs" class="tab-content">
         <div class="panel">
-            <div class="panel-header" style="margin-bottom:14px; gap:10px; flex-wrap:wrap;">
+            <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>24/7 Max Spread Logs <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">5-DAY IST ARCHIVE</span></h2>
-                    <p>1-second peak cross-DEX spread snapshots saved in SQLite &amp; daily <code style="font-family:var(--font-mono);">logs/spread_logs_YYYY-MM-DD.csv</code>. <span id="spreadLogsRetentionNote" class="retention-note">Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.</span></p>
+                    <p><span id="spreadLogsRetentionNote" class="retention-note">Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.</span></p>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     <label for="spreadLogsPairFilter" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -905,19 +871,15 @@
         </div>
     </div>
 
-    <!-- =====================================================
-         TAB 5: WEB3 & ENGINE SETTINGS
-    ===================================================== -->
     <div id="tab-settings" class="tab-content">
         <div class="panel">
             <div class="panel-header">
                 <div>
-                    <h2>Web3, Blockchain RPC & Risk Settings</h2>
-                    <p>Configure RPC endpoints, non-custodial wallet, contract addresses, and execution safety parameters</p>
+                    <h2>Web3, Blockchain RPC &amp; Risk Settings</h2>
                 </div>
             </div>
 
-            <form id="settingsForm" onsubmit="saveSettings(event)" style="margin-top:20px;">
+            <form id="settingsForm" onsubmit="saveSettings(event)" style="margin-top:12px;">
                 <div class="settings-grid">
                     <!-- LEFT COLUMN: WEB3 & NETWORK -->
                     <div class="settings-col-card">
@@ -933,7 +895,6 @@
                                 <option value="1">Ethereum Mainnet (L1)</option>
                                 <option value="11155111">Sepolia Testnet (SepoliaETH)</option>
                             </select>
-                            <small style="color:var(--text-muted); font-size:11px;">Arbitrum One and Base L2 support sub-cent gas fees with V3 low-fee swaps.</small>
                         </div>
 
                         <div class="form-group">
@@ -943,7 +904,6 @@
                                 <option value="TESTNET">TESTNET (Sepolia Testnet)</option>
                                 <option value="LIVE">LIVE (Mainnet On-Chain Trading)</option>
                             </select>
-                            <small style="color:var(--text-muted); font-size:11px;">MOCK mode fetches real on-chain quotes without broadcasting transactions.</small>
                         </div>
 
                         <!-- EXPLICIT LIVE TRADING ARMING SAFETY CONTROL -->
@@ -973,7 +933,7 @@
                                 <input type="text" id="cfgRpcUrl" class="form-control" placeholder="https://cloudflare-eth.com">
                                 <button type="button" class="btn btn-secondary" onclick="testRpcEndpoint()" style="white-space:nowrap;">Test RPC</button>
                             </div>
-                            <small id="rpcTestMsg" style="font-size:11px; min-height:16px; margin-top:4px; display:block;"></small>
+                            <small id="rpcTestMsg" class="status-msg" style="font-size:11px; margin-top:4px; display:none;"></small>
                         </div>
 
                         <div class="form-group">
@@ -1061,7 +1021,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                         <div class="form-group">
                             <label>Minimum Net Profit (USDT)</label>
                             <input type="number" id="cfgMinProfit" class="form-control" step="0.001" min="0.0001">
-                            <small style="color:var(--text-muted); font-size:11px;">Recommended: $0.005 - $0.01 USDT for Base L2 / Polygon sub-cent gas fees (~$0.003).</small>
                         </div>
 
                         <div class="form-group">
@@ -1227,8 +1186,7 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
             <div style="display:flex; align-items:center; gap:8px;">
                 <span style="font-size:22px;">🏦</span>
                 <div>
-                    <h3 style="margin:0; font-size:18px; color:var(--text-bright);">Treasury Vault & Profit Withdrawal</h3>
-                    <p style="margin:2px 0 0 0; color:var(--text-muted); font-size:11px;">Withdraw confirmed arbitrage profits directly to your Web3 wallet</p>
+                    <h3 style="margin:0; font-size:18px; color:var(--text-bright);">Treasury Vault &amp; Profit Withdrawal</h3>
                 </div>
             </div>
             <button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:12px; border-radius:4px; min-width:auto;" onclick="closeTreasuryModal()">✕</button>
@@ -1359,7 +1317,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
             <div style="margin-bottom:12px;">
                 <label style="display:block; font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:4px;">Username</label>
                 <input type="text" id="authUsername" required minlength="3" maxlength="30" autocomplete="username" style="width:100%; box-sizing:border-box; padding:10px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-size:13px; outline:none;" />
-                <small style="display:block; color:#64748b; font-size:10px; margin-top:3px;">3–30 characters (letters, numbers, _ or -).</small>
             </div>
             <div id="authEmailGroup" style="display:none; margin-bottom:12px;">
                 <label style="display:block; font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:4px;">Email (Optional)</label>
@@ -1375,6 +1332,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.15"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.16"></script>
 </body>
 </html>

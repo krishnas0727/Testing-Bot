@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.15", index_html)
+        self.assertIn("app.js?v=4.16", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)

@@ -1359,8 +1359,10 @@ function switchTab(event, tabName) {
         settings: { title: "Web3 & Protocol Settings", sub: "Blockchain JSON-RPC Endpoints, Non-Custodial Wallet, and Execution Controls" },
     };
     if (titles[tabName]) {
-        document.getElementById("pageTitle").innerText = titles[tabName].title;
-        document.getElementById("pageSubtitle").innerText = titles[tabName].sub;
+        const pageTitleEl = document.getElementById("pageTitle");
+        if (pageTitleEl) pageTitleEl.innerText = titles[tabName].title;
+        const pageSubEl = document.getElementById("pageSubtitle");
+        if (pageSubEl) pageSubEl.innerText = titles[tabName].sub;
     }
 
     if (tabName === "arbitrage") {
@@ -4401,6 +4403,7 @@ async function clearPrivateKey() {
 async function testRpcEndpoint() {
     const msg = document.getElementById("rpcTestMsg");
     if (msg) {
+        msg.style.display = "block";
         msg.style.color = "var(--text-muted)";
         msg.innerText = "Connecting to blockchain RPC...";
     }
