@@ -664,6 +664,7 @@ let _selectedLiveSpreadChartPair = "ARB/USDC";
 let _latestLiveSpreadBestPair = "";
 let _latestLiveSpreadsRows = [];
 const _liveSpreadHistoryByPair = {};
+const _liveSpreadThresholdByPair = {};
 
 let currentChainEpoch = 0;
 let currentPairEpoch = 0;
@@ -1381,6 +1382,44 @@ function startClock() {
 
 const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
 
+function getLiveSpreadThresholdPct(pairKey) {
+    const pk = String(pairKey || "").trim();
+    if (pk && Number(_liveSpreadThresholdByPair[pk]) > 0) {
+        return Number(_liveSpreadThresholdByPair[pk]);
+    }
+    if (pk && Array.isArray(_latestLiveSpreadsRows)) {
+        const matchRow = _latestLiveSpreadsRows.find(r => String(r.pair || "").trim() === pk);
+        if (matchRow && Number(matchRow.break_even_pct) > 0) {
+            const val = Number(matchRow.break_even_pct);
+            _liveSpreadThresholdByPair[pk] = val;
+            return val;
+        }
+    }
+    const br = latestMarketData && latestMarketData.best_route;
+    if (br && (!pk || br.token_pair === pk || latestMarketData.token_pair === pk)) {
+        if (Number(br.break_even_pct) > 0) {
+            return Number(br.break_even_pct);
+        }
+        const amtIn = Number(br.amount_in || selectedTradeAmount || 5.0);
+        const gasCost = Number(br.gas_cost_usdt || 0);
+        const dexFees = Number(br.dex_fees_usdt || 0);
+        if (amtIn > 0 && (gasCost > 0 || dexFees > 0)) {
+            const liveMin = 0.005;
+            return Number((((dexFees + gasCost + liveMin) / amtIn) * 100.0).toFixed(4));
+        }
+    }
+    return LIVE_SPREAD_PROFIT_TARGET_PCT;
+}
+
+function updateLiveSpreadChartThresholdLabel(pairKey) {
+    const thPct = getLiveSpreadThresholdPct(pairKey);
+    const lbl = document.getElementById("liveSpreadChartThresholdLabel");
+    if (lbl) {
+        lbl.innerText = `${thPct.toFixed(4)}%`;
+    }
+    return thPct;
+}
+
 function onLiveSpreadChartPairChange(pairVal) {
     const rawVal = String(pairVal || "AUTO").trim() || "AUTO";
     if (rawVal.toUpperCase() === "AUTO") {
@@ -1395,6 +1434,9 @@ function onLiveSpreadChartPairChange(pairVal) {
     syncActivePairIndicators();
     renderLiveSpreadsTable();
     renderLiveSpreadChart();
+    if (!(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0) && typeof fetchLiveSpreads === "function") {
+        fetchLiveSpreads(true);
+    }
 }
 
 function syncActivePairIndicators() {
@@ -1426,6 +1468,7 @@ function syncActivePairIndicators() {
             : `Locked: ${chartPair}`;
         chartBadgeEl.className = "badge " + (_liveSpreadChartMode === "AUTO" ? "badge-green" : "badge-blue");
     }
+    updateLiveSpreadChartThresholdLabel(chartPair);
 
     const activeRow = (_latestLiveSpreadsRows || []).find(r => r.pair === activePair);
     const dashBadge = document.getElementById("dashActivePairBadge");
@@ -1460,6 +1503,11 @@ function initChart() {
         fillGrad.addColorStop(1, "rgba(56, 189, 248, 0.0)");
     }
 
+    const initialChartPair = (_liveSpreadChartMode === "AUTO")
+        ? (_latestLiveSpreadBestPair || _selectedLiveSpreadChartPair || currentSelectedSymbol || "ARB/USDC")
+        : (_selectedLiveSpreadChartPair || "ARB/USDC");
+    const initialThresholdPct = getLiveSpreadThresholdPct(initialChartPair);
+
     liveChart = new Chart(canvas, {
         type: "line",
         data: {
@@ -1478,7 +1526,7 @@ function initChart() {
                     data: []
                 },
                 {
-                    label: "Profit Target Threshold (0.33%)",
+                    label: `Profit Target Threshold (${initialThresholdPct.toFixed(2)}%)`,
                     borderColor: "#10b981",
                     backgroundColor: "transparent",
                     borderWidth: 1.5,
@@ -1572,15 +1620,18 @@ function renderLiveSpreadChart() {
         : (_selectedLiveSpreadChartPair || "ARB/USDC");
     _selectedLiveSpreadChartPair = pairKey;
     syncActivePairIndicators();
+    const thresholdPct = updateLiveSpreadChartThresholdLabel(pairKey);
     const pts = _liveSpreadHistoryByPair[pairKey] || [];
-    liveChart.data.labels = pts.map(p => p.time);
+    const labels = pts.map(p => p.time);
+    liveChart.data.labels = labels;
     liveChart.data.datasets[0].label = `${pairKey} Live Spread %`;
     liveChart.data.datasets[0].data = pts.map(p => p.spread_pct);
-    liveChart.data.datasets[1].data = pts.map(() => LIVE_SPREAD_PROFIT_TARGET_PCT);
+    liveChart.data.datasets[1].label = `Profit Target Threshold (${thresholdPct.toFixed(2)}%)`;
+    liveChart.data.datasets[1].data = labels.map(() => thresholdPct);
 
-    const vals = pts.map(p => p.spread_pct).concat([LIVE_SPREAD_PROFIT_TARGET_PCT]);
+    const vals = pts.map(p => p.spread_pct).concat([thresholdPct]);
     const minV = Math.min(0, ...vals);
-    const maxV = Math.max(0.40, ...vals);
+    const maxV = Math.max(0.20, thresholdPct * 1.15, ...vals);
     const pad = Math.max(0.04, (maxV - minV) * 0.15);
     liveChart.options.scales.y.min = Number(Math.max(-0.5, minV - (minV < 0 ? pad : 0)).toFixed(3));
     liveChart.options.scales.y.max = Number((maxV + pad).toFixed(3));
@@ -1695,7 +1746,8 @@ async function fetchLiveSpreads(force = false) {
         if (ageEl) ageEl.innerText = "Error (retrying...)";
     };
     try {
-        const res = await fetch("/api/live-spreads?chain_id=42161&amount=5.0", {
+        const reqAmt = Math.max(0.01, Number(selectedTradeAmount || 5.0));
+        const res = await fetch(`/api/live-spreads?chain_id=42161&amount=${encodeURIComponent(reqAmt.toFixed(2))}`, {
             credentials: "same-origin",
             cache: "no-store"
         });
@@ -1727,11 +1779,16 @@ async function fetchLiveSpreads(force = false) {
         data.rows.forEach(row => {
             const pk = String(row.pair || "").trim();
             if (!pk) return;
+            const bePct = Number(row.break_even_pct || 0);
+            if (bePct > 0) {
+                _liveSpreadThresholdByPair[pk] = bePct;
+            }
             if (!_liveSpreadHistoryByPair[pk]) _liveSpreadHistoryByPair[pk] = [];
             _liveSpreadHistoryByPair[pk].push({
                 time: nowLabel,
                 route: String(row.route || "N/A"),
                 spread_pct: Number(row.spread_pct || 0),
+                break_even_pct: bePct,
                 net_profit_usdt: Number(row.net_profit_usdt || 0),
             });
             if (_liveSpreadHistoryByPair[pk].length > MAX_SPREAD_HISTORY) {
@@ -3138,8 +3195,17 @@ async function fetchUnifiedArbitrageQuote(force = false) {
         if (!q || !q.success || !q.best_route) return null;
         latestMarketData = latestMarketData || {};
         latestMarketData.best_route = q.best_route;
+        latestMarketData.token_pair = q.pair || q.symbol || currentSelectedSymbol;
         latestMarketData.trading_mode = q.trading_mode || latestMarketData.trading_mode;
         latestMarketData._lastSuccessTs = Date.now();
+        const qPairKey = String(q.pair || q.symbol || currentSelectedSymbol || "").trim();
+        const qBreakEven = Number(q.break_even_pct || q.required_spread_pct || q.best_route.break_even_pct || 0);
+        if (qPairKey && qBreakEven > 0) {
+            _liveSpreadThresholdByPair[qPairKey] = qBreakEven;
+            if (qPairKey === _selectedLiveSpreadChartPair || (_liveSpreadChartMode === "AUTO" && qPairKey === _latestLiveSpreadBestPair)) {
+                renderLiveSpreadChart();
+            }
+        }
         renderExecutionPlanFromRoute(q.best_route, q.trade_amount || selectedTradeAmount, {
             is_unified_quote: true,
             arbitrage_available: true,
@@ -6117,12 +6183,16 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
         syncActivePairIndicators();
         renderLiveSpreadsTable();
         renderLiveSpreadChart();
+        if (!(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0) && typeof fetchLiveSpreads === "function") {
+            fetchLiveSpreads(true);
+        }
         syncUrlWithActiveRoute(false);
         showToast(`Switching trading pair to ${rawPair}${buyDex && sellDex ? ` (${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")})` : ""}...`, "info");
     }
 
     if (!currentAuthUser) {
         fetchUnifiedArbitrageQuote(true);
+        if (typeof fetchLiveSpreads === "function") fetchLiveSpreads(true);
         return;
     }
 

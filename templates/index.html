@@ -156,10 +156,6 @@
                 <span style="font-size:12px;">🔊</span>
                 <span id="soundToggleLabel" style="font-size:11px; font-weight:700;">Sound ON</span>
             </button>
-            <button id="btnHeaderTreasury" class="btn" style="background:linear-gradient(135deg, rgba(16,185,129,0.2) 0%, rgba(5,150,105,0.3) 100%); border:1px solid #10b981; color:#34d399; font-weight:700; font-size:11px; padding:4px 10px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; box-shadow:0 0 10px rgba(16,185,129,0.2);" onclick="showTreasuryModal()" title="Open Treasury Vault & Withdraw Realized Profit">
-                <span>🏦</span>
-                <span>Treasury</span>
-            </button>
             <!-- USER AUTHENTICATION STATE & CONTROLS -->
             <div id="headerAuthContainer" style="display:inline-flex; align-items:center; gap:6px;">
                 <button id="btnHeaderLogin" class="btn" style="background:#2563eb; color:#fff; border:1px solid #3b82f6; font-weight:700; font-size:11px; padding:4px 10px; border-radius:6px; cursor:pointer; display:inline-flex; align-items:center; gap:5px;" onclick="showAuthModal('login')">
@@ -341,7 +337,7 @@
             <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">Auto-Best Active: --</span></h2>
-                    <p>Rolling last 30 polls (5s interval) &bull; Profit Target Threshold: <span style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.33%</span></p>
+                    <p>Rolling last 30 polls (5s interval) &bull; Profit Target Threshold: <span id="liveSpreadChartThresholdLabel" style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.3300%</span></p>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -1379,6 +1375,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.13"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.14"></script>
 </body>
 </html>

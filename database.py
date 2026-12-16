@@ -1943,7 +1943,8 @@ def query_spread_logs_for_export(
         ensure_spread_logs_table(conn)
         cur = conn.cursor()
         cur.execute(sql, tuple(params))
-        return [
+        raw_rows = cur.fetchall()
+        rows: List[Dict[str, Any]] = [
             {
                 "id": int(r["id"]),
                 "timestamp_ist": str(r["timestamp_ist"]),
@@ -1958,8 +1959,31 @@ def query_spread_logs_for_export(
                 "required_spread_pct": float(r["required_spread_pct"]),
                 "est_net_usdt": float(r["est_net_usdt"]),
             }
-            for r in cur.fetchall()
+            for r in raw_rows
         ]
+        top_peak_id: Optional[int] = None
+        top_peak_tuple = (0.0, -1)
+        for row in rows:
+            sp_val = float(row["max_spread_pct"] or 0.0)
+            row_id = int(row["id"] or 0)
+            if sp_val > 0.0 and (sp_val, row_id) > top_peak_tuple:
+                top_peak_tuple = (sp_val, row_id)
+                top_peak_id = row_id
+
+        for row in rows:
+            ts_ist = str(row["timestamp_ist"] or "").strip()
+            parts = ts_ist.split(" ", 1)
+            time_part = parts[1].strip() if len(parts) == 2 and parts[1].strip() else (ts_ist or "--:--:-- IST")
+            req_val = float(row["required_spread_pct"] or 0.0)
+            sp_val = float(row["max_spread_pct"] or 0.0)
+            net_val = float(row["est_net_usdt"] or 0.0)
+            if top_peak_id is not None and row["id"] == top_peak_id:
+                row["peak_status"] = f"TOP_PEAK ({time_part})"
+            elif (req_val > 0.0 and sp_val >= req_val) or net_val > 0.0:
+                row["peak_status"] = "PEAK"
+            else:
+                row["peak_status"] = "NORMAL"
+        return rows
     finally:
         conn.close()
 

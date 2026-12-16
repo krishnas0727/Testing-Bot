@@ -3672,6 +3672,9 @@ def _build_unified_quote_payload(
     sell_fee_pct = float(best.get("sell_fee_pct") if best.get("sell_fee_pct") is not None else default_fee)
     amt_val = float(best.get("amount_in") or trade_amount)
     dex_fees_val = float(best.get("dex_fees_usdt")) if best.get("dex_fees_usdt") is not None else round(amt_val * ((buy_fee_pct + sell_fee_pct) / 100.0), 4)
+    gas_val = float(best.get("gas_cost_usdt", market.get("gas_cost_usdt", 0.0)))
+    live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005) or 0.005)
+    break_even_pct_val = round(((dex_fees_val + gas_val + live_min_profit) / max(amt_val, 1e-6)) * 100.0, 4)
     active_pair = str(best.get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"])
     if uid and pair_sel["pair_mode"] == "auto" and active_pair and str(user_settings.get("symbol") or "").strip() != active_pair:
         save_bot_setting("symbol", active_pair, user_id=uid)
@@ -3690,9 +3693,11 @@ def _build_unified_quote_payload(
         "sell_price": float(best.get("sell_price", market.get("sell_price", 0.0))),
         "spread_usdt": float(best.get("spread_usdt", market.get("spread", 0.0))),
         "spread_pct": float(best.get("spread_pct", market.get("spread_pct", 0.0))),
+        "break_even_pct": break_even_pct_val,
+        "required_spread_pct": break_even_pct_val,
         "gross_return_usdt": float(best.get("gross_return_usdt", amt_val)),
         "gross_profit_usdt": float(best.get("gross_profit_usdt", 0.0)),
-        "gas_cost_usdt": float(best.get("gas_cost_usdt", market.get("gas_cost_usdt", 0.0))),
+        "gas_cost_usdt": gas_val,
         "gas_price_gwei": float(best.get("gas_price_gwei", market.get("gas_price_gwei", 0.0))),
         "dex_fees_usdt": round(dex_fees_val, 4),
         "buy_fee_pct": round(buy_fee_pct, 4),
@@ -4118,6 +4123,20 @@ SPREAD_LOG_CSV_FIELDS = (
     "required_spread_pct",
     "est_net_usdt",
 )
+SPREAD_LOG_EXPORT_CSV_FIELDS = (
+    "id",
+    "timestamp_ist",
+    "epoch_sec",
+    "pair",
+    "buy_dex",
+    "sell_dex",
+    "buy_price",
+    "sell_price",
+    "max_spread_pct",
+    "required_spread_pct",
+    "peak_status",
+    "est_net_usdt",
+)
 
 
 def get_spread_logs_dir() -> str:
@@ -4436,9 +4455,36 @@ def spread_logs_export_csv_api():
             return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
 
         rows = database.query_spread_logs_for_export(date_ist=date_param, pair=pair_param)
+        peak_row = None
+        peak_key = (0.0, -1)
+        for r in rows:
+            sp_val = float(r.get("max_spread_pct") or 0.0)
+            row_id = int(r.get("id") or 0)
+            if sp_val > 0.0 and (sp_val, row_id) > peak_key:
+                peak_key = (sp_val, row_id)
+                peak_row = r
+
+        peak_spread_str = f"{float(peak_row['max_spread_pct']):+.4f}%" if peak_row else "0.0000%"
+        peak_pair_str = str(peak_row.get("pair") or "--") if peak_row else "--"
+        peak_route_str = (
+            f"{peak_row['buy_dex']} -> {peak_row['sell_dex']}"
+            if peak_row and peak_row.get("buy_dex") and peak_row.get("sell_dex")
+            else "N/A"
+        )
+        peak_ts_str = str(peak_row.get("timestamp_ist") or "--") if peak_row else "--"
+
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow(list(SPREAD_LOG_CSV_FIELDS))
+        writer.writerow([
+            "# Summary",
+            f"Peak Spread %: {peak_spread_str}",
+            f"Peak Pair: {peak_pair_str}",
+            f"Route: {peak_route_str}",
+            f"Peak IST Timestamp: {peak_ts_str}",
+            f"Scope: {date_param}",
+            f"Total Rows: {len(rows)}",
+        ])
+        writer.writerow(list(SPREAD_LOG_EXPORT_CSV_FIELDS))
         for r in rows:
             writer.writerow([
                 r["id"],
@@ -4451,6 +4497,7 @@ def spread_logs_export_csv_api():
                 r["sell_price"],
                 r["max_spread_pct"],
                 r["required_spread_pct"],
+                r.get("peak_status", "NORMAL"),
                 r["est_net_usdt"],
             ])
 
