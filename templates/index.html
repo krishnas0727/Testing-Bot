@@ -337,7 +337,7 @@
             <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>Live Spread Trend <span id="liveSpreadChartPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">Auto-Best Active: --</span></h2>
-                    <p>Rolling last 30 polls (5s interval) &bull; Profit Target Threshold: <span id="liveSpreadChartThresholdLabel" style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.3300%</span></p>
+                    <p>Rolling last 60 seconds (<span style="color:#38bdf8; font-weight:600;">1s IST stream</span>) &bull; Profit Target Threshold: <span id="liveSpreadChartThresholdLabel" style="color:#10b981; font-family:var(--font-mono); font-weight:700;">0.3300%</span></p>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -1375,6 +1375,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.14"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.15"></script>
 </body>
 </html>

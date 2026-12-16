@@ -87,6 +87,27 @@ const AppTime = {
             return d.toISOString().slice(11, 19);
         }
     },
+    formatTimeIST(ts) {
+        const d = ts === undefined ? this.now() : this.parse(ts);
+        if (!d) return "--:--:--";
+        try {
+            const parts = new Intl.DateTimeFormat("en-GB", {
+                timeZone: "Asia/Kolkata",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hourCycle: "h23",
+            }).formatToParts(d);
+            const map = {};
+            parts.forEach(p => { map[p.type] = p.value; });
+            if (map.hour && map.minute && map.second) {
+                return `${map.hour}:${map.minute}:${map.second}`;
+            }
+        } catch (_e) {}
+        // Deterministic UTC+5:30 fallback
+        const ist = new Date(d.getTime() + (330 * 60 * 1000));
+        return ist.toISOString().slice(11, 19);
+    },
     formatDateTime(ts) {
         const d = ts === undefined ? this.now() : this.parse(ts);
         if (!d) return "--";
@@ -658,7 +679,8 @@ const savedCustomAmt = parseFloat(safeStorage.getItem("customTradeAmount"));
 let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCustomAmt : 5;
 let latestMarketData = null;
 let liveChart = null;
-const MAX_SPREAD_HISTORY = 30;
+const MAX_SPREAD_HISTORY = 60;
+const LIVE_SPREADS_POLL_INTERVAL_MS = 1000;
 let _liveSpreadChartMode = "AUTO";
 let _selectedLiveSpreadChartPair = "ARB/USDC";
 let _latestLiveSpreadBestPair = "";
@@ -1434,7 +1456,8 @@ function onLiveSpreadChartPairChange(pairVal) {
     syncActivePairIndicators();
     renderLiveSpreadsTable();
     renderLiveSpreadChart();
-    if (!(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0) && typeof fetchLiveSpreads === "function") {
+    const pts = _liveSpreadHistoryByPair[_selectedLiveSpreadChartPair] || [];
+    if ((!pts.length || !(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0)) && typeof fetchLiveSpreads === "function") {
         fetchLiveSpreads(true);
     }
 }
@@ -1573,20 +1596,27 @@ function initChart() {
                     callbacks: {
                         title: (items) => {
                             if (!items || !items.length) return "";
-                            return `Time: ${items[0].label || "--"}`;
+                            const rawLbl = String(items[0].label || "--:--:--");
+                            return rawLbl.endsWith("IST") ? rawLbl : `${rawLbl} IST`;
                         },
                         label: (item) => {
                             const pts = _liveSpreadHistoryByPair[_selectedLiveSpreadChartPair] || [];
                             const pt = pts[item.dataIndex];
+                            const activeThreshold = getLiveSpreadThresholdPct(_selectedLiveSpreadChartPair);
                             if (!pt) {
-                                return `Spread: ${Number(item.parsed.y || 0).toFixed(4)}%`;
+                                return [
+                                    `Spread %: ${Number(item.parsed.y || 0).toFixed(4)}%`,
+                                    `Threshold %: ${activeThreshold.toFixed(4)}%`
+                                ];
                             }
                             const spSign = pt.spread_pct >= 0 ? "+" : "";
+                            const thPct = (Number(pt.break_even_pct) > 0) ? Number(pt.break_even_pct) : activeThreshold;
                             const netSign = pt.net_profit_usdt >= 0 ? "+" : "-";
                             return [
                                 `Route: ${pt.route}`,
                                 `Spread %: ${spSign}${pt.spread_pct.toFixed(4)}%`,
-                                `Est. Net ($5): ${netSign}$${Math.abs(pt.net_profit_usdt).toFixed(4)}`
+                                `Threshold %: ${thPct.toFixed(4)}%`,
+                                `Est. Net: ${netSign}$${Math.abs(pt.net_profit_usdt).toFixed(4)}`
                             ];
                         }
                     }
@@ -1595,7 +1625,13 @@ function initChart() {
             scales: {
                 x: {
                     grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
-                    ticks: { color: "#64748b", font: { family: "'JetBrains Mono', monospace", size: 10 }, maxRotation: 0 }
+                    ticks: {
+                        color: "#64748b",
+                        font: { family: "'JetBrains Mono', monospace", size: 10 },
+                        maxRotation: 0,
+                        autoSkip: true,
+                        maxTicksLimit: 8
+                    }
                 },
                 y: {
                     grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
@@ -1652,6 +1688,7 @@ let _liveSpreadsPollingTimer = null;
 let _liveSpreadsAgeTimer = null;
 let _liveSpreadsLastUpdatedMs = 0;
 let isFetchingLiveSpreads = false;
+let _pendingForcedLiveSpreadsRefresh = false;
 const MARKET_POLL_INTERVAL_MS = 750;
 function updateLiveSpreadsAgeLabel() {
     const el = document.getElementById("liveSpreadsUpdatedAgo");
@@ -1737,8 +1774,12 @@ function renderLiveSpreadsTable() {
 async function fetchLiveSpreads(force = false) {
     const tbody = document.getElementById("liveSpreadsTableBody");
     if (!tbody) return;
-    if (isFetchingLiveSpreads && !force) return;
+    if (isFetchingLiveSpreads) {
+        if (force) _pendingForcedLiveSpreadsRefresh = true;
+        return;
+    }
     isFetchingLiveSpreads = true;
+    _pendingForcedLiveSpreadsRefresh = false;
     const renderErrorRow = (msg) => {
         const safeMsg = String(msg || "Unable to load live spreads").replace(/</g, "&lt;");
         tbody.innerHTML = `<tr><td colspan="7" style="padding:12px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
@@ -1775,7 +1816,9 @@ async function fetchLiveSpreads(force = false) {
             _latestLiveSpreadBestPair = bestPair;
         }
 
-        const nowLabel = (typeof AppTime !== "undefined" && AppTime.formatTime) ? AppTime.formatTime() : new Date().toLocaleTimeString();
+        const nowLabel = (typeof AppTime !== "undefined" && AppTime.formatTimeIST)
+            ? AppTime.formatTimeIST()
+            : ((typeof AppTime !== "undefined" && AppTime.formatTime) ? AppTime.formatTime() : new Date().toLocaleTimeString());
         data.rows.forEach(row => {
             const pk = String(row.pair || "").trim();
             if (!pk) return;
@@ -1784,15 +1827,22 @@ async function fetchLiveSpreads(force = false) {
                 _liveSpreadThresholdByPair[pk] = bePct;
             }
             if (!_liveSpreadHistoryByPair[pk]) _liveSpreadHistoryByPair[pk] = [];
-            _liveSpreadHistoryByPair[pk].push({
+            const buf = _liveSpreadHistoryByPair[pk];
+            const pt = {
                 time: nowLabel,
                 route: String(row.route || "N/A"),
                 spread_pct: Number(row.spread_pct || 0),
                 break_even_pct: bePct,
                 net_profit_usdt: Number(row.net_profit_usdt || 0),
-            });
-            if (_liveSpreadHistoryByPair[pk].length > MAX_SPREAD_HISTORY) {
-                _liveSpreadHistoryByPair[pk].shift();
+            };
+            const lastPt = buf.length ? buf[buf.length - 1] : null;
+            if (lastPt && lastPt.time === nowLabel) {
+                buf[buf.length - 1] = pt;
+            } else {
+                buf.push(pt);
+                if (buf.length > MAX_SPREAD_HISTORY) {
+                    buf.shift();
+                }
             }
         });
 
@@ -1828,6 +1878,10 @@ async function fetchLiveSpreads(force = false) {
         renderErrorRow(`Network error loading spreads: ${(e && e.message) ? e.message : "Request failed"}`);
     } finally {
         isFetchingLiveSpreads = false;
+        if (_pendingForcedLiveSpreadsRefresh) {
+            _pendingForcedLiveSpreadsRefresh = false;
+            setTimeout(() => fetchLiveSpreads(false), 0);
+        }
     }
 }
 function startPolling() {
@@ -1855,7 +1909,7 @@ function startPolling() {
             if (typeof fetchLiveSpreads === "function") {
                 fetchLiveSpreads();
             }
-        }, 5000);
+        }, LIVE_SPREADS_POLL_INTERVAL_MS);
     }
     if (!_liveSpreadsAgeTimer) {
         _liveSpreadsAgeTimer = setInterval(updateLiveSpreadsAgeLabel, 1000);
@@ -6183,7 +6237,8 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
         syncActivePairIndicators();
         renderLiveSpreadsTable();
         renderLiveSpreadChart();
-        if (!(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0) && typeof fetchLiveSpreads === "function") {
+        const curChartPts = _liveSpreadHistoryByPair[_selectedLiveSpreadChartPair] || [];
+        if ((!curChartPts.length || !(_liveSpreadThresholdByPair[_selectedLiveSpreadChartPair] > 0)) && typeof fetchLiveSpreads === "function") {
             fetchLiveSpreads(true);
         }
         syncUrlWithActiveRoute(false);
