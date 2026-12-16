@@ -40,14 +40,19 @@ data_localtest/
 clean_test_clone/
 .pytest_cache/
 *.db
-*.sqlite
-*.sqlite3
+*.db-*
+*.sqlite*
 *.lock
 
 # Logs & Runtime
 logs/
 *.log
 npm-debug.log*
+
+# Temp & Backup
+*.bak
+*.tmp
+*.orig
 
 # IDE & Editor
 .vscode/
