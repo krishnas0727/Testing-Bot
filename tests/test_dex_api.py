@@ -40,6 +40,10 @@ class DEXApiTests(unittest.TestCase):
         database.save_bot_setting("trading_mode", "MOCK", user_id=2)
         database.save_bot_setting("chain_id", 8453, user_id=2)
         config.set_active_chain(8453)
+        # Prevent any test in DEXApiTests from hitting real Gmail SMTP when NOTIFY_EMAIL_ENABLED=true in .env
+        self._smtp_guard_patcher = patch("notifier.smtplib.SMTP_SSL")
+        self._smtp_guard_patcher.start()
+        self.addCleanup(self._smtp_guard_patcher.stop)
 
     def tearDown(self):
         config.API_AUTH_TOKEN = self.orig_token
@@ -373,7 +377,8 @@ class DEXApiTests(unittest.TestCase):
         from unittest.mock import patch
         valid_hash = "0x" + "b" * 64
         mock_receipt = {"status": "0x0", "gasUsed": "0x5208"}
-        with patch("dex_engine.rpc_call", return_value=mock_receipt):
+        with patch("dex_engine.rpc_call", return_value=mock_receipt), \
+             patch("app.send_trade_email_async"):
             res = self.client.post("/api/trade/confirm-live", json={"tx_hash": valid_hash})
             self.assertEqual(res.status_code, 400)
             data = res.get_json()
@@ -1099,6 +1104,8 @@ class DEXApiTests(unittest.TestCase):
     def test_execute_arbitrage_triggers_email_notifier_only_in_live_mode(self):
         """execute_arbitrage_trade fires non-blocking send_trade_email_async on live confirmation/failure and skips MOCK."""
         import arbitrage
+        import notifier
+        from unittest.mock import MagicMock
 
         sample_route = {
             "buy_dex": "Uniswap_V3",
@@ -1178,7 +1185,30 @@ class DEXApiTests(unittest.TestCase):
             "is_gas_acceptable": True,
         }
 
-        with patch("arbitrage.config.TRADING_MODE", "LIVE"), \
+        sent_messages = []
+        mock_server = MagicMock()
+        mock_server.send_message.side_effect = lambda msg: sent_messages.append(msg)
+        mock_ssl_cm = MagicMock()
+        mock_ssl_cm.__enter__.return_value = mock_server
+
+        env_cfg = {
+            "NOTIFY_EMAIL_ENABLED": "true",
+            "SMTP_SENDER_EMAIL": "bot@gmail.com",
+            "SMTP_APP_PASSWORD": "app-password-16ch",
+            "NOTIFY_RECIPIENT_EMAIL": "trader@gmail.com",
+        }
+        orig_async = notifier.send_trade_email_async
+        spawned_threads = []
+
+        def _spy_send_async(*args, **kwargs):
+            t = orig_async(*args, **kwargs)
+            if t is not None:
+                spawned_threads.append(t)
+            return t
+
+        with patch.dict(os.environ, env_cfg, clear=False), \
+             patch("notifier.smtplib.SMTP_SSL", return_value=mock_ssl_cm) as smtp_cls, \
+             patch("arbitrage.config.TRADING_MODE", "LIVE"), \
              patch("arbitrage.config.EMERGENCY_STOP", False), \
              patch("arbitrage.load_all_bot_settings", return_value=mock_settings), \
              patch("arbitrage.daily_loss_limit_reached", return_value=False), \
@@ -1190,8 +1220,10 @@ class DEXApiTests(unittest.TestCase):
              patch("arbitrage.config.PRIVATE_KEY", "0x" + "9" * 64), \
              patch("arbitrage.execute_atomic_trade", return_value=exec_ok), \
              patch("arbitrage.save_trade"), \
-             patch("arbitrage.send_trade_email_async") as mock_notify:
+             patch("arbitrage.send_trade_email_async", side_effect=_spy_send_async) as mock_notify:
             res = arbitrage.execute_real_trade(sample_route, is_manual=True, user_id=1)
+            for t in spawned_threads:
+                t.join(timeout=3.0)
 
         self.assertTrue(res["success"], res)
         mock_notify.assert_called_once()
@@ -1199,10 +1231,17 @@ class DEXApiTests(unittest.TestCase):
         self.assertEqual(notified["tx_hash"], "0x" + "f" * 64)
         self.assertAlmostEqual(notified["spread_pct"], 0.67, places=2)
         self.assertAlmostEqual(notified["net_profit"], 0.015, places=4)
+        smtp_cls.assert_called_once_with("smtp.gmail.com", 465, timeout=10)
+        mock_server.login.assert_called_once_with("bot@gmail.com", "app-password-16ch")
+        self.assertEqual(len(sent_messages), 1)
+        self.assertIn("0x" + "f" * 64, sent_messages[0].get_content())
 
-        # In MOCK mode, send_trade_email_async must NOT fire
+        # In MOCK mode, send_trade_email_async and smtplib.SMTP_SSL must NOT fire
+        sent_messages.clear()
         mock_settings_mock = {**mock_settings, "trading_mode": "MOCK"}
-        with patch("arbitrage.config.TRADING_MODE", "MOCK"), \
+        with patch.dict(os.environ, env_cfg, clear=False), \
+             patch("notifier.smtplib.SMTP_SSL", return_value=mock_ssl_cm) as smtp_cls_mock, \
+             patch("arbitrage.config.TRADING_MODE", "MOCK"), \
              patch("arbitrage.config.EMERGENCY_STOP", False), \
              patch("arbitrage.load_all_bot_settings", return_value=mock_settings_mock), \
              patch("arbitrage.daily_loss_limit_reached", return_value=False), \
@@ -1211,10 +1250,12 @@ class DEXApiTests(unittest.TestCase):
              patch("arbitrage._calculate_net_profit", return_value=profit_ok), \
              patch("arbitrage.execute_atomic_trade", return_value=exec_ok), \
              patch("arbitrage.save_trade"), \
-             patch("arbitrage.send_trade_email_async") as mock_notify_mock:
+             patch("arbitrage.send_trade_email_async", side_effect=_spy_send_async) as mock_notify_mock:
             res_mock = arbitrage.execute_real_trade(sample_route, is_manual=True, user_id=1)
         self.assertTrue(res_mock["success"], res_mock)
         mock_notify_mock.assert_not_called()
+        smtp_cls_mock.assert_not_called()
+        self.assertEqual(len(sent_messages), 0)
 
     def test_spread_logs_peak_highlighting_summary_chip_and_peaks_only_filter(self):
         """24/7 Spread Logs highlights peak/threshold rows, renders Peak Summary chip, and filters via peaks_only."""
