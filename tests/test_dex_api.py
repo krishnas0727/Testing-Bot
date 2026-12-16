@@ -681,11 +681,20 @@ class DEXApiTests(unittest.TestCase):
             self.assertIn("timestamp_ist", csv_lines[0])
             self.assertIn("ARB/USDC", csv_lines[1])
 
-            # 2. Insert historical (2020-01-01) + 7 today rows -> ALL 9 rows retained permanently (zero pruning)
+            # 2. Insert yesterday (retained within 5-day window), expired (2020-01-01, auto-purged), + 7 today rows
             now_ep = int(time.time())
+            yday_ep = now_ep - 86400
+            yday_ist = database.format_ist_date(yday_ep)
             database.record_spread_log_24h({
                 "timestamp_ist": "2020-01-01 00:00:00 IST",
-                "epoch_sec": now_ep - 90000,
+                "epoch_sec": now_ep - 900000,
+                "pair": "WETH/USDC", "buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3",
+                "buy_price": 2000.0, "sell_price": 2020.0, "max_spread_pct": 1.0,
+                "required_spread_pct": 0.31, "est_net_usdt": 0.04,
+            })
+            database.record_spread_log_24h({
+                "timestamp_ist": f"{yday_ist} 12:00:00 IST",
+                "epoch_sec": yday_ep,
                 "pair": "WETH/USDC", "buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3",
                 "buy_price": 2000.0, "sell_price": 2020.0, "max_spread_pct": 1.0,
                 "required_spread_pct": 0.31, "est_net_usdt": 0.04,
@@ -705,7 +714,7 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual(res_all.status_code, 200)
             d_all = res_all.get_json()
             self.assertTrue(d_all["success"])
-            self.assertEqual(d_all["total_count"], 9)
+            self.assertEqual(d_all["total_count"], 9)  # 2020-01-01 auto-purged; yesterday + 8 today retained
             self.assertEqual(d_all["total_permanent_records"], 9)
             self.assertEqual(d_all["today_count"], 8)
             self.assertEqual(d_all["today_label"], "8 / 86,400 (1 log/sec)")
@@ -720,19 +729,20 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual(d_pair["pair"], "USDC/USDT")
             self.assertTrue(all(r["pair"] == "USDC/USDT" for r in d_pair["logs"]))
 
-            # 3. Verify GET /api/spread-logs/export.csv (all + date filter + validation)
+            # 3. Verify GET /api/spread-logs/export.csv (5-day all + date filter + validation)
             exp_all = self.client.get("/api/spread-logs/export.csv?date=all")
             self.assertEqual(exp_all.status_code, 200)
-            self.assertEqual(exp_all.headers.get("Content-Disposition"), "attachment; filename=spread_logs_IST.csv")
+            self.assertEqual(exp_all.headers.get("Content-Disposition"), "attachment; filename=arbipulse_spread_logs_all_5d.csv")
             exp_lines = exp_all.get_data(as_text=True).strip().splitlines()
-            self.assertEqual(len(exp_lines), 10)  # 1 header + 9 permanent rows
+            self.assertEqual(len(exp_lines), 10)  # 1 header + 9 retained rows
             self.assertTrue(exp_lines[0].startswith("id,timestamp_ist,epoch_sec,pair"))
 
-            exp_old = self.client.get("/api/spread-logs/export.csv?date=2020-01-01")
-            self.assertEqual(exp_old.status_code, 200)
-            exp_old_lines = exp_old.get_data(as_text=True).strip().splitlines()
-            self.assertEqual(len(exp_old_lines), 2)
-            self.assertIn("2020-01-01 00:00:00 IST", exp_old_lines[1])
+            exp_yday = self.client.get(f"/api/spread-logs/export.csv?date={yday_ist}")
+            self.assertEqual(exp_yday.status_code, 200)
+            self.assertEqual(exp_yday.headers.get("Content-Disposition"), f"attachment; filename=arbipulse_spread_logs_{yday_ist}.csv")
+            exp_yday_lines = exp_yday.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(exp_yday_lines), 2)
+            self.assertIn(f"{yday_ist} 12:00:00 IST", exp_yday_lines[1])
 
             exp_bad = self.client.get("/api/spread-logs/export.csv?date=invalid-date")
             self.assertEqual(exp_bad.status_code, 400)
@@ -1189,9 +1199,10 @@ class DEXApiTests(unittest.TestCase):
              patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "peak_logs.db")):
             database.create_database()
             database.ensure_spread_logs_table()
-            base_epoch = 1797318000
+            base_epoch = int(time.time())
+            today_str = database.format_ist_date(base_epoch)
             database.record_spread_log_24h({
-                "timestamp_ist": "2026-12-15 14:30:01 IST",
+                "timestamp_ist": f"{today_str} 14:30:01 IST",
                 "epoch_sec": base_epoch,
                 "pair": "WETH/USDC",
                 "buy_dex": "Uniswap_V3",
@@ -1203,7 +1214,7 @@ class DEXApiTests(unittest.TestCase):
                 "est_net_usdt": -0.008,
             })
             database.record_spread_log_24h({
-                "timestamp_ist": "2026-12-15 14:30:02 IST",
+                "timestamp_ist": f"{today_str} 14:30:02 IST",
                 "epoch_sec": base_epoch + 1,
                 "pair": "ARB/USDC",
                 "buy_dex": "Camelot_V3",
@@ -1215,7 +1226,7 @@ class DEXApiTests(unittest.TestCase):
                 "est_net_usdt": 0.0115,
             })
             database.record_spread_log_24h({
-                "timestamp_ist": "2026-12-15 14:30:03 IST",
+                "timestamp_ist": f"{today_str} 14:30:03 IST",
                 "epoch_sec": base_epoch + 2,
                 "pair": "USDC/USDT",
                 "buy_dex": "Uniswap_V3",
@@ -1229,13 +1240,13 @@ class DEXApiTests(unittest.TestCase):
 
             res_all = self.client.get("/api/spread-logs?limit=50&offset=0&pair=ALL")
             self.assertEqual(res_all.status_code, 200)
-            data_all = res_all.get_json()
-            self.assertEqual(data_all["filtered_count"], 3)
-            self.assertEqual(data_all["peak_pair"], "ARB/USDC")
-            self.assertAlmostEqual(data_all["peak_spread_pct"], 0.48, places=4)
-            self.assertEqual(data_all["peak_buy_dex"], "Camelot_V3")
-            self.assertEqual(data_all["peak_sell_dex"], "PancakeSwap_V3")
-            self.assertEqual(data_all["peak_timestamp_ist"], "2026-12-15 14:30:02 IST")
+            d_all = res_all.get_json()
+            self.assertEqual(d_all["filtered_count"], 3)
+            self.assertEqual(d_all["peak_pair"], "ARB/USDC")
+            self.assertAlmostEqual(d_all["peak_spread_pct"], 0.48, places=4)
+            self.assertEqual(d_all["peak_buy_dex"], "Camelot_V3")
+            self.assertEqual(d_all["peak_sell_dex"], "PancakeSwap_V3")
+            self.assertEqual(d_all["peak_timestamp_ist"], f"{today_str} 14:30:02 IST")
 
             res_peaks = self.client.get("/api/spread-logs?limit=50&offset=0&pair=ALL&peaks_only=true")
             self.assertEqual(res_peaks.status_code, 200)
@@ -1250,12 +1261,108 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.12", index_html)
+        self.assertIn("app.js?v=4.13", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
         self.assertIn("peak-spread-row", js_body)
         self.assertIn('<span class="peak-badge">PEAK</span>', js_body)
+
+    def test_five_day_ist_retention_per_day_86400_cap_and_csv_download(self):
+        """Verify 86,400/day cap, 5-day IST auto-cleanup (day 6+ purged), daily_buckets summary, and per-day CSV download."""
+        import database
+
+        self.assertEqual(database.SPREAD_LOG_MAX_PER_DAY, 86400)
+        self.assertEqual(database.SPREAD_LOG_RETENTION_DAYS, 5)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "retention_5d.db")), \
+             patch.object(config, "SPREAD_LOGS_DIR", os.path.join(tmpdir, "logs"), create=True):
+            database.create_database()
+            database.ensure_spread_logs_table()
+            os.makedirs(config.SPREAD_LOGS_DIR, exist_ok=True)
+
+            base_ep = int(time.time())
+            days = [database.format_ist_date(base_ep - i * 86400) for i in range(7)]  # d[0]=today .. d[6]=6 days ago
+            stale_csv = os.path.join(config.SPREAD_LOGS_DIR, f"spread_logs_{days[5]}.csv")
+            keep_csv = os.path.join(config.SPREAD_LOGS_DIR, f"spread_logs_{days[4]}.csv")
+            open(stale_csv, "w", encoding="utf-8").write("id,timestamp_ist\n")
+            open(keep_csv, "w", encoding="utf-8").write("id,timestamp_ist\n")
+
+            # Insert rows spanning 7 IST days (days[5] and days[6] must be auto-deleted; days[0..4] preserved)
+            for idx, d_str in enumerate(days):
+                database.record_spread_log_24h({
+                    "timestamp_ist": f"{d_str} 10:00:0{idx} IST",
+                    "epoch_sec": base_ep - idx * 86400,
+                    "pair": "ARB/USDC" if idx == 2 else "WETH/USDC",
+                    "buy_dex": "Uniswap_V3",
+                    "sell_dex": "PancakeSwap_V3",
+                    "buy_price": 3000.0 + idx,
+                    "sell_price": 3005.0 + idx,
+                    "max_spread_pct": 0.10 + idx * 0.05,
+                    "required_spread_pct": 0.31,
+                    "est_net_usdt": -0.004,
+                })
+
+            # Also test per-day cap enforcement on today (cap=4 -> inserts 6 rows for today, keeps newest 4 for today without deleting days[1..4])
+            for j in range(5):
+                database.record_spread_log_24h(
+                    {
+                        "timestamp_ist": f"{days[0]} 11:00:0{j} IST",
+                        "epoch_sec": base_ep + j + 1,
+                        "pair": "USDC/USDT",
+                        "buy_dex": "Uniswap_V3",
+                        "sell_dex": "Camelot_V3",
+                        "buy_price": 1.0000,
+                        "sell_price": 1.0010 + j * 0.0002,
+                        "max_spread_pct": 0.12 + j * 0.02,
+                        "required_spread_pct": 0.25,
+                        "est_net_usdt": -0.003,
+                    },
+                    max_rows=4,
+                )
+
+            buckets = database.get_spread_log_days_summary(retention_days=5)
+            bucket_dates = [b["ist_date"] for b in buckets]
+            self.assertEqual(bucket_dates, days[:5])  # Exactly the 5 recent IST days; days[5] & days[6] deleted
+            self.assertFalse(os.path.exists(stale_csv))
+            self.assertTrue(os.path.exists(keep_csv))
+
+            today_bucket = buckets[0]
+            self.assertTrue(today_bucket["is_today"])
+            self.assertEqual(today_bucket["total_logs"], 4)  # Capped cleanly at max_rows=4
+            self.assertEqual(today_bucket["max_logs"], 86400)
+            self.assertEqual(buckets[2]["peak_pair"], "ARB/USDC")
+
+            # Verify GET /api/spread-logs returns daily_buckets and filters cleanly by ?date=YYYY-MM-DD
+            res_api = self.client.get(f"/api/spread-logs?limit=50&offset=0&pair=ALL&date={days[2]}")
+            self.assertEqual(res_api.status_code, 200)
+            api_d = res_api.get_json()
+            self.assertEqual(api_d["ist_date"], days[2])
+            self.assertEqual(api_d["retention_days"], 5)
+            self.assertEqual(len(api_d["daily_buckets"]), 5)
+            self.assertEqual(api_d["filtered_count"], 1)
+            self.assertEqual(api_d["logs"][0]["pair"], "ARB/USDC")
+
+            # Verify per-day CSV download endpoint & filename (?date=YYYY-MM-DD and alias /api/spread-logs/download)
+            dl_day = self.client.get(f"/api/spread-logs/download?date={days[2]}")
+            self.assertEqual(dl_day.status_code, 200)
+            self.assertEqual(dl_day.headers.get("Content-Disposition"), f"attachment; filename=arbipulse_spread_logs_{days[2]}.csv")
+            dl_lines = dl_day.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(dl_lines), 2)
+            self.assertIn(days[2], dl_lines[1])
+            self.assertIn("ARB/USDC", dl_lines[1])
+
+            dl_all = self.client.get("/api/spread-logs/export.csv")
+            self.assertEqual(dl_all.status_code, 200)
+            self.assertEqual(dl_all.headers.get("Content-Disposition"), "attachment; filename=arbipulse_spread_logs_all_5d.csv")
+
+        index_html = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="spreadLogs5DayBar"', index_html)
+        self.assertIn("Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.", index_html)
+        self.assertIn("renderSpreadLogsDailyBar", js_body)
+        self.assertIn("arbipulse_spread_logs_${targetDate}.csv", js_body)
 
 
 if __name__ == "__main__":

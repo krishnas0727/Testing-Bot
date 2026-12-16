@@ -4269,6 +4269,10 @@ def stop_background_quote_refresher(timeout: float = 2.0) -> bool:
 def start_background_spread_collector(with_quote_refresh: bool = True) -> bool:
     """Start wall-clock aligned 1.0s SQLite spread logger (reads LATEST_LIVE_QUOTES with zero RPC blocking)."""
     global _spread_collector_thread
+    try:
+        database.cleanup_expired_spread_logs(retention_days=database.SPREAD_LOG_RETENTION_DAYS)
+    except Exception:
+        pass
     with _spread_collector_lock:
         if _spread_collector_thread is not None and _spread_collector_thread.is_alive():
             return False
@@ -4382,12 +4386,15 @@ def live_spreads_api():
 
 @app.route("/api/spread-logs", methods=["GET"])
 def spread_logs_api():
-    """Return paginated permanent max-spread logs in IST, today's IST count, and peak summary."""
+    """Return paginated 5-day IST max-spread logs, today's IST count, 5-day buckets, and peak summary."""
     try:
         raw_limit = request.args.get("limit", "200")
         raw_offset = request.args.get("offset", "0")
         pair_filter = str(request.args.get("pair", "ALL") or "ALL").strip()
+        date_filter = str(request.args.get("date") or request.args.get("ist_date") or "ALL").strip()
         peaks_only = str(request.args.get("peaks_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+        if date_filter.lower() != "all" and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_filter):
+            return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
         try:
             limit_val = max(1, min(500, int(raw_limit)))
         except (TypeError, ValueError):
@@ -4397,8 +4404,14 @@ def spread_logs_api():
         except (TypeError, ValueError):
             offset_val = 0
 
-        res = database.get_spread_logs_24h(limit=limit_val, offset=offset_val, pair=pair_filter, peaks_only=peaks_only)
-        today_cnt = int(res.get("today_count", res["total_count"]))
+        res = database.get_spread_logs_24h(
+            limit=limit_val,
+            offset=offset_val,
+            pair=pair_filter,
+            peaks_only=peaks_only,
+            ist_date=date_filter,
+        )
+        today_cnt = int(res.get("today_count", 0))
         return jsonify({
             "success": True,
             **res,
@@ -4411,11 +4424,14 @@ def spread_logs_api():
 
 
 @app.route("/api/spread-logs/export.csv", methods=["GET"])
+@app.route("/api/spread-logs/download", methods=["GET"])
 def spread_logs_export_csv_api():
-    """Stream permanent IST max-spread logs as a downloadable CSV file."""
+    """Stream retained IST max-spread logs as a downloadable CSV file (per-day or 5-day all)."""
     try:
-        date_param = str(request.args.get("date", "all") or "all").strip()
+        date_param = str(request.args.get("date") or request.args.get("ist_date") or "all").strip()
         pair_param = str(request.args.get("pair", "ALL") or "ALL").strip()
+        if not date_param:
+            date_param = "all"
         if date_param.lower() != "all" and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_param):
             return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
 
@@ -4438,10 +4454,15 @@ def spread_logs_export_csv_api():
                 r["est_net_usdt"],
             ])
 
+        dl_filename = (
+            f"arbipulse_spread_logs_{date_param}.csv"
+            if date_param.lower() != "all"
+            else "arbipulse_spread_logs_all_5d.csv"
+        )
         return Response(
             buf.getvalue(),
             mimetype="text/csv; charset=utf-8",
-            headers={"Content-Disposition": "attachment; filename=spread_logs_IST.csv"},
+            headers={"Content-Disposition": f"attachment; filename={dl_filename}"},
         )
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500

@@ -1469,6 +1469,8 @@ def authenticate_api_key(raw_key: str) -> Optional[Dict[str, Any]]:
 # ============================================================
 
 MAX_SPREAD_LOGS_24H = 86400
+SPREAD_LOG_MAX_PER_DAY = 86400
+SPREAD_LOG_RETENTION_DAYS = 5
 _SPREAD_LOGS_MAX_AGE_SEC = 86400
 
 
@@ -1499,6 +1501,7 @@ def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
             CREATE TABLE IF NOT EXISTS spread_logs_24h (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 timestamp_ist TEXT NOT NULL,
+                ist_date TEXT NOT NULL DEFAULT '',
                 epoch_sec INTEGER NOT NULL,
                 pair TEXT NOT NULL,
                 buy_dex TEXT NOT NULL,
@@ -1517,6 +1520,7 @@ def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
                 CREATE TABLE spread_logs_24h_new (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     timestamp_ist TEXT NOT NULL,
+                    ist_date TEXT NOT NULL DEFAULT '',
                     epoch_sec INTEGER NOT NULL,
                     pair TEXT NOT NULL,
                     buy_dex TEXT NOT NULL,
@@ -1533,15 +1537,17 @@ def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
                 rd = dict(r)
                 ep = int(rd.get("epoch_sec") or int(float(rd.get("created_at_epoch") or 0)))
                 ts_ist = str(rd.get("timestamp_ist") or format_ist_timestamp(ep if ep > 0 else None))
+                ist_d = str(rd.get("ist_date") or (ts_ist[:10] if len(ts_ist) >= 10 else format_ist_date(ep if ep > 0 else None)))
                 cur.execute(
                     """
                     INSERT INTO spread_logs_24h_new (
-                        timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                        timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
                         buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         ts_ist,
+                        ist_d,
                         ep,
                         str(rd.get("pair") or ""),
                         str(rd.get("buy_dex") or ""),
@@ -1555,10 +1561,21 @@ def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
                 )
             cur.execute("DROP TABLE spread_logs_24h")
             cur.execute("ALTER TABLE spread_logs_24h_new RENAME TO spread_logs_24h")
+        elif "ist_date" not in cols:
+            cur.execute("ALTER TABLE spread_logs_24h ADD COLUMN ist_date TEXT NOT NULL DEFAULT ''")
+
+        cur.execute(
+            """
+            UPDATE spread_logs_24h
+            SET ist_date = substr(timestamp_ist, 1, 10)
+            WHERE (ist_date = '' OR ist_date IS NULL) AND length(timestamp_ist) >= 10
+            """
+        )
 
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_epoch_sec ON spread_logs_24h(epoch_sec)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_pair_id ON spread_logs_24h(pair, id DESC)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ts_ist ON spread_logs_24h(timestamp_ist)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ist_date_id ON spread_logs_24h(ist_date, id DESC)")
         if own_conn:
             c.commit()
     finally:
@@ -1573,17 +1590,102 @@ def format_ist_date(epoch_sec: Optional[float] = None) -> str:
     return datetime.fromtimestamp(ts, tz=_get_ist_tz()).strftime("%Y-%m-%d")
 
 
+def _extract_ist_date(ts_ist: str, epoch_sec: Optional[float] = None) -> str:
+    s = str(ts_ist or "").strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10]
+    return format_ist_date(epoch_sec)
+
+
+def get_retained_ist_cutoff_date(
+    retention_days: int = SPREAD_LOG_RETENTION_DAYS,
+    reference_epoch: Optional[float] = None,
+) -> str:
+    """Return oldest retained IST YYYY-MM-DD date keeping today + (retention_days - 1) prior IST days."""
+    import time as _time
+    from datetime import timedelta
+
+    ts = float(reference_epoch if reference_epoch is not None else _time.time())
+    days_keep = max(1, int(retention_days or SPREAD_LOG_RETENTION_DAYS))
+    today_dt = datetime.fromtimestamp(ts, tz=_get_ist_tz()).date()
+    return (today_dt - timedelta(days=days_keep - 1)).strftime("%Y-%m-%d")
+
+
+def _cleanup_expired_spread_csv_files(cutoff_date: str, logs_dir: Optional[str] = None) -> int:
+    """Remove expired daily spread_logs_YYYY-MM-DD.csv files older than cutoff_date."""
+    import re
+    import config as _cfg
+
+    target_dir = str(logs_dir or getattr(_cfg, "SPREAD_LOGS_DIR", "") or "").strip()
+    if not target_dir:
+        base_dir = str(getattr(_cfg, "BASE_DIR", os.path.dirname(os.path.abspath(__file__))))
+        target_dir = os.path.join(base_dir, "logs")
+    if not os.path.isdir(target_dir):
+        return 0
+    removed = 0
+    pat = re.compile(r"^spread_logs_(\d{4}-\d{2}-\d{2})\.csv$")
+    try:
+        for fname in os.listdir(target_dir):
+            m = pat.match(fname)
+            if m and m.group(1) < cutoff_date:
+                try:
+                    os.remove(os.path.join(target_dir, fname))
+                    removed += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return removed
+
+
+def cleanup_expired_spread_logs(
+    retention_days: int = SPREAD_LOG_RETENTION_DAYS,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+    reference_epoch: Optional[float] = None,
+    logs_dir: Optional[str] = None,
+) -> int:
+    """Purge spread logs and daily CSV archives older than the most recent N IST calendar days."""
+    cutoff_date = get_retained_ist_cutoff_date(retention_days=retention_days, reference_epoch=reference_epoch)
+    own_conn = conn is None
+    c = get_connection() if own_conn else conn
+    deleted = 0
+    try:
+        ensure_spread_logs_table(c)
+        cur = c.cursor()
+        cur.execute(
+            """
+            DELETE FROM spread_logs_24h
+            WHERE (ist_date != '' AND ist_date < ?)
+               OR (ist_date = '' AND substr(timestamp_ist, 1, 10) < ?)
+            """,
+            (cutoff_date, cutoff_date),
+        )
+        deleted = int(cur.rowcount or 0)
+        if own_conn:
+            c.commit()
+    finally:
+        if own_conn:
+            c.close()
+    _cleanup_expired_spread_csv_files(cutoff_date, logs_dir=logs_dir)
+    return deleted
+
+
 def record_spread_log_24h(
     entry: Dict[str, Any],
     *,
     max_rows: Optional[int] = None,
     max_age_sec: Optional[int] = None,
+    retention_days: Optional[int] = None,
 ) -> int:
-    """Persist one 1-second max-spread pair snapshot permanently in SQLite (IST timestamp, no pruning)."""
+    """Persist one 1-second max-spread pair snapshot in SQLite with 86,400/day cap and 5-day IST auto-cleanup."""
     import time as _time
 
     now_ep = int(entry.get("epoch_sec") if entry.get("epoch_sec") is not None else float(entry.get("created_at_epoch") or _time.time()))
     ts_ist = str(entry.get("timestamp_ist") or format_ist_timestamp(now_ep))
+    row_ist_date = str(entry.get("ist_date") or _extract_ist_date(ts_ist, now_ep))
+    day_cap = max(1, int(max_rows if max_rows is not None else SPREAD_LOG_MAX_PER_DAY))
+    keep_days = max(1, int(retention_days if retention_days is not None else SPREAD_LOG_RETENTION_DAYS))
 
     conn = get_connection()
     try:
@@ -1592,12 +1694,13 @@ def record_spread_log_24h(
         cur.execute(
             """
             INSERT INTO spread_logs_24h (
-                timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+                timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
                 buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 ts_ist,
+                row_ist_date,
                 now_ep,
                 str(entry.get("pair") or ""),
                 str(entry.get("buy_dex") or ""),
@@ -1610,10 +1713,84 @@ def record_spread_log_24h(
             ),
         )
         new_id = int(cur.lastrowid or 0)
+
+        # Enforce strict cap of max_rows (86,400) per IST calendar day
+        cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE ist_date = ?", (row_ist_date,))
+        day_total = int((cur.fetchone() or [0])[0] or 0)
+        if day_total > day_cap:
+            cur.execute(
+                """
+                DELETE FROM spread_logs_24h
+                WHERE ist_date = ? AND id NOT IN (
+                    SELECT id FROM spread_logs_24h
+                    WHERE ist_date = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                )
+                """,
+                (row_ist_date, row_ist_date, day_cap),
+            )
+
+        # Auto-purge logs older than the most recent 5 IST calendar days (keep today + 4 prior IST days)
+        cleanup_expired_spread_logs(retention_days=keep_days, conn=conn)
         conn.commit()
         return new_id
     finally:
         conn.close()
+
+
+def get_spread_log_days_summary(
+    retention_days: int = SPREAD_LOG_RETENTION_DAYS,
+    *,
+    conn: Optional[sqlite3.Connection] = None,
+) -> List[Dict[str, Any]]:
+    """Return available retained IST dates (up to N days) with log count, cap (86,400), peak spread %, and peak pair."""
+    keep_days = max(1, int(retention_days or SPREAD_LOG_RETENTION_DAYS))
+    today_ist = format_ist_date()
+    cutoff_date = get_retained_ist_cutoff_date(retention_days=keep_days)
+    own_conn = conn is None
+    c = get_connection() if own_conn else conn
+    try:
+        ensure_spread_logs_table(c)
+        cur = c.cursor()
+        cur.execute(
+            """
+            SELECT ist_date, COUNT(*) AS total_logs, MAX(max_spread_pct) AS peak_spread_pct
+            FROM spread_logs_24h
+            WHERE ist_date != '' AND ist_date >= ?
+            GROUP BY ist_date
+            ORDER BY ist_date DESC
+            LIMIT ?
+            """,
+            (cutoff_date, keep_days),
+        )
+        buckets = cur.fetchall()
+        out: List[Dict[str, Any]] = []
+        for b in buckets:
+            d_str = str(b["ist_date"])
+            cur.execute(
+                """
+                SELECT pair
+                FROM spread_logs_24h
+                WHERE ist_date = ?
+                ORDER BY max_spread_pct DESC, id DESC
+                LIMIT 1
+                """,
+                (d_str,),
+            )
+            pr = cur.fetchone()
+            out.append({
+                "ist_date": d_str,
+                "is_today": (d_str == today_ist),
+                "total_logs": int(b["total_logs"] or 0),
+                "max_logs": SPREAD_LOG_MAX_PER_DAY,
+                "peak_spread_pct": round(float(b["peak_spread_pct"] or 0.0), 4),
+                "peak_pair": str(pr["pair"]) if pr else "--",
+            })
+        return out
+    finally:
+        if own_conn:
+            c.close()
 
 
 def get_spread_logs_24h(
@@ -1621,14 +1798,16 @@ def get_spread_logs_24h(
     offset: int = 0,
     pair: str = "ALL",
     peaks_only: bool = False,
+    ist_date: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Return paginated permanent max-spread logs in IST, today's IST count, total count, and peak summary."""
+    """Return paginated retained IST max-spread logs, today's count, 5-day buckets, and peak summary."""
     lim = max(1, min(500, int(limit or 200)))
     off = max(0, int(offset or 0))
     pair_norm = str(pair or "ALL").strip()
     filter_pair = bool(pair_norm and pair_norm.upper() != "ALL")
+    date_norm = str(ist_date or "").strip()
+    filter_date = bool(date_norm and date_norm.lower() != "all")
     today_ist = format_ist_date()
-    today_prefix = f"{today_ist} %"
 
     conn = get_connection()
     try:
@@ -1638,37 +1817,33 @@ def get_spread_logs_24h(
         cur.execute("SELECT COUNT(*) FROM spread_logs_24h")
         total_count = int((cur.fetchone() or [0])[0] or 0)
 
-        cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE timestamp_ist LIKE ?", (today_prefix,))
+        cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE ist_date = ?", (today_ist,))
         today_count = int((cur.fetchone() or [0])[0] or 0)
 
+        peak_clauses = []
+        peak_params: List[Any] = []
+        if filter_date:
+            peak_clauses.append("ist_date = ?")
+            peak_params.append(date_norm)
         if filter_pair:
-            cur.execute(
-                """
-                SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
-                FROM spread_logs_24h
-                WHERE pair = ?
-                ORDER BY max_spread_pct DESC, id DESC
-                LIMIT 1
-                """,
-                (pair_norm,),
-            )
-        else:
-            cur.execute(
-                """
-                SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
-                FROM spread_logs_24h
-                ORDER BY max_spread_pct DESC, id DESC
-                LIMIT 1
-                """
-            )
+            peak_clauses.append("pair = ?")
+            peak_params.append(pair_norm)
+        peak_where = f"WHERE {' AND '.join(peak_clauses)}" if peak_clauses else ""
+        cur.execute(
+            f"""
+            SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
+            FROM spread_logs_24h
+            {peak_where}
+            ORDER BY max_spread_pct DESC, id DESC
+            LIMIT 1
+            """,
+            tuple(peak_params),
+        )
         peak_row = cur.fetchone()
         peak_id = int(peak_row["id"]) if peak_row else -1
 
-        where_clauses = []
-        where_params: List[Any] = []
-        if filter_pair:
-            where_clauses.append("pair = ?")
-            where_params.append(pair_norm)
+        where_clauses = list(peak_clauses)
+        where_params: List[Any] = list(peak_params)
         if peaks_only:
             where_clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0 OR id = ?)")
             where_params.append(peak_id)
@@ -1682,7 +1857,7 @@ def get_spread_logs_24h(
 
         cur.execute(
             f"""
-            SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex,
+            SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
                    buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
             FROM spread_logs_24h
             {where_sql}
@@ -1696,6 +1871,7 @@ def get_spread_logs_24h(
             {
                 "id": int(r["id"]),
                 "timestamp_ist": str(r["timestamp_ist"]),
+                "ist_date": str(r["ist_date"] or _extract_ist_date(str(r["timestamp_ist"]), int(r["epoch_sec"]))),
                 "epoch_sec": int(r["epoch_sec"]),
                 "pair": str(r["pair"]),
                 "buy_dex": str(r["buy_dex"]),
@@ -1708,12 +1884,16 @@ def get_spread_logs_24h(
             }
             for r in cur.fetchall()
         ]
+        daily_buckets = get_spread_log_days_summary(retention_days=SPREAD_LOG_RETENTION_DAYS, conn=conn)
 
         return {
             "logs": rows,
             "total_count": total_count,
             "today_count": today_count,
             "today_ist_date": today_ist,
+            "ist_date": date_norm if filter_date else "ALL",
+            "retention_days": SPREAD_LOG_RETENTION_DAYS,
+            "daily_buckets": daily_buckets,
             "filtered_count": filtered_count,
             "peaks_only": bool(peaks_only),
             "max_rows": MAX_SPREAD_LOGS_24H,
@@ -1736,7 +1916,7 @@ def query_spread_logs_for_export(
     date_ist: Optional[str] = None,
     pair: str = "ALL",
 ) -> List[Dict[str, Any]]:
-    """Query all permanent spread log records ordered chronologically for CSV export."""
+    """Query retained spread log records ordered chronologically for CSV export (optional YYYY-MM-DD filter)."""
     pair_norm = str(pair or "ALL").strip()
     filter_pair = bool(pair_norm and pair_norm.upper() != "ALL")
     date_norm = str(date_ist or "").strip()
@@ -1745,15 +1925,15 @@ def query_spread_logs_for_export(
     clauses = []
     params: List[Any] = []
     if filter_date:
-        clauses.append("timestamp_ist LIKE ?")
-        params.append(f"{date_norm} %")
+        clauses.append("(ist_date = ? OR timestamp_ist LIKE ?)")
+        params.extend([date_norm, f"{date_norm} %"])
     if filter_pair:
         clauses.append("pair = ?")
         params.append(pair_norm)
 
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     sql = (
-        "SELECT id, timestamp_ist, epoch_sec, pair, buy_dex, sell_dex, "
+        "SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex, "
         "buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt "
         f"FROM spread_logs_24h {where_sql} ORDER BY id ASC"
     )
@@ -1767,6 +1947,7 @@ def query_spread_logs_for_export(
             {
                 "id": int(r["id"]),
                 "timestamp_ist": str(r["timestamp_ist"]),
+                "ist_date": str(r["ist_date"] or _extract_ist_date(str(r["timestamp_ist"]), int(r["epoch_sec"]))),
                 "epoch_sec": int(r["epoch_sec"]),
                 "pair": str(r["pair"]),
                 "buy_dex": str(r["buy_dex"]),

@@ -823,8 +823,8 @@
         <div class="panel">
             <div class="panel-header" style="margin-bottom:14px; gap:10px; flex-wrap:wrap;">
                 <div>
-                    <h2>24/7 Max Spread Logs <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">PERMANENT IST ARCHIVE</span></h2>
-                    <p>Permanent 1-second peak cross-DEX spread snapshots saved in SQLite &amp; daily <code style="font-family:var(--font-mono);">logs/spread_logs_YYYY-MM-DD.csv</code></p>
+                    <h2>24/7 Max Spread Logs <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">5-DAY IST ARCHIVE</span></h2>
+                    <p>1-second peak cross-DEX spread snapshots saved in SQLite &amp; daily <code style="font-family:var(--font-mono);">logs/spread_logs_YYYY-MM-DD.csv</code>. <span id="spreadLogsRetentionNote" class="retention-note">Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.</span></p>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     <label for="spreadLogsPairFilter" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -849,7 +849,7 @@
                     <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#f8fafc;">0 / 86,400 (1 log/sec)</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
-                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Total Permanent Records</div>
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Retained 5-Day Logs</div>
                     <div id="spreadLogsTotalPermanent" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#a855f7;">0</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
@@ -859,6 +859,15 @@
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair</div>
                     <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">--</div>
+                </div>
+            </div>
+
+            <div id="spreadLogs5DayBar" class="spread-retention-bar">
+                <div class="day-bucket-card active" onclick="selectSpreadLogsDate('ALL')">
+                    <div class="day-bucket-top">
+                        <span class="day-bucket-date">All 5 Days</span>
+                    </div>
+                    <div class="day-bucket-meta">Loading daily IST buckets...</div>
                 </div>
             </div>
 
@@ -1370,6 +1379,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.12"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.13"></script>
 </body>
 </html>
