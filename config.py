@@ -661,8 +661,8 @@ ON_CHAIN_STREAM_ENABLED = os.getenv("ON_CHAIN_STREAM_ENABLED", "true").lower() =
 LIVE_EXEC_RPC_URL = os.getenv("LIVE_EXEC_RPC_URL", "")
 # Required net profit AFTER gas, in stable units. Enforced on-chain via minProfit.
 LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.005"))
-# Dynamic trade-size profit margin percentage (default 0.05% of notional; floor is LIVE_MIN_NET_PROFIT_USDT)
-MIN_NET_PROFIT_PCT = float(os.getenv("MIN_NET_PROFIT_PCT", "0.05"))
+# Dynamic trade-size profit margin percentage (default 0.02% of notional; floor is LIVE_MIN_NET_PROFIT_USDT)
+MIN_NET_PROFIT_PCT = float(os.getenv("MIN_NET_PROFIT_PCT", "0.02"))
 
 
 def get_min_net_profit_pct(user_settings: Optional[Dict[str, Any]] = None) -> float:
@@ -713,6 +713,34 @@ def compute_required_net_profit_usdt(
 
 # Minimum pool liquidity (USD TVL) required on both buy and sell pools to avoid illiquid traps
 MIN_POOL_LIQUIDITY_USD = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "5000.0"))
+
+
+# Low-Fee V3 Pools Only: when enabled on V3-capable chains (e.g. Arbitrum 42161), exclude high-fee *_V2 DEXes from routes
+LOW_FEE_V3_ONLY = os.getenv("LOW_FEE_V3_ONLY", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_low_fee_v3_only(user_settings: Optional[Dict[str, Any]] = None) -> bool:
+    """Return True when scanner/auto-trader should restrict candidate routes to low-fee V3 DEXes."""
+    if isinstance(user_settings, dict) and user_settings.get("low_fee_v3_only") is not None:
+        raw = user_settings["low_fee_v3_only"]
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, (int, float)):
+            return bool(raw)
+        return str(raw).strip().lower() in ("1", "true", "yes", "on")
+    return bool(LOW_FEE_V3_ONLY)
+
+
+def is_v2_dex_name(dex_name: str, quote: Optional[Dict[str, Any]] = None, chain_id: Optional[int] = None) -> bool:
+    """Return True when dex_name is a V2 DEX (e.g. *_V2) rather than a configured V3 protocol."""
+    d_str = str(dex_name or "").strip()
+    if not d_str:
+        return False
+    if d_str.upper().endswith("_V2"):
+        return True
+    if isinstance(quote, dict) and quote.get("is_v3"):
+        return False
+    return not is_v3_dex(d_str, chain_id=chain_id)
 
 
 def get_min_pool_liquidity_usd(user_settings: Optional[Dict[str, Any]] = None) -> float:

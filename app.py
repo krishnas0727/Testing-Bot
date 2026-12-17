@@ -893,6 +893,46 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 best = liq_cand
                 np = float(best.get("net_profit_usdt", 0.0))
 
+            low_fee_v3_only = config.get_low_fee_v3_only(user_settings)
+            chain_has_v3 = len(config.CHAIN_REGISTRY.get(cid, {}).get("v3_protocols") or {}) >= 2
+            if (
+                low_fee_v3_only
+                and chain_has_v3
+                and best
+                and (
+                    config.is_v2_dex_name(best.get("buy_dex"), chain_id=cid)
+                    or config.is_v2_dex_name(best.get("sell_dex"), chain_id=cid)
+                )
+            ):
+                v3_cand = next(
+                    (
+                        opp for opp in (market.get("opportunities") or [])
+                        if opp.get("is_profitable")
+                        and not opp.get("is_illiquid")
+                        and not config.is_v2_dex_name(opp.get("buy_dex"), opp, chain_id=cid)
+                        and not config.is_v2_dex_name(opp.get("sell_dex"), opp, chain_id=cid)
+                        and (user_mode not in ("LIVE", "TESTNET") or opp.get("execution_status") != "QUOTE_ONLY")
+                    ),
+                    None,
+                )
+                if not v3_cand:
+                    _set_auto_trader_status(
+                        uid,
+                        "STANDBY - V2 ROUTE EXCLUDED (LOW-FEE V3 ONLY)",
+                        "LOW_FEE_V3_ONLY_FILTER",
+                        "Skipped *_V2 route (Low-Fee V3 Pools Only active)",
+                        effective_trade_amount=effective_amt,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                        min_profit_threshold=min_prof_req,
+                        best_net_profit_usdt=np if best else 0.0,
+                    )
+                    skipped.append((uid, "LOW_FEE_V3_ONLY"))
+                    continue
+                market = {**market, "best_route": v3_cand, **{k: v3_cand[k] for k in ("buy_dex", "sell_dex", "token_pair", "net_profit_usdt", "amount_in") if k in v3_cand}}
+                best = v3_cand
+                np = float(best.get("net_profit_usdt", 0.0))
+
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
                 _set_auto_trader_status(
                     uid,
@@ -3386,6 +3426,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
         "min_net_profit_pct": config.get_min_net_profit_pct(user_settings),
         "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(user_settings),
+        "low_fee_v3_only": config.get_low_fee_v3_only(user_settings),
         "min_profit_percent": float(user_settings.get("min_profit_percent", getattr(config, "MIN_PROFIT_PERCENT", 0.005))),
         "trade_amount": float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
         "min_trade_amount": getattr(config, "MIN_TRADE_AMOUNT", 0.0001),
@@ -3522,7 +3563,19 @@ def settings_api():
                 except (TypeError, ValueError):
                     pass
 
-            if any(k in data for k in ("trade_amount", "max_trade_amount", "min_profit", "min_net_profit_pct", "min_pool_liquidity_usd")):
+            if "low_fee_v3_only" in data and data["low_fee_v3_only"] is not None:
+                raw_v3 = data["low_fee_v3_only"]
+                parsed_v3 = raw_v3 if isinstance(raw_v3, bool) else str(raw_v3).strip().lower() in ("1", "true", "yes", "on")
+                save_bot_setting("low_fee_v3_only", parsed_v3, user_id=uid)
+                with _LIVE_SPREADS_CACHE_LOCK:
+                    _LIVE_SPREADS_CACHE.clear()
+
+            if any(k in data for k in ("trade_amount", "max_trade_amount", "min_profit", "min_net_profit_pct", "min_pool_liquidity_usd", "low_fee_v3_only")):
+                try:
+                    import arbitrage as _arb_cache_mod
+                    _arb_cache_mod._MARKET_CACHE.clear()
+                except Exception:
+                    pass
                 existing_det = user_auto_trader_details.get(uid)
                 if isinstance(existing_det, dict) and existing_det.get("status_code") != "EXECUTING":
                     user_auto_trader_details.pop(uid, None)
@@ -4446,6 +4499,8 @@ def _compute_live_spread_rows(
         trading_mode="LIVE",
     )
     min_pool_liq_usd = config.get_min_pool_liquidity_usd(spread_user_settings)
+    low_fee_v3_only = config.get_low_fee_v3_only(spread_user_settings)
+    chain_has_v3 = len(config.CHAIN_REGISTRY.get(target_cid, {}).get("v3_protocols") or {}) >= 2
     default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
 
     def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
@@ -4463,6 +4518,20 @@ def _compute_live_spread_rows(
 
         mkt = mkt if isinstance(mkt, dict) else {}
         br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
+        if low_fee_v3_only and chain_has_v3 and isinstance(mkt.get("opportunities"), list):
+            b0 = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
+            s0 = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
+            if config.is_v2_dex_name(b0, chain_id=target_cid) or config.is_v2_dex_name(s0, chain_id=target_cid):
+                v3_best = next(
+                    (
+                        o for o in mkt["opportunities"]
+                        if not config.is_v2_dex_name(o.get("buy_dex"), o, chain_id=target_cid)
+                        and not config.is_v2_dex_name(o.get("sell_dex"), o, chain_id=target_cid)
+                    ),
+                    None,
+                )
+                if v3_best:
+                    br = v3_best
         buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
         sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
         route_str = f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A"
@@ -4555,6 +4624,11 @@ def _compute_live_spread_rows(
             "buy_pool_liquidity_usd": buy_liq_f,
             "sell_pool_liquidity_usd": sell_liq_f,
             "is_illiquid": is_illiquid_row,
+            "is_v2_excluded": bool(
+                low_fee_v3_only
+                and chain_has_v3
+                and (config.is_v2_dex_name(buy_dex, chain_id=target_cid) or config.is_v2_dex_name(sell_dex, chain_id=target_cid))
+            ),
             "is_best": False,
         }
 
@@ -4570,7 +4644,7 @@ def _compute_live_spread_rows(
             be_val = float(r.get("break_even_pct") or 0.0)
             net_val = float(r.get("net_profit_usdt") or 0.0)
             exec_ok = (r.get("execution_status") == "EXECUTABLE")
-            is_liquid = 1 if (valid_route and not r.get("is_illiquid") and st != "ILLIQUID" and net_val > -0.05) else 0
+            is_liquid = 1 if (valid_route and not r.get("is_illiquid") and not r.get("is_v2_excluded") and st != "ILLIQUID" and net_val > -0.05) else 0
             is_tier1 = 1 if (is_liquid and exec_ok and st == "EXECUTE READY" and spread_val >= be_val and net_val >= live_min_profit) else 0
             if is_tier1:
                 return (2, 1, 1, net_val, spread_val)
@@ -4917,6 +4991,7 @@ def live_spreads_api():
             "live_min_net_profit_usdt": live_min_profit,
             "required_net_profit_usdt": round(live_min_profit, 6),
             "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(spread_u_cfg),
+            "low_fee_v3_only": config.get_low_fee_v3_only(spread_u_cfg),
             "best_pair": best_pair_name,
             "best_route": best_row,
             "cached": False,

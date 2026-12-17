@@ -1406,13 +1406,13 @@ function startClock() {
 
 const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
 let _userMinProfitUsdt = 0.005;
-let _userMinNetProfitPct = 0.05;
+let _userMinNetProfitPct = 0.02;
 let _latestLiveMinProfitUsdt = null;
 
 function computeRequiredNetProfitUsdt(tradeAmount, minProfitAbs = null, minProfitPct = null) {
     const amt = Math.max(0.0, Number(tradeAmount ?? (typeof selectedTradeAmount !== "undefined" ? selectedTradeAmount : 5.0)) || 0.0);
     const absFloor = Math.max(0.0001, Number(minProfitAbs ?? _userMinProfitUsdt ?? 0.005) || 0.005);
-    const pctMargin = Math.max(0.0, Number(minProfitPct ?? _userMinNetProfitPct ?? 0.05) || 0.0);
+    const pctMargin = Math.max(0.0, Number(minProfitPct ?? _userMinNetProfitPct ?? 0.02) || 0.0);
     return Number(Math.max(absFloor, amt * (pctMargin / 100.0)).toFixed(6));
 }
 
@@ -4102,7 +4102,7 @@ function updateAutoTradeHeaderReason(autoStatus) {
         } else if (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE") {
             autoBadge.innerText = code === "EMERGENCY_STOP_ACTIVE" ? "BLOCKED" : "NO FUNDS";
             autoBadge.className = "badge badge-red";
-        } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED" || code === "ILLIQUID_POOL") {
+        } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED" || code === "ILLIQUID_POOL" || code === "LOW_FEE_V3_ONLY_FILTER") {
             autoBadge.innerText = "STANDBY";
             autoBadge.className = "badge badge-yellow";
         } else if (code === "FILLED" || code === "ACTIVE") {
@@ -4294,10 +4294,14 @@ async function loadSettings() {
         setValue("cfgPancakeV3AdapterAddress", s.pancakeswap_v3_adapter_address || "");
         setValue("cfgTradeAmount", s.trade_amount);
         setValue("cfgMinProfit", s.min_profit);
-        const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.05;
+        const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.02;
         setValue("cfgMinNetProfitPct", effMinPct);
         const effMinLiq = s.min_pool_liquidity_usd !== undefined ? s.min_pool_liquidity_usd : 5000;
         setValue("cfgMinPoolLiquidity", effMinLiq);
+        const v3OnlyEl = document.getElementById("cfgLowFeeV3Only");
+        if (v3OnlyEl) {
+            v3OnlyEl.checked = s.low_fee_v3_only !== undefined ? Boolean(s.low_fee_v3_only) : true;
+        }
         if (Number.isFinite(Number(effMinLiq))) {
             _userMinPoolLiquidityUsd = Number(effMinLiq);
         }
@@ -4629,12 +4633,16 @@ async function saveSettings(event) {
         min_net_profit_pct: (() => {
             const el = document.getElementById("cfgMinNetProfitPct");
             const v = el ? parseFloat(el.value) : _userMinNetProfitPct;
-            return Number.isFinite(v) && v >= 0 ? v : 0.05;
+            return Number.isFinite(v) && v >= 0 ? v : 0.02;
         })(),
         min_pool_liquidity_usd: (() => {
             const el = document.getElementById("cfgMinPoolLiquidity");
             const v = el ? parseFloat(el.value) : _userMinPoolLiquidityUsd;
             return Number.isFinite(v) && v >= 0 ? v : 5000;
+        })(),
+        low_fee_v3_only: (() => {
+            const el = document.getElementById("cfgLowFeeV3Only");
+            return el ? Boolean(el.checked) : true;
         })(),
         slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
         max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),

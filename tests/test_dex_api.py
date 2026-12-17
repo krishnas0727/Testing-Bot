@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.20", index_html)
+        self.assertIn("app.js?v=4.21", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1647,9 +1647,10 @@ class DEXApiTests(unittest.TestCase):
         import app as app_mod
 
         uid = 2
+        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.02, places=4)
         self.assertAlmostEqual(config.compute_required_net_profit_usdt(5.0, trading_mode="LIVE"), 0.005, places=6)
-        self.assertAlmostEqual(config.compute_required_net_profit_usdt(50.0, trading_mode="LIVE"), 0.025, places=6)
-        self.assertAlmostEqual(config.compute_required_net_profit_usdt(100.0, trading_mode="LIVE"), 0.050, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(50.0, trading_mode="LIVE"), 0.010, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(100.0, trading_mode="LIVE"), 0.020, places=6)
 
         # Save min_net_profit_pct via POST /api/settings and confirm GET persistence
         res_post = self.client.post("/api/settings", json={"trade_amount": 50.0, "min_profit": 0.005, "min_net_profit_pct": 0.05})
@@ -1834,6 +1835,107 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("checked", html_body[html_body.index('id="chkHideIlliquidPools"'):html_body.index('id="chkHideIlliquidPools"') + 120])
         self.assertIn('id="cfgMinPoolLiquidity"', html_body)
         self.assertIn("toggleHideIlliquidPools", js_body)
+
+    def test_low_fee_v3_only_scanner_and_auto_trader_filter(self):
+        """LOW_FEE_V3_ONLY excludes *_V2 DEXes from candidate routes, keeps V3 low-fee spreads (~0.10%-0.15%), and persists toggle in settings/UI."""
+        import app as app_mod
+        import arbitrage as arb_mod
+
+        uid = 2
+        self.assertTrue(config.LOW_FEE_V3_ONLY)
+        self.assertTrue(config.get_low_fee_v3_only())
+        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.02, places=4)
+
+        # 1. Settings persistence for low_fee_v3_only
+        res_off = self.client.post("/api/settings", json={"low_fee_v3_only": False})
+        self.assertEqual(res_off.status_code, 200)
+        self.assertFalse(self.client.get("/api/settings").get_json()["settings"]["low_fee_v3_only"])
+        res_on = self.client.post("/api/settings", json={"low_fee_v3_only": True})
+        self.assertEqual(res_on.status_code, 200)
+        self.assertTrue(self.client.get("/api/settings").get_json()["settings"]["low_fee_v3_only"])
+
+        # 2. Candidate route scanner excludes *_V2 pools when low_fee_v3_only=True and allows them when False
+        mixed_quotes = {
+            "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 500.0, "quote_reserve": 1_500_000.0, "pool_tvl_usd": 3_000_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3004.5, "base_reserve": 500.0, "quote_reserve": 1_502_250.0, "pool_tvl_usd": 3_004_500.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 3002.0, "base_reserve": 500.0, "quote_reserve": 1_501_000.0, "pool_tvl_usd": 3_002_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 3045.0, "base_reserve": 500.0, "quote_reserve": 1_522_500.0, "pool_tvl_usd": 3_045_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "PancakeSwap_V2": {"dex": "PancakeSwap_V2", "spot_price": 3050.0, "base_reserve": 500.0, "quote_reserve": 1_525_000.0, "pool_tvl_usd": 3_050_000.0, "fee_pct": 0.25, "fee_tier_bps": 2500, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            "DeltaSwap_V2": {"dex": "DeltaSwap_V2", "spot_price": 3060.0, "base_reserve": 500.0, "quote_reserve": 1_530_000.0, "pool_tvl_usd": 3_060_000.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+        }
+        gas_ok = {"gas_price_gwei": 0.02, "gas_cost_usd": 0.008, "l2_gas_cost_usd": 0.008, "is_gas_acceptable": True}
+        database.save_bot_setting("low_fee_v3_only", True, user_id=uid)
+        with patch("arbitrage.get_all_dex_quotes", return_value=mixed_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+             patch("arbitrage.is_v3_execution_ready", return_value=True):
+            mkt_v3 = arb_mod.analyze_market(custom_amount=15.0, chain_id=42161, user_id=uid, symbol="WETH/USDC", trading_mode="LIVE", scan_all_pairs=False)
+            self.assertTrue(all(
+                (not o["buy_dex"].endswith("_V2")) and (not o["sell_dex"].endswith("_V2"))
+                for o in mkt_v3["opportunities"]
+            ))
+            self.assertEqual(mkt_v3["best_route"]["buy_dex"], "Uniswap_V3")
+            self.assertEqual(mkt_v3["best_route"]["sell_dex"], "PancakeSwap_V3")
+
+            database.save_bot_setting("low_fee_v3_only", False, user_id=uid)
+            mkt_all = arb_mod.analyze_market(custom_amount=15.0, chain_id=42161, user_id=uid, symbol="WETH/USDC", trading_mode="LIVE", scan_all_pairs=False)
+            self.assertTrue(any(
+                o["buy_dex"].endswith("_V2") or o["sell_dex"].endswith("_V2")
+                for o in mkt_all["opportunities"]
+            ))
+
+        # 3. Auto-Trader blocks leftover *_V2 route when low_fee_v3_only=True
+        database.save_bot_setting("low_fee_v3_only", True, user_id=uid)
+        database.save_bot_setting("chain_id", 42161, user_id=uid)
+        database.save_bot_setting("auto_trade", True, user_id=uid)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=uid)
+        database.save_bot_setting("emergency_stop", False, user_id=uid)
+        database.save_bot_setting("trade_amount", 15.0, user_id=uid)
+        database.save_bot_setting("wallet_address", "0x" + "1" * 40, user_id=uid)
+        v2_only_mkt = {
+            "chain_id": 42161,
+            "arbitrage_available": True,
+            "is_profitable": True,
+            "token_pair": "WETH/USDC",
+            "best_route": {
+                "chain_id": 42161,
+                "token_pair": "WETH/USDC",
+                "buy_dex": "SushiSwap_V2",
+                "sell_dex": "PancakeSwap_V2",
+                "amount_in": 15.0,
+                "net_profit_usdt": 0.05,
+                "is_profitable": True,
+                "is_illiquid": False,
+                "execution_status": "EXECUTABLE",
+            },
+            "opportunities": [],
+        }
+        funded_wb = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 100.0, "eth": 0.05}
+        with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+             patch("app.get_wallet_balances", return_value=funded_wb), \
+             patch("app.analyze_market", return_value=v2_only_mkt), \
+             patch("app.config.EMERGENCY_STOP", False):
+            cyc = app_mod.run_auto_trader_cycle()
+            self.assertEqual(cyc["executed"], [])
+            self.assertEqual(cyc["skipped"], [(uid, "LOW_FEE_V3_ONLY")])
+        st_v3 = self.client.get("/api/status").get_json()
+        self.assertEqual(st_v3["status_code"], "LOW_FEE_V3_ONLY_FILTER")
+
+        # 4. /api/live-spreads reflects V3-only required spread (~0.11%) and HTML/JS toggle presence
+        app_mod._LIVE_SPREADS_CACHE.clear()
+        with patch("arbitrage.analyze_market", return_value=mkt_v3):
+            ls = self.client.get("/api/live-spreads?amount=15").get_json()
+        self.assertTrue(ls["low_fee_v3_only"])
+        weth_row = next(r for r in ls["rows"] if r["pair"] == "WETH/USDC")
+        self.assertLess(float(weth_row["break_even_pct"]), 0.20)
+        self.assertEqual(weth_row["route"], "Uniswap_V3 -> PancakeSwap_V3")
+
+        html_body = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="cfgLowFeeV3Only"', html_body)
+        self.assertIn("Low-Fee V3 Pools Only (Lower Required Spread)", html_body)
+        self.assertIn("checked", html_body[html_body.index('id="cfgLowFeeV3Only"'):html_body.index('id="cfgLowFeeV3Only"') + 120])
+        self.assertIn("cfgLowFeeV3Only", js_body)
 
 
 if __name__ == "__main__":

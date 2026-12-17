@@ -383,7 +383,7 @@ def compute_required_net_profit_usdt(
                 except (TypeError, ValueError):
                     pass
     if pct is None:
-        pct = float(getattr(config, "MIN_NET_PROFIT_PCT", 0.05))
+        pct = float(getattr(config, "MIN_NET_PROFIT_PCT", 0.02))
 
     min_cfg = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
     live_cfg = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005))
@@ -701,9 +701,21 @@ def _evaluate_single_pair(
     gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
     min_liq_usd = config.get_min_pool_liquidity_usd(user_settings)
 
+    low_fee_v3_only = config.get_low_fee_v3_only(user_settings)
+    chain_v3_count = len(config.CHAIN_REGISTRY.get(chain_id_val, {}).get("v3_protocols") or {})
+    v3_route_quotes = {
+        d: q for d, q in quotes.items()
+        if not config.is_v2_dex_name(d, q, chain_id=chain_id_val)
+    }
+    route_quotes = (
+        v3_route_quotes
+        if (low_fee_v3_only and chain_v3_count >= 2 and len(v3_route_quotes) >= 2)
+        else quotes
+    )
+
     opportunities = []
-    for buy_dex, buy_q in quotes.items():
-        for sell_dex, sell_q in quotes.items():
+    for buy_dex, buy_q in route_quotes.items():
+        for sell_dex, sell_q in route_quotes.items():
             if buy_dex == sell_dex:
                 continue
 
@@ -1486,6 +1498,8 @@ def analyze_market(
 
     use_multi_pair = bool(scan_all_pairs) if scan_all_pairs is not None else (chain_id_val == 42161 and symbol is None)
     v3_ready_flag = 1 if is_v3_execution_ready("Uniswap_V3", chain_id=chain_id_val, user_settings=user_settings) else 0
+    v3_only_flag = 1 if config.get_low_fee_v3_only(user_settings) else 0
+    min_liq_flag = round(config.get_min_pool_liquidity_usd(user_settings), 2)
     if use_multi_pair:
         target_pairs = list(pairs or chain_entry.get("supported_pairs") or chain_info_pairs_fallback(chain_entry)) if False else list(pairs or chain_entry.get("supported_pairs") or chain_entry.get("pairs") or ["WETH/USDC", "WETH/USDT", "USDC/USDT"])
         tri_bridge_pairs = (
@@ -1494,7 +1508,7 @@ def analyze_market(
             else []
         )
         now = time.time()
-        cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{round(trade_amount, 4)}_MULTI_{','.join(target_pairs)}"
+        cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{v3_only_flag}_{min_liq_flag}_{round(trade_amount, 4)}_MULTI_{','.join(target_pairs)}"
         if cache_key in _MARKET_CACHE:
             c_time, c_market = _MARKET_CACHE[cache_key]
             if now - c_time < _MARKET_CACHE_TTL:
@@ -1660,7 +1674,7 @@ def analyze_market(
     base_sym = parts[0] if len(parts) > 0 else "WETH"
     quote_sym = parts[1] if len(parts) > 1 else "USDT"
     now = time.time()
-    cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
+    cache_key = f"{chain_id_val}_{mode}_{v3_ready_flag}_{v3_only_flag}_{min_liq_flag}_{round(trade_amount, 4)}_{base_sym}_{quote_sym}"
     if cache_key in _MARKET_CACHE:
         c_time, c_market = _MARKET_CACHE[cache_key]
         if now - c_time < _MARKET_CACHE_TTL:
