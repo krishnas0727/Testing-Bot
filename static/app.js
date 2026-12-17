@@ -593,7 +593,7 @@ const CLIENT_TOKEN_ADDRESSES = {
     },
     84532: { // Base Sepolia Testnet
         USDC: { address: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", decimals: 6 },
-        USDT: { address: "0x0a1e4ff477ff2099307c87c06eb73cbeec0678eb", decimals: 6 },
+        USDT: { address: "0x0a1E4fF477FF2099307c87c06Eb73CBeec0678Eb", decimals: 6 },
         WETH: { address: "0x4200000000000000000000000000000000000006", decimals: 18 }
     }
 };
@@ -613,10 +613,10 @@ const CLIENT_ROUTER_ADDRESSES = {
         PancakeSwap_V2: "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
         PancakeSwap_V3: "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
         Uniswap_V3: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-        Camelot_V3: "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
+        Camelot_V3: "0x1F721E2E82F6676FCE4eA07A5958cF098D339e18",
         Swapr_V2: "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
         ZyberSwap_V2: "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
-        Arbswap_V2: "0xD01319F4b65b79124549dE409D36F25e04B3e551",
+        Arbswap_V2: "0xD01319f4b65b79124549dE409D36F25e04B3e551",
         ArbiDex_V2: "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
         Elk_V2: "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
         OreoSwap_V2: "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6",
@@ -632,14 +632,14 @@ const CLIENT_ROUTER_ADDRESSES = {
         SushiSwap_V2: "0xeaBcE3E74EF41FB40024a21Cc2ee2F5dDc615791"
     },
     84532: { // Base Sepolia Testnet
-        Uniswap_V2: "0x1662C4Ca803B6d5d42C85d552318b7625038923d"
+        Uniswap_V2: "0x1662c4ca803b6d5D42C85D552318B7625038923d"
     }
 };
 
 const CLIENT_FACTORY_ADDRESSES = {
     8453: {
         Uniswap_V2: "0x8909Dc15e40173Ff4699343b6eB8132c65e18eC6",
-        SushiSwap_V2: "0x71524b4f93c58fcbf659783284e38825f0622859"
+        SushiSwap_V2: "0x71524B4f93c58fcbF659783284E38825f0622859"
     },
     1: {
         Uniswap_V2: "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f",
@@ -649,13 +649,13 @@ const CLIENT_FACTORY_ADDRESSES = {
         Uniswap_V2: "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
         SushiSwap_V2: "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
         PancakeSwap_V2: "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E",
-        Swapr_V2: "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
-        ZyberSwap_V2: "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
-        Arbswap_V2: "0xd394e9cc20f43d2651293756f8d320668e850f1b",
-        ArbiDex_V2: "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
+        Swapr_V2: "0x359F20Ad0F42D75a5077e65F30274cABe6f4F01a",
+        ZyberSwap_V2: "0xaC2ee06A14c52570Ef3B9812Ed240BCe359772e7",
+        Arbswap_V2: "0xd394E9CC20f43d2651293756F8D320668E850F1b",
+        ArbiDex_V2: "0x1C6E968f2E6c9DEC61DB874E28589fd5CE3E1f2c",
         Elk_V2: "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0",
-        OreoSwap_V2: "0x20fafd2b0ba599416d75eb54f48cda9812964f46",
-        DeltaSwap_V2: "0xcb85e1222f715a81b8edaeb73b28182fa37cffa8"
+        OreoSwap_V2: "0x20fAfD2B0Ba599416D75Eb54f48cda9812964f46",
+        DeltaSwap_V2: "0xCb85E1222f715a81b8edaeB73b28182fa37cffA8"
     },
     137: {
         Uniswap_V2: "0x5757371414417b8C6CAad45bAeF941aBc7d3Ab32",
@@ -663,7 +663,7 @@ const CLIENT_FACTORY_ADDRESSES = {
     },
     11155111: {
         Uniswap_V2: "0x7E0987E5b3a30e3f2828572Bb659A548460a3003",
-        SushiSwap_V2: "0x734583F62bB6acE3c9bA9Bd5a53143CA2CE8c55a"
+        SushiSwap_V2: "0x734583f62Bb6ACe3c9bA9bd5A53143CA2Ce8C55A"
     },
     84532: {
         Uniswap_V2: "0xF62c03E08ada871A0bEb309762E260a7a6a880E6"
@@ -690,6 +690,35 @@ const _liveSpreadThresholdByPair = {};
 
 let currentChainEpoch = 0;
 let currentPairEpoch = 0;
+let currentSettingsVersion = 0;
+const _pollAbortControllers = {
+    market: null,
+    liveSpreads: null,
+    status: null,
+    settings: null,
+    unifiedQuote: null,
+};
+
+function _abortPollController(key) {
+    const prev = _pollAbortControllers[key];
+    if (prev) {
+        try { prev.abort(); } catch (_e) {}
+        _pollAbortControllers[key] = null;
+    }
+}
+
+function _newPollController(key) {
+    _abortPollController(key);
+    const ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    _pollAbortControllers[key] = ctrl;
+    return ctrl;
+}
+
+function bumpSettingsVersion(_reason = "") {
+    currentSettingsVersion += 1;
+    Object.keys(_pollAbortControllers).forEach(_abortPollController);
+    return currentSettingsVersion;
+}
 let currentSelectedChainId = parseInt(safeStorage.getItem("userSelectedChainId") || "42161", 10);
 if (isNaN(currentSelectedChainId) || !SUPPORTED_CHAINS[currentSelectedChainId]) currentSelectedChainId = 42161;
 let currentSelectedSymbol = safeStorage.getItem("userSelectedSymbol") || "";
@@ -1807,12 +1836,13 @@ function renderLiveSpreadsTable() {
 async function fetchLiveSpreads(force = false) {
     const tbody = document.getElementById("liveSpreadsTableBody");
     if (!tbody) return;
-    if (isFetchingLiveSpreads) {
-        if (force) _pendingForcedLiveSpreadsRefresh = true;
+    if (isFetchingLiveSpreads && !force) {
         return;
     }
     isFetchingLiveSpreads = true;
     _pendingForcedLiveSpreadsRefresh = false;
+    const thisSettingsVersion = currentSettingsVersion;
+    const controller = _newPollController("liveSpreads");
     const renderErrorRow = (msg) => {
         const safeMsg = String(msg || "Unable to load live spreads").replace(/</g, "&lt;");
         tbody.innerHTML = `<tr><td colspan="7" style="padding:12px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
@@ -1823,14 +1853,17 @@ async function fetchLiveSpreads(force = false) {
         const reqAmt = Math.max(0.01, Number(selectedTradeAmount || 5.0));
         const res = await fetch(`/api/live-spreads?chain_id=42161&amount=${encodeURIComponent(reqAmt.toFixed(2))}`, {
             credentials: "same-origin",
-            cache: "no-store"
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
         });
+        if (thisSettingsVersion !== currentSettingsVersion) return;
         let data = null;
         try {
             data = await res.json();
         } catch (_jsonErr) {
             data = null;
         }
+        if (thisSettingsVersion !== currentSettingsVersion) return;
         if (!res.ok) {
             const errMsg = (data && data.message) ? data.message : (res.status === 401 ? "Session authentication required (sign in to view user-scoped spreads)" : `HTTP ${res.status}`);
             renderErrorRow(errMsg);
@@ -1914,12 +1947,16 @@ async function fetchLiveSpreads(force = false) {
         renderLiveSpreadsTable();
         renderLiveSpreadChart();
     } catch (e) {
+        if (e && e.name === "AbortError") return;
         renderErrorRow(`Network error loading spreads: ${(e && e.message) ? e.message : "Request failed"}`);
     } finally {
-        isFetchingLiveSpreads = false;
-        if (_pendingForcedLiveSpreadsRefresh) {
-            _pendingForcedLiveSpreadsRefresh = false;
-            setTimeout(() => fetchLiveSpreads(false), 0);
+        if (_pollAbortControllers.liveSpreads === controller) {
+            _pollAbortControllers.liveSpreads = null;
+            isFetchingLiveSpreads = false;
+            if (_pendingForcedLiveSpreadsRefresh) {
+                _pendingForcedLiveSpreadsRefresh = false;
+                setTimeout(() => fetchLiveSpreads(false), 0);
+            }
         }
     }
 }
@@ -2451,6 +2488,8 @@ async function fetchMarketData(force = false) {
     isFetchingMarket = true;
     const thisEpoch = currentChainEpoch;
     const thisPairEpoch = currentPairEpoch;
+    const thisSettingsVersion = currentSettingsVersion;
+    const controller = _newPollController("market");
     const thisChainId = currentSelectedChainId;
     const thisPairMode = currentPairMode;
     const thisSymbol = currentSelectedSymbol;
@@ -2478,15 +2517,22 @@ async function fetchMarketData(force = false) {
 
         const qs = params.toString();
         const url = `/api/market?${qs}`;
-        const res = await fetch(url);
+        const res = await fetch(url, {
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+        });
         const json = await res.json();
+        if (thisSettingsVersion !== currentSettingsVersion) {
+            return;
+        }
         AppTime.syncFromPayload(json);
 
         // Strict Race Condition & Epoch Guard:
         if (
             thisEpoch !== currentChainEpoch ||
             thisChainId !== currentSelectedChainId ||
-            thisPairEpoch !== currentPairEpoch
+            thisPairEpoch !== currentPairEpoch ||
+            thisSettingsVersion !== currentSettingsVersion
         ) {
             return;
         }
@@ -2549,6 +2595,7 @@ async function fetchMarketData(force = false) {
         maybeAutoExecute(json);
 
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         console.warn("[DEX Polling Error]:", err);
         const rpcBadge = document.getElementById("rpcStatusText");
         if (rpcBadge) rpcBadge.innerText = "RPC Unavailable / Polling Error";
@@ -2557,7 +2604,10 @@ async function fetchMarketData(force = false) {
             updateDashboardUI({ success: false, data: { arbitrage_available: false, best_route: null } });
         }
     } finally {
-        isFetchingMarket = false;
+        if (_pollAbortControllers.market === controller) {
+            _pollAbortControllers.market = null;
+            isFetchingMarket = false;
+        }
     }
 }
 
@@ -2736,7 +2786,9 @@ function updateDashboardUI(payload) {
     setText("kpiGasSpent", `$${gasSpent.toFixed(4)}`);
     setText("kpiTreasuryAllocated", `$${treasAlloc.toFixed(4)}`);
 
-    let engineStatusText = payload.execution_status || "SCANNING POOLS";
+    const bestOppObjPre = payload.data?.best_route || payload.best_route || null;
+    const activeDiagQuoteSym = getActiveQuoteCurrency(bestOppObjPre || { token_pair: payload.symbol });
+    let engineStatusText = formatStatusWithQuoteCurrency(payload.execution_status || "SCANNING POOLS", activeDiagQuoteSym);
     let statusTitle = engineStatusText;
     let statusSubtitle = "Scanning Liquidity Pools";
 
@@ -2843,7 +2895,8 @@ function updateDashboardUI(payload) {
     }
     if (oppDiagBox && oppDiagBadge && oppDiagReason) {
         oppDiagBox.style.display = "block";
-        const lastReason = payload.last_skip_reason || (payload.last_execution_result && payload.last_execution_result.skip_reason) || "";
+        const rawLastReason = payload.last_skip_reason || (payload.last_execution_result && payload.last_execution_result.skip_reason) || "";
+        const lastReason = formatStatusWithQuoteCurrency(rawLastReason, activeDiagQuoteSym);
         if (statusTitle.includes("INSUFFICIENT BALANCE")) {
             oppDiagBadge.className = "badge badge-red";
             oppDiagBadge.innerText = "INSUFFICIENT BALANCE";
@@ -3170,6 +3223,16 @@ function getActiveQuoteCurrency(routeObj) {
     return pairStr.includes("/") ? pairStr.split("/")[1].trim() : "USDT";
 }
 
+function formatStatusWithQuoteCurrency(text, quoteSym) {
+    const raw = String(text || "");
+    const q = String(quoteSym || "").trim();
+    if (!raw || !q || q === "USDT") return raw;
+    return raw
+        .replace(/(\bNet:\s*[-+]?\$[0-9.]+\s*)USDT\b/gi, `$1${q}`)
+        .replace(/(\bbelow minimum\s*\(\s*\$[0-9.]+\s*)USDT(\s*\))/gi, `$1${q}$2`)
+        .replace(/(\bNet\s*[-+]?\$[0-9.]+\s*<\s*Min\s*\$[0-9.]+\s*)USDT\b/gi, `$1${q}`);
+}
+
 function formatDexProtocolFeesLabel(buyFeePct, sellFeePct, isV3Route = false) {
     const b = Number(buyFeePct);
     const s = Number(sellFeePct);
@@ -3224,29 +3287,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
             netProfEl.innerText = isStale ? "Quote stale" : "Quote unavailable";
             netProfEl.style.color = "var(--text-muted)";
         }
-        const activeSlipPct = Number(bestRoute.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
-    const slippageBufferUsdt = Number((grossOut * (activeSlipPct / 100.0)).toFixed(6));
-    const displayedPair = activePair || currentSelectedSymbol || "WETH/USDT";
-    const displayedRouteLabel = `${displayedPair} • ${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`;
-    _latestExecutionPlanState = {
-        pair: displayedPair,
-        buy_dex: String(bestRoute.buy_dex || ""),
-        sell_dex: String(bestRoute.sell_dex || ""),
-        amount_usdt: amt,
-        gross_return_usdt: grossOut,
-        gross_profit_usdt: grossOut - amt,
-        gas_cost_usdt: gasCost,
-        dex_fees_usdt: dexFeesVal,
-        slippage_pct: activeSlipPct,
-        slippage_buffer_usdt: slippageBufferUsdt,
-        net_profit_usdt: netProf,
-        net_profit_percent: netPct,
-        quote_sym: quoteSym,
-        route_label: displayedRouteLabel,
-        best_route: { ...bestRoute, amount_in: amt, gross_return_usdt: grossOut, gas_cost_usdt: gasCost, net_profit_usdt: netProf, slippage_pct: activeSlipPct },
-    };
-
-    const planBadge = document.getElementById("arbPlanBadge");
+        const planBadge = document.getElementById("arbPlanBadge");
         if (planBadge) {
             planBadge.innerText = isStale ? "QUOTE STALE" : "QUOTE UNAVAILABLE";
             planBadge.className = "badge badge-yellow";
@@ -3299,7 +3340,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         netProfEl.style.color = netProf > 0 ? "var(--profit-color)" : (netProf < 0 ? "var(--loss-color)" : "var(--text-muted)");
     }
 
-    const activeSlipPct = Number(bestRoute.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
+    const activeSlipPct = Number(bestRoute?.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
     const slippageBufferUsdt = Number((grossOut * (activeSlipPct / 100.0)).toFixed(6));
     const displayedPair = activePair || currentSelectedSymbol || "WETH/USDT";
     const displayedRouteLabel = `${displayedPair} • ${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`;
@@ -3344,6 +3385,8 @@ async function fetchUnifiedArbitrageQuote(force = false) {
     isFetchingUnifiedQuote = true;
     const thisEpoch = currentChainEpoch;
     const thisPairEpoch = currentPairEpoch;
+    const thisSettingsVersion = currentSettingsVersion;
+    const controller = _newPollController("unifiedQuote");
     const thisChainId = currentSelectedChainId;
     try {
         const params = new URLSearchParams();
@@ -3359,9 +3402,12 @@ async function fetchUnifiedArbitrageQuote(force = false) {
                 params.set("sell_dex", currentSelectedRoute.sell_dex);
             }
         }
-        const res = await fetch(`/api/arbitrage/quote?${params.toString()}`, { cache: "no-store" });
+        const res = await fetch(`/api/arbitrage/quote?${params.toString()}`, {
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+        });
         const q = await res.json();
-        if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId || thisPairEpoch !== currentPairEpoch) {
+        if (thisEpoch !== currentChainEpoch || thisChainId !== currentSelectedChainId || thisPairEpoch !== currentPairEpoch || thisSettingsVersion !== currentSettingsVersion) {
             return null;
         }
         if (!q || !q.success || !q.best_route) return null;
@@ -3389,9 +3435,13 @@ async function fetchUnifiedArbitrageQuote(force = false) {
         });
         return q;
     } catch (e) {
+        if (e && e.name === "AbortError") return null;
         return null;
     } finally {
-        isFetchingUnifiedQuote = false;
+        if (_pollAbortControllers.unifiedQuote === controller) {
+            _pollAbortControllers.unifiedQuote = null;
+            isFetchingUnifiedQuote = false;
+        }
     }
 }
 
@@ -3440,21 +3490,53 @@ function updateExecutionPlanForAmount(amount) {
 }
 
 let _settingsSyncTimer = null;
-function persistUserSettingsPatch(patch, debounceMs = 250) {
-    if (!currentAuthUser || !patch || typeof patch !== "object") return;
+function persistUserSettingsPatch(patch, debounceMs = 250, onSynced = null) {
+    const syncVer = bumpSettingsVersion("settings_patch");
+    if (!currentAuthUser || !patch || typeof patch !== "object") {
+        if (typeof onSynced === "function") onSynced(syncVer, null);
+        return;
+    }
     const send = () => {
         fetch("/api/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(patch),
-        }).catch(() => { /* non-fatal background sync */ });
+        })
+            .then(res => res.json().catch(() => null))
+            .then(json => {
+                if (syncVer !== currentSettingsVersion) return;
+                if (json && json.success && json.settings) {
+                    if (json.settings.trade_amount && Number(json.settings.trade_amount) > 0) {
+                        selectedTradeAmount = Number(json.settings.trade_amount);
+                        safeStorage.setItem("customTradeAmount", String(selectedTradeAmount));
+                    }
+                }
+                if (typeof onSynced === "function") onSynced(syncVer, json);
+            })
+            .catch(() => {
+                if (syncVer === currentSettingsVersion && typeof onSynced === "function") {
+                    onSynced(syncVer, null);
+                }
+            });
     };
     if (debounceMs <= 0) {
+        if (_settingsSyncTimer) {
+            clearTimeout(_settingsSyncTimer);
+            _settingsSyncTimer = null;
+        }
         send();
         return;
     }
     if (_settingsSyncTimer) clearTimeout(_settingsSyncTimer);
     _settingsSyncTimer = setTimeout(send, debounceMs);
+}
+
+function _refreshQuotesAfterSettingsSync() {
+    fetchUnifiedArbitrageQuote(true);
+    if (typeof fetchLiveSpreads === "function") fetchLiveSpreads(true);
+    fetchMarketData(true);
+    if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
+    if (typeof fetchAutoTradeStatus === "function") fetchAutoTradeStatus();
 }
 
 function selectTradeSize(amount) {
@@ -3474,11 +3556,8 @@ function selectTradeSize(amount) {
     if (cfgAmt) cfgAmt.value = amount;
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${Number(amount).toFixed(2)} ${quoteSym}`;
-    persistUserSettingsPatch({ trade_amount: Number(amount) }, 150);
     updateExecutionPlanForAmount(amount);
-    fetchUnifiedArbitrageQuote(true);
-    fetchMarketData(true);
-    fetchMultiPairData(true);
+    persistUserSettingsPatch({ trade_amount: Number(amount) }, 150, _refreshQuotesAfterSettingsSync);
 }
 
 function selectMaxSafeSize() {
@@ -3501,13 +3580,12 @@ function selectMaxSafeSize() {
     });
     const inp = document.getElementById("customTradeInput");
     if (inp) inp.value = selectedTradeAmount.toFixed(4);
+    const cfgAmt = document.getElementById("cfgTradeAmount");
+    if (cfgAmt) cfgAmt.value = selectedTradeAmount.toFixed(4);
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${selectedTradeAmount.toFixed(4)} ${quoteSym}`;
-    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150);
     updateExecutionPlanForAmount(selectedTradeAmount);
-    fetchUnifiedArbitrageQuote(true);
-    fetchMarketData(true);
-    fetchMultiPairData(true);
+    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150, _refreshQuotesAfterSettingsSync);
     playTerminalSound("test");
     showToast(`Set trade size to max safe balance (95%): $${selectedTradeAmount.toFixed(4)} ${quoteSym}`, "success");
 }
@@ -3535,13 +3613,12 @@ function selectSizingPercentage(pct) {
 
     const inp = document.getElementById("customTradeInput");
     if (inp) inp.value = selectedTradeAmount.toFixed(4);
+    const cfgAmt = document.getElementById("cfgTradeAmount");
+    if (cfgAmt) cfgAmt.value = selectedTradeAmount.toFixed(4);
     const dashLbl = document.getElementById("dashSizingLabel");
     if (dashLbl) dashLbl.innerText = `$${selectedTradeAmount.toFixed(4)} ${quoteSym} (${pct}%)`;
-    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150);
     updateExecutionPlanForAmount(selectedTradeAmount);
-    fetchUnifiedArbitrageQuote(true);
-    fetchMarketData(true);
-    fetchMultiPairData(true);
+    persistUserSettingsPatch({ trade_amount: selectedTradeAmount }, 150, _refreshQuotesAfterSettingsSync);
     playTerminalSound("test");
     showToast(`Set trade size to ${pct}%: $${selectedTradeAmount.toFixed(4)} ${quoteSym}`, "success");
 }
@@ -3554,6 +3631,8 @@ function onCustomAmountChange() {
         if (val > 0) {
             selectedTradeAmount = val;
             safeStorage.setItem("customTradeAmount", val);
+            const cfgAmt = document.getElementById("cfgTradeAmount");
+            if (cfgAmt) cfgAmt.value = val;
         }
         document.querySelectorAll(".size-btn").forEach(btn => {
             const btnVal = parseFloat(btn.innerText.replace("$", ""));
@@ -3562,13 +3641,15 @@ function onCustomAmountChange() {
         const quoteSym = getActiveQuoteCurrency(latestMarketData?.best_route);
         const dashLbl = document.getElementById("dashSizingLabel");
         if (dashLbl) dashLbl.innerText = `$${val.toFixed(2)} ${quoteSym}`;
+        bumpSettingsVersion("custom_trade_amount");
         updateExecutionPlanForAmount(val || selectedTradeAmount);
         if (customAmountDebounceTimer) clearTimeout(customAmountDebounceTimer);
         customAmountDebounceTimer = setTimeout(() => {
-            if (val > 0) persistUserSettingsPatch({ trade_amount: val }, 0);
-            fetchUnifiedArbitrageQuote(true);
-            fetchMarketData(true);
-            fetchMultiPairData(true);
+            if (val > 0) {
+                persistUserSettingsPatch({ trade_amount: val }, 0, _refreshQuotesAfterSettingsSync);
+            } else {
+                _refreshQuotesAfterSettingsSync();
+            }
         }, 250);
     }
 }
@@ -4110,12 +4191,17 @@ function updateAutoTradeHeaderReason(autoStatus) {
             autoBadge.className = "badge badge-green";
         }
     }
-    const minTag = `Min Net: $${minThresh.toFixed(4)}`;
-    const baseTxt = rawReason || code;
+    const hdrQuoteSym = String(
+        autoStatus.quote_symbol
+        || getActiveQuoteCurrency({ token_pair: autoStatus.symbol || currentSelectedSymbol })
+    );
+    const minTag = `Min Net: $${minThresh.toFixed(4)} ${hdrQuoteSym}`;
+    const formattedRawReason = formatStatusWithQuoteCurrency(rawReason, hdrQuoteSym);
+    const baseTxt = formattedRawReason || code;
     const displayTxt = baseTxt ? (baseTxt.includes("Min ") ? baseTxt : `${baseTxt} · ${minTag}`) : minTag;
     if (displayTxt) {
         reasonEl.innerText = displayTxt;
-        reasonEl.title = rawReason ? `${code}: ${rawReason} (${minTag})` : `${code} (${minTag})`;
+        reasonEl.title = formattedRawReason ? `${code}: ${formattedRawReason} (${minTag})` : `${code} (${minTag})`;
         reasonEl.style.display = "inline-block";
         reasonEl.style.color = (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE")
             ? "#f87171"
@@ -4127,20 +4213,32 @@ function updateAutoTradeHeaderReason(autoStatus) {
 }
 
 async function fetchAutoTradeStatus() {
+    const thisSettingsVersion = currentSettingsVersion;
+    const controller = _newPollController("status");
     try {
         const res = await fetch(`/api/status?chain_id=${encodeURIComponent(currentSelectedChainId || 42161)}`, {
             credentials: "same-origin",
             cache: "no-store",
+            signal: controller ? controller.signal : undefined,
         });
         const json = await res.json();
+        if (thisSettingsVersion !== currentSettingsVersion) return;
         if (json && json.success) {
             updateAutoTradeHeaderReason(json);
         }
-    } catch (_e) { /* non-fatal status poll */ }
+    } catch (e) {
+        if (e && e.name === "AbortError") return;
+        /* non-fatal status poll */
+    } finally {
+        if (_pollAbortControllers.status === controller) {
+            _pollAbortControllers.status = null;
+        }
+    }
 }
 
 async function quickToggleAutoTrade(enabled) {
     const toggleEl = document.getElementById("headerAutoTradeToggle");
+    bumpSettingsVersion("auto_trade_toggle");
     try {
         const res = await fetch("/api/auto-trade", {
             method: "POST",
@@ -4278,9 +4376,15 @@ function updateEmergencyStopUI(isActive) {
 // ============================================================
 
 async function loadSettings() {
+    const thisSettingsVersion = currentSettingsVersion;
+    const controller = _newPollController("settings");
     try {
-        const res = await fetch("/api/settings");
+        const res = await fetch("/api/settings", {
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+        });
         const json = await res.json();
+        if (thisSettingsVersion !== currentSettingsVersion) return;
         if (!json.success || !json.settings) return;
         const s = json.settings;
 
@@ -4396,7 +4500,12 @@ async function loadSettings() {
         updateApiTokenUI();
         updateLiveArmedUI(Boolean(s.live_trading_armed), s.trading_mode, Boolean(s.emergency_stop));
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         console.warn("Settings load error:", err);
+    } finally {
+        if (_pollAbortControllers.settings === controller) {
+            _pollAbortControllers.settings = null;
+        }
     }
 }
 
@@ -4620,16 +4729,20 @@ async function saveSettings(event) {
         return;
     }
 
+    const slippageValRaw = parseFloat(document.getElementById("cfgSlippage")?.value ?? "");
+    const priceImpactValRaw = parseFloat(document.getElementById("cfgPriceImpact")?.value ?? "");
+    const tradeAmountValRaw = parseFloat(document.getElementById("cfgTradeAmount")?.value ?? "");
+    const minProfitValRaw = parseFloat(document.getElementById("cfgMinProfit")?.value ?? "");
     const payload = {
-        chain_id: parseInt(document.getElementById("cfgChainId")?.value || "42161", 10),
-        trading_mode: document.getElementById("cfgTradingMode").value,
-        rpc_url: document.getElementById("cfgRpcUrl").value,
-        wallet_address: document.getElementById("cfgWalletAddress").value,
-        contract_address: document.getElementById("cfgContractAddress").value,
+        chain_id: parseInt(document.getElementById("cfgChainId")?.value || String(currentSelectedChainId || 42161), 10),
+        trading_mode: document.getElementById("cfgTradingMode")?.value || "MOCK",
+        rpc_url: document.getElementById("cfgRpcUrl")?.value || "",
+        wallet_address: document.getElementById("cfgWalletAddress")?.value || "",
+        contract_address: document.getElementById("cfgContractAddress")?.value || "",
         uniswap_v3_adapter_address: (document.getElementById("cfgUniswapV3AdapterAddress")?.value || "").trim(),
         pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
-        trade_amount: parseFloat(document.getElementById("cfgTradeAmount").value),
-        min_profit: parseFloat(document.getElementById("cfgMinProfit").value),
+        trade_amount: Number.isFinite(tradeAmountValRaw) ? tradeAmountValRaw : Number(selectedTradeAmount || 5.0),
+        min_profit: Number.isFinite(minProfitValRaw) ? minProfitValRaw : Number(_userMinProfitUsdt || 0.005),
         min_net_profit_pct: (() => {
             const el = document.getElementById("cfgMinNetProfitPct");
             const v = el ? parseFloat(el.value) : _userMinNetProfitPct;
@@ -4644,8 +4757,8 @@ async function saveSettings(event) {
             const el = document.getElementById("cfgLowFeeV3Only");
             return el ? Boolean(el.checked) : true;
         })(),
-        slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
-        max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),
+        slippage_pct: Number.isFinite(slippageValRaw) ? slippageValRaw : Number(getActiveSlippagePct() || 0.5),
+        max_price_impact_pct: Number.isFinite(priceImpactValRaw) ? priceImpactValRaw : 2.0,
         max_gas_price_gwei: gasCeilingVal,
     };
     const maxTradeEl = document.getElementById("cfgMaxTradeAmount");
@@ -4663,20 +4776,57 @@ async function saveSettings(event) {
     }
 
     try {
+        const saveSettingsVer = bumpSettingsVersion("save_settings");
         const res = await fetch("/api/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
         });
-        const json = await res.json();
-        if (json.success) {
+        const json = await res.json().catch(() => null);
+        if (json && json.success) {
+            const s = (json?.settings && typeof json.settings === "object") ? json.settings : (json || payload);
+            if (saveSettingsVer === currentSettingsVersion) {
+                if (s?.trade_amount !== undefined && Number(s.trade_amount) > 0) {
+                    selectedTradeAmount = Number(s.trade_amount);
+                    safeStorage.setItem("customTradeAmount", String(selectedTradeAmount));
+                    const customInp = document.getElementById("customTradeInput");
+                    if (customInp) customInp.value = selectedTradeAmount;
+                    const cfgAmt = document.getElementById("cfgTradeAmount");
+                    if (cfgAmt) cfgAmt.value = selectedTradeAmount;
+                    const dashLbl = document.getElementById("dashSizingLabel");
+                    if (dashLbl) {
+                        const qSym = getActiveQuoteCurrency(latestMarketData?.best_route);
+                        dashLbl.innerText = `$${selectedTradeAmount.toFixed(2)} ${qSym}`;
+                    }
+                    document.querySelectorAll(".size-btn").forEach(btn => {
+                        const btnVal = parseFloat(btn.innerText.replace("$", ""));
+                        btn.classList.toggle("active", Math.abs(btnVal - selectedTradeAmount) < 0.0001);
+                    });
+                }
+                const savedSlip = Number(s?.slippage_pct ?? payload?.slippage_pct);
+                if (Number.isFinite(savedSlip) && savedSlip > 0) {
+                    safeStorage.setItem("userSlippagePct", String(savedSlip));
+                    const slipLbl = document.getElementById("dashSlippageLabel");
+                    if (slipLbl) slipLbl.innerText = `${savedSlip}% ${savedSlip <= 0.5 ? "(Safe)" : "(Aggressive)"}`;
+                }
+                if (s?.min_profit !== undefined && Number.isFinite(Number(s.min_profit))) {
+                    _userMinProfitUsdt = Number(s.min_profit);
+                }
+                if (s?.min_net_profit_pct !== undefined && Number.isFinite(Number(s.min_net_profit_pct))) {
+                    _userMinNetProfitPct = Number(s.min_net_profit_pct);
+                }
+                if (s?.min_pool_liquidity_usd !== undefined && Number.isFinite(Number(s.min_pool_liquidity_usd))) {
+                    _userMinPoolLiquidityUsd = Number(s.min_pool_liquidity_usd);
+                }
+                updateExecutionPlanForAmount(selectedTradeAmount);
+            }
             showToast("DEX settings saved successfully!", "success");
             const pkField = document.getElementById("cfgPrivateKey");
             if (pkField) pkField.value = "";
-            fetchMarketData();
-            if (typeof loadSettings === "function") loadSettings();
+            if (typeof loadSettings === "function") await loadSettings();
+            _refreshQuotesAfterSettingsSync();
         } else {
-            showToast("Error: " + json.message, "error");
+            showToast("Error: " + (json?.message || `HTTP ${res.status}`), "error");
         }
     } catch (err) {
         showToast("Settings save error: " + err, "error");
@@ -6520,6 +6670,7 @@ async function quickSwitchPair(pair, buyDex = "", sellDex = "") {
     const rawPair = String(pair || "").trim();
     if (!rawPair) return;
     currentPairEpoch++;
+    bumpSettingsVersion("pair_switch");
     const thisPairEpoch = currentPairEpoch;
     const isAuto = rawPair.toUpperCase() === "AUTO";
 
@@ -6643,7 +6794,7 @@ async function executeMockPipelineTrade(route, targetChainInfo) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
                 trade_amount: tradeAmt,
-                wallet_address: metamaskAccount || "0x9cb6b2c1205a16ba947b783ed99569234decfcc0",
+                wallet_address: metamaskAccount || "0x9cB6b2C1205A16Ba947b783Ed99569234DeCfCc0",
                 chain_id: currentSelectedChainId,
                 symbol: route?.token_pair || (currentPairMode === "auto" ? "AUTO" : currentSelectedSymbol),
                 buy_dex: route?.buy_dex || currentSelectedRoute?.buy_dex || "",
@@ -6658,6 +6809,17 @@ async function executeMockPipelineTrade(route, targetChainInfo) {
     } catch (err) {
         showToast("Execution error: " + err, "error");
     }
+}
+
+function toChecksumAddress(addr) {
+    const raw = String(addr || "").trim();
+    if (!raw || !/^0x[a-fA-F0-9]{40}$/.test(raw)) return raw;
+    if (typeof ethers !== "undefined" && typeof ethers.getAddress === "function") {
+        try {
+            return ethers.getAddress(raw.toLowerCase());
+        } catch (_e) {}
+    }
+    return raw;
 }
 
 async function executeMetaMaskOnChainTrade(options = {}) {
@@ -7043,7 +7205,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             }
         }
 
-        const arbContractAddr = dexContractAddress || "";
+        const arbContractAddr = toChecksumAddress(dexContractAddress || "");
         const isArbContractConfigured = Boolean(
             arbContractAddr &&
             arbContractAddr.startsWith("0x") &&
@@ -7073,16 +7235,19 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             showToast("V3 route is QUOTE_ONLY until V3ToV2RouterAdapter is configured.", "warning");
             return;
         }
-        const routerBuyAddress = routers[buyDexName] || routerAddress;
-        const routerSellAddress = routers[sellDexName];
+        const routerBuyAddress = toChecksumAddress(routers[buyDexName] || routerAddress);
+        const routerSellAddress = toChecksumAddress(routers[sellDexName]);
 
         const buyRouterType = resolveClientRouterType(buyDexName, route);
         const sellRouterType = resolveClientRouterType(sellDexName, route);
         const isV3Exec = buyRouterType !== 0 || sellRouterType !== 0;
         const zeroAddr = "0x0000000000000000000000000000000000000000";
         const quoterMap = CLIENT_V3_QUOTERS[targetChainId] || {};
-        const quoterBuyAddress = buyRouterType !== 0 ? (quoterMap[buyDexName] || zeroAddr) : zeroAddr;
-        const quoterSellAddress = sellRouterType !== 0 ? (quoterMap[sellDexName] || zeroAddr) : zeroAddr;
+        const quoterBuyAddress = toChecksumAddress(buyRouterType !== 0 ? (quoterMap[buyDexName] || zeroAddr) : zeroAddr);
+        const quoterSellAddress = toChecksumAddress(sellRouterType !== 0 ? (quoterMap[sellDexName] || zeroAddr) : zeroAddr);
+        const tokenInAddr = toChecksumAddress(tokenInMeta.address);
+        const tokenOutAddr = toChecksumAddress(tokenOutMeta.address);
+        const ownerAddr = toChecksumAddress(metamaskAccount);
         const buyFeeTier = Number(route.buy_fee_tier_bps || (buyRouterType === 1 || buyRouterType === 2 ? 500 : 0));
         const sellFeeTier = Number(route.sell_fee_tier_bps || (sellRouterType === 1 || sellRouterType === 2 ? 500 : 0));
 
@@ -7114,7 +7279,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         if (buyRouterType === 0) {
             try {
                 const routerBuyContract = new ethers.Contract(routerBuyAddress, CLIENT_ROUTER_V2_ABI, activeSigner);
-                const amountsOut = await routerBuyContract.getAmountsOut(parsedAmountIn, [tokenInMeta.address, tokenOutMeta.address]);
+                const amountsOut = await routerBuyContract.getAmountsOut(parsedAmountIn, [tokenInAddr, tokenOutAddr]);
                 expectedLeg1Out = amountsOut[1];
             } catch (quoteErr) {
                 console.warn("[MetaMask Trade] getAmountsOut quote failed, using route estimation:", quoteErr);
@@ -7142,8 +7307,8 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         const arbParamsV2 = [
             routerBuyAddress,
             routerSellAddress,
-            tokenInMeta.address,
-            tokenOutMeta.address,
+            tokenInAddr,
+            tokenOutAddr,
             parsedAmountIn,
             minAmountOutLeg1,
             minProfitRaw,
@@ -7154,8 +7319,8 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             routerSellAddress,
             quoterBuyAddress,
             quoterSellAddress,
-            tokenInMeta.address,
-            tokenOutMeta.address,
+            tokenInAddr,
+            tokenOutAddr,
             parsedAmountIn,
             minAmountOutLeg1,
             minProfitRaw,
@@ -7172,8 +7337,8 @@ async function executeMetaMaskOnChainTrade(options = {}) {
 
         // Step 3: Verify and request ERC-20 token approval for DexArbitrage contract (NEVER direct to router)
         showExecModal("Verifying Token Allowance", `Checking ${tokenSymbol} allowance for DexArbitrage contract...`, 2);
-        const tokenContract = new ethers.Contract(tokenInMeta.address, CLIENT_ERC20_ABI, activeSigner);
-        const currentAllowance = await tokenContract.allowance(metamaskAccount, arbContractAddr);
+        const tokenContract = new ethers.Contract(tokenInAddr, CLIENT_ERC20_ABI, activeSigner);
+        const currentAllowance = await tokenContract.allowance(ownerAddr, arbContractAddr);
 
         if (currentAllowance < parsedAmountIn) {
             showExecModal("Approving Token Spending", `Please confirm Token Approval for DexArbitrage contract in MetaMask...`, 2);

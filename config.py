@@ -327,10 +327,10 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "PancakeSwap_V2": "0x8cFe327CEc66d1C090Dd72bd0FF11d690C33a2Eb",
             "PancakeSwap_V3": os.getenv("PANCAKESWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_PANCAKESWAP_V3_ADAPTER", "")) or "0x1b81D678ffb9C0263b24A97847620C99d213eB14",
             "Uniswap_V3": os.getenv("UNISWAP_V3_ADAPTER_ADDRESS", os.getenv("ARB_UNISWAP_V3_ADAPTER", "")) or "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
-            "Camelot_V3": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")) or "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
+            "Camelot_V3": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")) or "0x1F721E2E82F6676FCE4eA07A5958cF098D339e18",
             "Swapr_V2": "0x530476d5583724A89c8841eB6Da76E7Af4C0F17E",
             "ZyberSwap_V2": "0x16e71B13fE6079B4312063F7E81F76d165Ad32Ad",
-            "Arbswap_V2": "0xD01319F4b65b79124549dE409D36F25e04B3e551",
+            "Arbswap_V2": "0xD01319f4b65b79124549dE409D36F25e04B3e551",
             "ArbiDex_V2": "0x7238FB45146BD8FcB2c463Dc119A53494be57Aac",
             "Elk_V2": "0x0A2e5A3Dc2f74E5Bfaf0Bf90685A5A899f379Cb0",
             "OreoSwap_V2": "0x38eEd6a71A4ddA9d7f776946e3cfa4ec43781AE6",
@@ -362,8 +362,8 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "is_dynamic_fee": True,
                 "fee_label": "V3 DYNAMIC",
                 "quoter_v2": "0x0Fc73040b26E9bC8514fA028D998E73A254Fa76E",
-                "swap_router": "0x1F721E2E82F6676fce4eA07A5958cF098D339e18",
-                "factory": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
+                "swap_router": "0x1F721E2E82F6676FCE4eA07A5958cF098D339e18",
+                "factory": "0x1a3c9B1d2F0529D97f2afC5136Cc23e58f1FD35B",
                 "fee_tiers": [0],
                 "default_fee_bps": 300,
                 "uses_deadline": True,
@@ -383,14 +383,14 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "Uniswap_V2": "0xf1D7CC64Fb4452F05c498126312eBE29f30Fbcf9",
             "SushiSwap_V2": "0xc35DADB65012eC5796536bD9864eD8773aBc74C4",
             "PancakeSwap_V2": "0x02a84c1b3BBD7401a5f7fa98a384EBC70bB5749E",
-            "Camelot_V3": "0x1a3c9B1D2F0529D97f2AfC5136Cc23e58f1FD35B",
-            "Swapr_V2": "0x359f20ad0f42d75a5077e65f30274cabe6f4f01a",
-            "ZyberSwap_V2": "0xac2ee06a14c52570ef3b9812ed240bce359772e7",
-            "Arbswap_V2": "0xd394e9cc20f43d2651293756f8d320668e850f1b",
-            "ArbiDex_V2": "0x1c6e968f2e6c9dec61db874e28589fd5ce3e1f2c",
+            "Camelot_V3": "0x1a3c9B1d2F0529D97f2afC5136Cc23e58f1FD35B",
+            "Swapr_V2": "0x359F20Ad0F42D75a5077e65F30274cABe6f4F01a",
+            "ZyberSwap_V2": "0xaC2ee06A14c52570Ef3B9812Ed240BCe359772e7",
+            "Arbswap_V2": "0xd394E9CC20f43d2651293756F8D320668E850F1b",
+            "ArbiDex_V2": "0x1C6E968f2E6c9DEC61DB874E28589fd5CE3E1f2c",
             "Elk_V2": "0xA59B2044EAFD15ee4deF138D410d764c9023E1F0",
-            "OreoSwap_V2": "0x20fafd2b0ba599416d75eb54f48cda9812964f46",
-            "DeltaSwap_V2": "0xcb85e1222f715a81b8edaeb73b28182fa37cffa8",
+            "OreoSwap_V2": "0x20fAfD2B0Ba599416D75Eb54f48cda9812964f46",
+            "DeltaSwap_V2": "0xCb85E1222f715a81b8edaeB73b28182fa37cffA8",
         },
         "tokens": TOKENS,
         "pairs": list(PAIRS.keys()),
@@ -876,6 +876,50 @@ def is_valid_ethereum_address(address: Any) -> bool:
         return False
 
 
+def to_checksum_address(address: Any) -> str:
+    """Normalize a non-empty valid EVM address to EIP-55 checksum form."""
+    clean = str(address or "").strip() if address is not None else ""
+    if not clean or not is_valid_ethereum_address(clean):
+        return clean
+    try:
+        from web3 import Web3
+        return Web3.to_checksum_address(clean.lower())
+    except Exception:
+        return clean
+
+
+def _normalize_all_configured_checksums() -> None:
+    """Ensure all configured addresses in CHAIN_REGISTRY and env globals are EIP-55 checksummed."""
+    global WALLET_ADDRESS, ARBITRAGE_CONTRACT_ADDRESS, TREASURY_CONTRACT_ADDRESS
+    WALLET_ADDRESS = to_checksum_address(WALLET_ADDRESS)
+    ARBITRAGE_CONTRACT_ADDRESS = to_checksum_address(ARBITRAGE_CONTRACT_ADDRESS)
+    TREASURY_CONTRACT_ADDRESS = to_checksum_address(TREASURY_CONTRACT_ADDRESS)
+    for _cid, info in CHAIN_REGISTRY.items():
+        if not isinstance(info, dict):
+            continue
+        for key in ("weth", "multicall3", "arbitrage_contract"):
+            if info.get(key):
+                info[key] = to_checksum_address(info[key])
+        for sec in ("routers", "factories"):
+            sec_map = info.get(sec)
+            if isinstance(sec_map, dict):
+                for k, v in list(sec_map.items()):
+                    if v:
+                        sec_map[k] = to_checksum_address(v)
+        tokens_map = info.get("tokens")
+        if isinstance(tokens_map, dict):
+            for _sym, tok in tokens_map.items():
+                if isinstance(tok, dict) and tok.get("address"):
+                    tok["address"] = to_checksum_address(tok["address"])
+        v3_map = info.get("v3_protocols")
+        if isinstance(v3_map, dict):
+            for _proto, pcfg in v3_map.items():
+                if isinstance(pcfg, dict):
+                    for fk in ("quoter_v2", "swap_router", "factory", "adapter_address"):
+                        if pcfg.get(fk):
+                            pcfg[fk] = to_checksum_address(pcfg[fk])
+
+
 def validate_chain_dex_routers(
     chain_id: Optional[int] = None,
     routers: Optional[Dict[str, str]] = None,
@@ -988,10 +1032,10 @@ def resolve_v3_adapter_address(dex_name: str, chain_id: Optional[int] = None) ->
     env_key = str(cfg.get("adapter_env") or "").strip()
     if env_key and env_key in os.environ:
         env_val = str(os.environ.get(env_key) or "").strip()
-        return env_val if is_valid_ethereum_address(env_val) else ""
+        return to_checksum_address(env_val) if is_valid_ethereum_address(env_val) else ""
     addr = str(cfg.get("adapter_address") or "").strip()
     if addr and is_valid_ethereum_address(addr):
-        return addr
+        return to_checksum_address(addr)
     return ""
 
 
@@ -1036,10 +1080,10 @@ def resolve_v3_execution_router(
     cfg = get_v3_protocol_config(str(dex_name), chain_id=chain_id) or {}
     swap_router = str(cfg.get("swap_router") or "").strip()
     if swap_router and is_valid_ethereum_address(swap_router):
-        return swap_router
+        return to_checksum_address(swap_router)
     cid = int(chain_id if chain_id is not None else CHAIN_ID)
     router = str(CHAIN_REGISTRY.get(cid, {}).get("routers", {}).get(dex_name) or "").strip()
-    return router if is_valid_ethereum_address(router) else ""
+    return to_checksum_address(router) if is_valid_ethereum_address(router) else ""
 
 
 def resolve_chain_arbitrage_contract(
@@ -1053,21 +1097,21 @@ def resolve_chain_arbitrage_contract(
         if isinstance(cmap, dict):
             c_addr = str(cmap.get(str(cid)) or cmap.get(cid) or "").strip()
             if is_valid_ethereum_address(c_addr):
-                return c_addr
+                return to_checksum_address(c_addr)
         u_cid = user_settings.get("chain_id")
         if u_cid is None or int(u_cid) == cid:
             u_addr = str(user_settings.get("contract_address") or "").strip()
             if is_valid_ethereum_address(u_addr):
-                return u_addr
+                return to_checksum_address(u_addr)
     reg_addr = str(CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
     if is_valid_ethereum_address(reg_addr):
-        return reg_addr
+        return to_checksum_address(reg_addr)
     if cid == 42161:
         env_arb = str(os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", os.getenv("ARB_ARBITRAGE_CONTRACT", "")) or "").strip()
         if is_valid_ethereum_address(env_arb):
-            return env_arb
+            return to_checksum_address(env_arb)
     env_global = str(ARBITRAGE_CONTRACT_ADDRESS or os.getenv("ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
-    return env_global if is_valid_ethereum_address(env_global) else ""
+    return to_checksum_address(env_global) if is_valid_ethereum_address(env_global) else ""
 
 
 def is_v3_adapter_configured(dex_name: Any, chain_id: Optional[Any] = None) -> bool:
@@ -1127,7 +1171,8 @@ def validate_config():
         if dex not in DEX_ROUTERS:
             raise RuntimeError(f"Router address not configured for DEX: {dex}")
 
-    # Startup inspection of all registered chain DEX routers
+    # Startup normalization & inspection of all registered chain DEX routers
+    _normalize_all_configured_checksums()
     validate_all_chain_configurations()
 
     # Enforce router uniqueness in active chain if LIVE

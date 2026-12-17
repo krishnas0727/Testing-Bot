@@ -252,6 +252,16 @@ def _resolve_tokens(plan: Dict[str, Any], chain_id: Optional[int] = None):
     return base_sym, quote_sym, reg[base_sym], reg[quote_sym]
 
 
+def _to_checksum(address: Any) -> str:
+    """Convert a non-empty valid EVM address string to strict EIP-55 checksum form."""
+    clean = str(address or "").strip() if address is not None else ""
+    if not clean:
+        return ""
+    if not config.is_valid_ethereum_address(clean):
+        return clean
+    return Web3.to_checksum_address(clean.lower())
+
+
 def _resolve_contract_address(
     plan: Optional[Dict[str, Any]] = None,
     chain_id: Optional[int] = None,
@@ -260,9 +270,9 @@ def _resolve_contract_address(
 ) -> str:
     """Resolve contract address from explicit param, plan, user per-chain settings, or config."""
     if contract_address and config.is_valid_ethereum_address(contract_address):
-        return contract_address.strip()
+        return _to_checksum(contract_address)
     if plan and plan.get("contract_address") and config.is_valid_ethereum_address(str(plan["contract_address"])):
-        return str(plan["contract_address"]).strip()
+        return _to_checksum(str(plan["contract_address"]))
     cid = int(chain_id if chain_id is not None else (plan.get("chain_id") if plan and plan.get("chain_id") is not None else getattr(config, "CHAIN_ID", 42161)))
     uid = user_id if (isinstance(user_id, int) and user_id > 0) else (plan.get("user_id") if plan else None)
     if isinstance(uid, int) and uid > 0:
@@ -271,13 +281,13 @@ def _resolve_contract_address(
             u_settings = load_all_bot_settings(user_id=uid) or {}
             resolved = resolve_user_contract_address(u_settings, cid)
             if resolved:
-                return resolved
+                return _to_checksum(resolved)
         except Exception:
             pass
     cfg_addr = str(_cfg("ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
     if cfg_addr:
-        return cfg_addr
-    return str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or "").strip()
+        return _to_checksum(cfg_addr)
+    return _to_checksum(str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or ""))
 
 
 def _check_contract_supports_v3(arb, is_v3_params: bool, buy_dex: str, sell_dex: str, cid: int) -> Optional[str]:
@@ -341,10 +351,10 @@ def _build_arb_params_tuple(
 
     if str(quote_sym).upper() == "WETH":
         raise ValueError("Route must start and end in USDC or USDT; WETH wallet funding is not required or permitted.")
-    router_buy = Web3.to_checksum_address(buy_router_raw)
-    router_sell = Web3.to_checksum_address(sell_router_raw)
-    token_in = Web3.to_checksum_address(quote_tok["address"])
-    token_out = Web3.to_checksum_address(base_tok["address"])
+    router_buy = _to_checksum(buy_router_raw)
+    router_sell = _to_checksum(sell_router_raw)
+    token_in = _to_checksum(quote_tok["address"])
+    token_out = _to_checksum(base_tok["address"])
 
     from dex_engine import to_raw_units
     amount_in_f = float(plan["amount_in"])
@@ -380,11 +390,11 @@ def _build_arb_params_tuple(
     is_v3_params = bool(buy_router_type != 0 or sell_router_type != 0)
     zero_addr = "0x0000000000000000000000000000000000000000"
     quoter_buy = (
-        Web3.to_checksum_address((config.get_v3_protocol_config(buy_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
+        _to_checksum((config.get_v3_protocol_config(buy_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
         if buy_router_type != 0 else zero_addr
     )
     quoter_sell = (
-        Web3.to_checksum_address((config.get_v3_protocol_config(sell_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
+        _to_checksum((config.get_v3_protocol_config(sell_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr)
         if sell_router_type != 0 else zero_addr
     )
 
@@ -462,7 +472,7 @@ def build_unsigned_arbitrage_tx(
         return _fail("REQUIRES_DEPLOYED_CONTRACT", f"No DexArbitrage contract address configured for chain {cid}.")
 
     try:
-        contract_addr = Web3.to_checksum_address(contract_addr)
+        contract_addr = _to_checksum(contract_addr)
         params, meta = _build_arb_params_tuple(plan, cid, user_settings=user_settings)
     except ValueError as exc:
         return _fail("TRADE_SKIPPED", str(exc))
@@ -476,7 +486,7 @@ def build_unsigned_arbitrage_tx(
         raw_sender = str(plan.get("wallet_address") or user_settings.get("wallet_address") or "").strip()
         call_tx: Dict[str, Any] = {}
         if config.is_valid_ethereum_address(raw_sender):
-            call_tx["from"] = Web3.to_checksum_address(raw_sender)
+            call_tx["from"] = _to_checksum(raw_sender)
 
         try:
             sim_fn = arb.functions.simulateArbitrageV3(params) if (meta["is_v3_params"] and hasattr(arb.functions, "simulateArbitrageV3") and "Mock" not in type(arb.functions.simulateArbitrage).__name__) else arb.functions.simulateArbitrage(params)
@@ -794,11 +804,11 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
         min_amount_out_leg1 = meta["min_amount_out_leg1"]
         deadline = meta["deadline"]
 
-        arb = w3.eth.contract(address=contract_addr, abi=ARB_ABI)
+        arb = w3.eth.contract(address=_to_checksum(contract_addr), abi=ARB_ABI)
         v3_err = _check_contract_supports_v3(arb, meta["is_v3_params"], buy_dex, sell_dex, cid)
         if v3_err:
             return _fail("V3_ADAPTER_REQUIRED", v3_err)
-        erc = w3.eth.contract(address=token_in, abi=ERC20_MIN_ABI)
+        erc = w3.eth.contract(address=_to_checksum(token_in), abi=ERC20_MIN_ABI)
 
         with _send_lock:
             t["prep"] = _now_ms() - t0

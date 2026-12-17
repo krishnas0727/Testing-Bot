@@ -290,6 +290,34 @@ PENDING_SIGNATURE_LOG_COOLDOWN_SEC = 60.0
 _pending_signature_log_cache: Dict[Tuple[int, int, str, str, str], float] = {}
 
 
+def _resolve_active_quote_token(pair_str: Optional[str], fallback: str = "USDT") -> str:
+    """Return the quote currency symbol (e.g. 'USDC', 'USDT') for a pair string."""
+    s = str(pair_str or "").strip()
+    if "/" in s:
+        quote = s.split("/", 1)[1].strip()
+        if quote:
+            return quote
+    return fallback
+
+
+def _invalidate_market_and_spread_caches(user_id: Optional[int] = None) -> None:
+    """Clear cached market/spread quotes and stale status telemetry after config changes."""
+    try:
+        import arbitrage as _arb_cache_mod
+        _arb_cache_mod._MARKET_CACHE.clear()
+    except Exception:
+        pass
+    try:
+        with _LIVE_SPREADS_CACHE_LOCK:
+            _LIVE_SPREADS_CACHE.clear()
+    except Exception:
+        pass
+    if user_id is not None:
+        existing_det = user_auto_trader_details.get(user_id)
+        if isinstance(existing_det, dict) and existing_det.get("status_code") != "EXECUTING":
+            user_auto_trader_details.pop(user_id, None)
+
+
 def _set_auto_trader_status(
     user_id: int,
     exec_status: str,
@@ -393,6 +421,7 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
     with _auto_trader_start_lock:
         thread_alive = bool(_auto_trader_thread is not None and _auto_trader_thread.is_alive())
 
+    active_sym_val = str(user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDC")) if has_user else str(getattr(config, "SYMBOL", "WETH/USDC"))
     return {
         "auto_trade_enabled": auto_enabled,
         "auto_trader_running": thread_alive,
@@ -400,7 +429,8 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
         "live_trading_armed": is_armed,
         "emergency_stop": is_emerg,
         "chain_id": active_cid,
-        "symbol": str(user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDC")) if has_user else str(getattr(config, "SYMBOL", "WETH/USDC")),
+        "symbol": active_sym_val,
+        "quote_symbol": _resolve_active_quote_token(active_sym_val),
         "status_code": status_code,
         "reason": reason,
         "last_skip_reason": reason if status_code != "FILLED" else "",
@@ -934,11 +964,12 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 np = float(best.get("net_profit_usdt", 0.0))
 
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
+                _scan_quote_sym = _resolve_active_quote_token((best or {}).get("token_pair") or (market or {}).get("token_pair") or symbol_str)
                 _set_auto_trader_status(
                     uid,
-                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f})",
+                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f} {_scan_quote_sym})",
                     "BELOW_MIN_PROFIT_THRESHOLD" if best else "NO_PROFITABLE_SPREAD",
-                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f}" if best else "No profitable cross-DEX spread",
+                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f} {_scan_quote_sym}" if best else "No profitable cross-DEX spread",
                     effective_trade_amount=effective_amt,
                     wallet_stable_balance=wallet_stable_bal,
                     wallet_eth_balance=wallet_eth_bal,
@@ -980,11 +1011,12 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 trading_mode=user_mode,
             )
             if np <= 0 or np < min_prof_req:
+                _loop_quote_sym = _resolve_active_quote_token(best.get("token_pair") or symbol_str)
                 _set_auto_trader_status(
                     uid,
-                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f})",
+                    f"AUTO-TRADING - SCANNING POOLS (BELOW MIN PROFIT: ${np:+.4f} < ${min_prof_req:.4f} {_loop_quote_sym})",
                     "BELOW_MIN_PROFIT_THRESHOLD",
-                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f} USDT",
+                    f"Net ${np:+.4f} < Min ${min_prof_req:.4f} {_loop_quote_sym}",
                     effective_trade_amount=amt,
                     wallet_stable_balance=wallet_stable_bal,
                     wallet_eth_balance=wallet_eth_bal,
@@ -1708,16 +1740,19 @@ def market_api():
                     trading_mode=mode,
                 )
                 if net_p <= 0 or net_p < min_net_req:
+                    _mkt_quote_sym = _resolve_active_quote_token(
+                        best.get("token_pair") or (market.get("symbol") if market else None) or user_settings.get("symbol")
+                    )
                     current_exec_status = (
-                        f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
+                        f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} {_mkt_quote_sym})"
                         if net_p <= 0
-                        else f"STANDBY: Net profit (${net_p:.4f}) below minimum (${min_net_req:.4f} USDT)"
+                        else f"STANDBY: Net profit (${net_p:.4f}) below minimum (${min_net_req:.4f} {_mkt_quote_sym})"
                     )
                     _set_auto_trader_status(
                         uid,
                         current_exec_status,
                         "BELOW_MIN_PROFIT_THRESHOLD",
-                        f"Net ${net_p:+.4f} < Min ${min_net_req:.4f}",
+                        f"Net ${net_p:+.4f} < Min ${min_net_req:.4f} {_mkt_quote_sym}",
                         best_net_profit_usdt=net_p,
                         min_profit_threshold=min_net_req,
                     )
@@ -3263,7 +3298,7 @@ def contract_api():
         except (TypeError, ValueError):
             pass
     chain_info = config.CHAIN_REGISTRY.get(active_cid, {})
-    contract_addr = resolve_user_contract_address(user_settings, active_cid)
+    contract_addr = config.to_checksum_address(resolve_user_contract_address(user_settings, active_cid))
     routers = chain_info.get("routers") or getattr(config, "DEX_ROUTERS", {})
     factories = chain_info.get("factories") or getattr(config, "DEX_FACTORIES", {})
     return jsonify({
@@ -3446,12 +3481,12 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "chain_id": cid,
         "chain": chain_info.get("name", getattr(config, "DEFAULT_CHAIN", "arbitrum")),
         "chain_label": chain_info.get("label", "Arbitrum One"),
-        "wallet_address": str(user_settings.get("wallet_address", "")),
-        "contract_address": resolved_contract,
+        "wallet_address": config.to_checksum_address(user_settings.get("wallet_address", "")),
+        "contract_address": config.to_checksum_address(resolved_contract),
         "contract_addresses": user_settings.get("contract_addresses", {}),
-        "uniswap_v3_adapter_address": str(user_settings.get("uniswap_v3_adapter_address") or config.resolve_v3_adapter_address("Uniswap_V3", chain_id=cid) or ""),
-        "pancakeswap_v3_adapter_address": str(user_settings.get("pancakeswap_v3_adapter_address") or config.resolve_v3_adapter_address("PancakeSwap_V3", chain_id=cid) or ""),
-        "camelot_v3_adapter_address": str(user_settings.get("camelot_v3_adapter_address") or config.resolve_v3_adapter_address("Camelot_V3", chain_id=cid) or ""),
+        "uniswap_v3_adapter_address": config.to_checksum_address(user_settings.get("uniswap_v3_adapter_address") or config.resolve_v3_adapter_address("Uniswap_V3", chain_id=cid) or ""),
+        "pancakeswap_v3_adapter_address": config.to_checksum_address(user_settings.get("pancakeswap_v3_adapter_address") or config.resolve_v3_adapter_address("PancakeSwap_V3", chain_id=cid) or ""),
+        "camelot_v3_adapter_address": config.to_checksum_address(user_settings.get("camelot_v3_adapter_address") or config.resolve_v3_adapter_address("Camelot_V3", chain_id=cid) or ""),
         "has_private_key": bool(getattr(config, "PRIVATE_KEY", "")),
         "emergency_stop": is_effective_emergency_stop(user_settings, mode=eff_mode) if user_settings else emergency_stop_active(),
     }
@@ -3654,7 +3689,7 @@ def settings_api():
                 save_bot_setting("rpc_url", str(data["rpc_url"]).strip(), user_id=uid)
 
             if "wallet_address" in data:
-                save_bot_setting("wallet_address", str(data["wallet_address"]).strip(), user_id=uid)
+                save_bot_setting("wallet_address", config.to_checksum_address(data["wallet_address"]), user_id=uid)
 
             if "chain_id" in data:
                 try:
@@ -3668,7 +3703,7 @@ def settings_api():
                 for k_cid, v_addr in data["contract_addresses"].items():
                     try:
                         parsed_k = int(k_cid)
-                        clean_v = str(v_addr or "").strip()
+                        clean_v = config.to_checksum_address(v_addr)
                         if parsed_k in config.CHAIN_REGISTRY and (not clean_v or config.is_valid_ethereum_address(clean_v)):
                             save_user_contract_address(parsed_k, clean_v, user_id=uid)
                     except (TypeError, ValueError):
@@ -3677,7 +3712,7 @@ def settings_api():
             if "contract_address" in data:
                 u_after = load_all_bot_settings(user_id=uid)
                 target_cid = int(u_after.get("chain_id", getattr(config, "CHAIN_ID", 42161)))
-                clean_contract = str(data["contract_address"] or "").strip()
+                clean_contract = config.to_checksum_address(data["contract_address"])
                 save_bot_setting("contract_address", clean_contract, user_id=uid)
                 save_user_contract_address(target_cid, clean_contract, user_id=uid)
 
@@ -3692,6 +3727,7 @@ def settings_api():
                     raw_adapter = str(data[low_k] if low_k in data else data[env_k] or "").strip()
                     if raw_adapter and not config.is_valid_ethereum_address(raw_adapter):
                         return jsonify({"success": False, "message": f"Invalid {env_k}: must be a valid 42-char 0x address."}), 400
+                    raw_adapter = config.to_checksum_address(raw_adapter)
                     save_bot_setting(low_k, raw_adapter, user_id=uid)
                     os.environ[env_k] = raw_adapter
                     u_after_v3 = load_all_bot_settings(user_id=uid)
@@ -3736,6 +3772,8 @@ def settings_api():
                 save_bot_setting("preferred_buy_dex", str(data.get("buy_dex") or "").strip(), user_id=uid)
             if "sell_dex" in data:
                 save_bot_setting("preferred_sell_dex", str(data.get("sell_dex") or "").strip(), user_id=uid)
+
+            _invalidate_market_and_spread_caches(user_id=uid)
 
             return jsonify({
                 "success": True,
@@ -3820,6 +3858,7 @@ def switch_chain_api():
         resolved_contract = resolve_user_contract_address(user_settings_now, chain_id)
         save_bot_setting("contract_address", resolved_contract, user_id=uid)
         user_execution_statuses[uid] = get_engine_status(chain_id, user_id=uid)
+        _invalidate_market_and_spread_caches(user_id=uid)
         pair_sel_after = _resolve_pair_selection(chain_id, user_settings_now)
 
         return jsonify({
@@ -3884,6 +3923,7 @@ def auto_trade_api():
         if "pytest" not in sys.modules:
             start_background_auto_trader()
         _wake_auto_trader_event.set()
+    _invalidate_market_and_spread_caches(user_id=uid)
     exec_status = get_engine_status(chain_id=active_cid, user_id=uid)
     init_code, init_reason = _derive_auto_status_code(exec_status)
     if not new_val:
@@ -5226,6 +5266,7 @@ def switch_pair_api():
             if not user_settings.get("symbol"):
                 save_bot_setting("symbol", default_sym, user_id=uid)
             updated = load_all_bot_settings(user_id=uid)
+            _invalidate_market_and_spread_caches(user_id=uid)
             pair_sel = _resolve_pair_selection(active_cid, updated)
             return jsonify({
                 "success": True,
@@ -5251,7 +5292,7 @@ def switch_pair_api():
         save_bot_setting("pair_mode", "manual", user_id=uid)
         save_bot_setting("preferred_buy_dex", buy_dex if (buy_dex and sell_dex) else "", user_id=uid)
         save_bot_setting("preferred_sell_dex", sell_dex if (buy_dex and sell_dex) else "", user_id=uid)
-        # Clear arbitrage market cache entry? Not needed when cache is keyed per symbol/chain
+        _invalidate_market_and_spread_caches(user_id=uid)
         route_note = f" ({buy_dex} -> {sell_dex})" if (buy_dex and sell_dex) else ""
         return jsonify({
             "success": True,

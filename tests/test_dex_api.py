@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.21", index_html)
+        self.assertIn("app.js?v=4.23", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1962,6 +1962,165 @@ class DEXApiTests(unittest.TestCase):
             self.assertFalse(tick_v3["buy_dex"].endswith("_V2"))
             self.assertFalse(tick_v3["sell_dex"].endswith("_V2"))
             app_mod.clear_latest_live_quotes()
+
+    def test_quote_token_status_messages_and_cache_invalidation_and_polling_guards(self):
+        """Verify dynamic USDC/USDT quote tokens in status strings, immediate cache clear on settings/pair update, and JS version/abort guards."""
+        import app as app_mod
+        import arbitrage as arb_mod
+
+        prev_settings = database.load_all_bot_settings(user_id=2)
+        try:
+            self.client.post("/api/auto-trade", json={"enabled": True})
+            self.client.post("/api/settings", json={"chain_id": 42161, "symbol": "WETH/USDC", "pair_mode": "manual", "trade_amount": 5.0})
+
+            usdc_mkt = {
+                "chain_id": 42161,
+                "symbol": "WETH/USDC",
+                "token_pair": "WETH/USDC",
+                "arbitrage_available": True,
+                "is_profitable": False,
+                "scan_ms": 12.0,
+                "best_route": {
+                    "chain_id": 42161,
+                    "token_pair": "WETH/USDC",
+                    "buy_dex": "Uniswap_V3",
+                    "sell_dex": "PancakeSwap_V3",
+                    "amount_in": 5.0,
+                    "net_profit_usdt": -0.0085,
+                    "dex_fees_usdt": 0.001,
+                    "gas_cost_usdt": 0.0095,
+                    "spread_pct": 0.02,
+                    "is_profitable": False,
+                    "execution_status": "EXECUTABLE",
+                },
+                "opportunities": [],
+                "prices": {"Uniswap_V3": 3000.0, "PancakeSwap_V3": 3000.6},
+                "dex_prices": {},
+                "reserves": {},
+            }
+            with patch("app.analyze_market", return_value=usdc_mkt), \
+                 patch("app.config.EMERGENCY_STOP", False):
+                res_usdc = self.client.get("/api/market?chain_id=42161&symbol=WETH/USDC&amount=5")
+                self.assertEqual(res_usdc.status_code, 200)
+                body_usdc = res_usdc.get_json()
+                self.assertEqual(body_usdc["execution_status"], "STANDBY: Unprofitable spread (Net: -$0.0085 USDC)")
+                self.assertNotIn("USDT)", body_usdc["execution_status"])
+                self.assertIn("USDC", body_usdc["auto_trade_status"]["reason"])
+
+            st_usdc = self.client.get("/api/status?chain_id=42161").get_json()
+            self.assertEqual(st_usdc["quote_symbol"], "USDC")
+
+            # Verify WETH/USDT still uses USDT dynamically
+            usdt_mkt = {
+                **usdc_mkt,
+                "symbol": "WETH/USDT",
+                "token_pair": "WETH/USDT",
+                "best_route": {**usdc_mkt["best_route"], "token_pair": "WETH/USDT"},
+            }
+            with patch("app.analyze_market", return_value=usdt_mkt), \
+                 patch("app.config.EMERGENCY_STOP", False):
+                res_usdt = self.client.get("/api/market?chain_id=42161&symbol=WETH/USDT&amount=5")
+                self.assertEqual(res_usdt.status_code, 200)
+                self.assertEqual(res_usdt.get_json()["execution_status"], "STANDBY: Unprofitable spread (Net: -$0.0085 USDT)")
+
+            # Verify POST /api/settings invalidates BOTH _MARKET_CACHE and _LIVE_SPREADS_CACHE immediately
+            arb_mod._MARKET_CACHE["stale_test_key"] = {"ts": time.time(), "val": 123}
+            with app_mod._LIVE_SPREADS_CACHE_LOCK:
+                app_mod._LIVE_SPREADS_CACHE[(42161, 5.0, 1)] = {"stored_at": time.monotonic(), "payload": {"rows": []}}
+
+            res_set = self.client.post("/api/settings", json={"trade_amount": 25.0})
+            self.assertEqual(res_set.status_code, 200)
+            self.assertEqual(float(res_set.get_json()["settings"]["trade_amount"]), 25.0)
+            self.assertNotIn("stale_test_key", arb_mod._MARKET_CACHE)
+            with app_mod._LIVE_SPREADS_CACHE_LOCK:
+                self.assertEqual(len(app_mod._LIVE_SPREADS_CACHE), 0)
+
+            # Verify /api/pair/switch invalidates both caches too
+            arb_mod._MARKET_CACHE["stale_pair_key"] = {"ts": time.time(), "val": 456}
+            with app_mod._LIVE_SPREADS_CACHE_LOCK:
+                app_mod._LIVE_SPREADS_CACHE[(42161, 25.0, 1)] = {"stored_at": time.monotonic(), "payload": {"rows": []}}
+            res_sw = self.client.post("/api/pair/switch", json={"chain_id": 42161, "symbol": "ARB/USDC", "pair_mode": "manual"})
+            self.assertEqual(res_sw.status_code, 200)
+            self.assertNotIn("stale_pair_key", arb_mod._MARKET_CACHE)
+            with app_mod._LIVE_SPREADS_CACHE_LOCK:
+                self.assertEqual(len(app_mod._LIVE_SPREADS_CACHE), 0)
+
+            js_body = self.client.get("/static/app.js").get_data(as_text=True)
+            for token in (
+                "currentSettingsVersion",
+                "bumpSettingsVersion",
+                "_pollAbortControllers",
+                "AbortController",
+                "AbortError",
+                "formatStatusWithQuoteCurrency",
+                "bestRoute?.slippage_pct",
+                "json?.settings",
+            ):
+                self.assertIn(token, js_body)
+        finally:
+            self.client.post("/api/auto-trade", json={"enabled": bool(prev_settings.get("auto_trade", False))})
+            for k in ("chain_id", "symbol", "pair_mode", "trade_amount", "low_fee_v3_only", "min_net_profit_pct"):
+                if k in prev_settings and prev_settings[k] is not None:
+                    database.save_bot_setting(k, prev_settings[k], user_id=2)
+
+    def test_address_checksum_normalization_for_simulation_and_settings(self):
+        """Verify all config, DB/UI settings, JS router/adapter addresses, and simulate_on_chain params normalize to EIP-55 checksum."""
+        from web3 import Web3
+        import live_executor
+
+        # 1. All configured CHAIN_REGISTRY addresses across chains (esp. Arbitrum 42161 Camelot_V3 & Arbswap_V2) are EIP-55 checksummed
+        for cid, cfg in config.CHAIN_REGISTRY.items():
+            for sec in ("routers", "factories"):
+                for name, addr in (cfg.get(sec) or {}).items():
+                    if addr:
+                        self.assertTrue(Web3.is_checksum_address(addr), f"Non-checksum address in cid={cid} {sec}.{name}: {addr}")
+            for sym, tok in (cfg.get("tokens") or {}).items():
+                addr = tok.get("address") if isinstance(tok, dict) else tok
+                if addr:
+                    self.assertTrue(Web3.is_checksum_address(addr), f"Non-checksum token in cid={cid} {sym}: {addr}")
+            for proto, pcfg in (cfg.get("v3_protocols") or {}).items():
+                for fk in ("quoter_v2", "swap_router", "factory", "adapter_address"):
+                    addr = pcfg.get(fk)
+                    if addr:
+                        self.assertTrue(Web3.is_checksum_address(addr), f"Non-checksum v3 field in cid={cid} {proto}.{fk}: {addr}")
+
+        # 2. Lowercase wallet_address & adapter_address sent via /api/settings normalize cleanly to EIP-55 checksum
+        prev = database.load_all_bot_settings(user_id=2)
+        try:
+            raw_lower_wallet = "0x36df03caefd7ce6d48a01c76f95904281897195c"
+            res = self.client.post("/api/settings", json={"wallet_address": f" {raw_lower_wallet} "})
+            self.assertEqual(res.status_code, 200)
+            saved_wallet = res.get_json()["settings"]["wallet_address"]
+            self.assertEqual(saved_wallet, Web3.to_checksum_address(raw_lower_wallet))
+            self.assertTrue(Web3.is_checksum_address(saved_wallet))
+
+            # 3. _build_arb_params_tuple produces strict EIP-55 checksum addresses for Camelot_V3 + Uniswap_V3
+            plan = {
+                "chain_id": 42161,
+                "token_pair": "ARB/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "Camelot_V3",
+                "amount_in": 5.0,
+                "buy_price": 0.25,
+                "sell_price": 0.252,
+                "gas_cost_usdt": 0.0095,
+                "contract_address": "0x64575d8b02ae847a07ff477b3027b0a1faf0b563",
+            }
+            with patch("dex_engine.is_contract_v3_capable", return_value=True):
+                params, meta = live_executor._build_arb_params_tuple(plan, 42161, user_settings=prev)
+            for key in ("router_buy", "router_sell", "quoter_buy", "quoter_sell", "token_in", "token_out"):
+                self.assertTrue(Web3.is_checksum_address(meta[key]), f"{key} not checksummed: {meta[key]}")
+
+            # 4. static/app.js uses checksummed Camelot_V3 / Arbswap_V2 literals and toChecksumAddress()
+            js_body = self.client.get("/static/app.js").get_data(as_text=True)
+            self.assertIn("0x1F721E2E82F6676FCE4eA07A5958cF098D339e18", js_body)
+            self.assertIn("0xD01319f4b65b79124549dE409D36F25e04B3e551", js_body)
+            self.assertIn("function toChecksumAddress(", js_body)
+            self.assertIn("toChecksumAddress(routers[buyDexName]", js_body)
+        finally:
+            for k in ("wallet_address", "contract_address", "chain_id"):
+                if k in prev and prev[k] is not None:
+                    database.save_bot_setting(k, prev[k], user_id=2)
 
 
 if __name__ == "__main__":
