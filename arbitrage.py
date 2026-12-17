@@ -85,8 +85,9 @@ def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: O
     return raw_gas_usd + l1
 
 
-def opp_net_profit_rank_key(opp: Dict[str, Any]) -> Tuple[int, int, float, int, float]:
-    """Rank pairs and DEX routes strictly by safety guards and simulated Net Profit in USD (post-fee & gas)."""
+def opp_net_profit_rank_key(opp: Dict[str, Any]) -> Tuple[int, int, int, float, int, float]:
+    """Rank pairs and DEX routes strictly by liquidity/safety guards and simulated Net Profit in USD."""
+    not_illiquid = 0 if opp.get("is_illiquid") else 1
     not_unrealistic = 0 if opp.get("unrealistic_spread_guard") else 1
     is_prof = 1 if opp.get("is_profitable") else 0
     net_usd = float(opp.get("net_profit_usdt", -999999.0))
@@ -94,34 +95,80 @@ def opp_net_profit_rank_key(opp: Dict[str, Any]) -> Tuple[int, int, float, int, 
         opp.get("is_v3_route")
         and max(int(opp.get("buy_fee_tier_bps") or 3000), int(opp.get("sell_fee_tier_bps") or 3000)) <= 500
     ) else 0
-    return (not_unrealistic, is_prof, net_usd, is_low_fee_v3, float(opp.get("min_output_usdt", 0.0)))
+    return (not_illiquid, not_unrealistic, is_prof, net_usd, is_low_fee_v3, float(opp.get("min_output_usdt", 0.0)))
 
 
 def select_best_opportunity(opps: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Select the highest net-profit executable opportunity (never QUOTE_ONLY or unrealistic spread when avoidable)."""
+    """Select the highest net-profit executable, liquid opportunity (never illiquid/QUOTE_ONLY when avoidable)."""
     return next(
         (
             opp for opp in opps
             if opp.get("is_profitable")
+            and not opp.get("is_illiquid")
             and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
             and not opp.get("unrealistic_spread_guard")
         ),
         next(
             (
                 opp for opp in opps
-                if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+                if not opp.get("is_illiquid")
+                and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
                 and not opp.get("unrealistic_spread_guard")
                 and float(opp.get("spread_pct", 0.0)) >= -5.0
             ),
             next(
-                (opp for opp in opps if opp.get("unrealistic_spread_guard")),
+                (
+                    opp for opp in opps
+                    if not opp.get("is_illiquid")
+                    and opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"
+                ),
                 next(
-                    (opp for opp in opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
-                    opps[0],
+                    (opp for opp in opps if opp.get("unrealistic_spread_guard") and not opp.get("is_illiquid")),
+                    next(
+                        (opp for opp in opps if opp.get("execution_status", "EXECUTABLE") == "EXECUTABLE"),
+                        opps[0],
+                    ),
                 ),
             ),
         ),
     )
+
+
+def resolve_quote_pool_liquidity_usd(q: Optional[Dict[str, Any]]) -> Optional[float]:
+    """Resolve pool TVL in USD from a DEX quote dict, returning None when no reserve metrics exist."""
+    if not isinstance(q, dict) or not q:
+        return None
+    spot = float(q.get("spot_price") or 0.0)
+    raw_tvl = q.get("pool_tvl_usd")
+    if raw_tvl is not None:
+        try:
+            tvl_v = float(raw_tvl)
+            if math.isfinite(tvl_v) and (tvl_v > 0.0 or q.get("pool_address")):
+                return round(tvl_v, 2)
+        except (TypeError, ValueError):
+            pass
+    if q.get("liquidity_usd") is not None:
+        try:
+            liq_v = float(q["liquidity_usd"])
+            if math.isfinite(liq_v) and liq_v >= 0.0:
+                return round(liq_v, 2)
+        except (TypeError, ValueError):
+            pass
+    p_base = q.get("pool_base_reserve")
+    p_quote = q.get("pool_quote_reserve")
+    if (p_base is not None and float(p_base or 0.0) > 0.0) or (p_quote is not None and float(p_quote or 0.0) > 0.0):
+        rb = float(p_base or 0.0)
+        rq = float(p_quote or 0.0)
+        return round(rq + (rb * spot if spot > 0 else rq), 2)
+    if q.get("is_v3") and q.get("pool_address"):
+        return 0.0
+    if q.get("quote_reserve") is not None or q.get("base_reserve") is not None:
+        rq = float(q.get("quote_reserve") or 0.0)
+        rb = float(q.get("base_reserve") or 0.0)
+        if rq > 0 or rb > 0:
+            return round(rq + (rb * spot if spot > 0 else rq), 2)
+        return 0.0
+    return None
 
 
 def should_skip_high_fee_v2_route(buy_dex: str, sell_dex: str, spread_pct: float) -> bool:
@@ -603,7 +650,7 @@ def _evaluate_single_pair(
             "pool_liquidity": int(q.get("pool_liquidity") or 0),
             "pool_base_reserve": float(q.get("pool_base_reserve", 0.0) or 0.0),
             "pool_quote_reserve": float(q.get("pool_quote_reserve", 0.0) or 0.0),
-            "pool_tvl_usd": float(q.get("pool_tvl_usd", 0.0) or 0.0),
+            "pool_tvl_usd": float(resolve_quote_pool_liquidity_usd(q) or 0.0),
             "source": q.get("source", "rpc"),
             "is_v3": is_v3_dex,
             "fee_pct": q_fee_pct,
@@ -652,6 +699,7 @@ def _evaluate_single_pair(
     gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=chain_id_val)
     gas_price_gwei = gas_info["gas_price_gwei"]
     gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
+    min_liq_usd = config.get_min_pool_liquidity_usd(user_settings)
 
     opportunities = []
     for buy_dex, buy_q in quotes.items():
@@ -750,8 +798,22 @@ def _evaluate_single_pair(
                 and spread_pct > max_spread_cap
             )
 
+            buy_pool_liq_usd = resolve_quote_pool_liquidity_usd(buy_q)
+            sell_pool_liq_usd = resolve_quote_pool_liquidity_usd(sell_q)
+            is_illiquid_pool = bool(
+                min_liq_usd > 0.0
+                and (
+                    (buy_pool_liq_usd is not None and buy_pool_liq_usd < min_liq_usd)
+                    or (sell_pool_liq_usd is not None and sell_pool_liq_usd < min_liq_usd)
+                )
+            )
+            min_seen_liq = min(
+                [v for v in (buy_pool_liq_usd, sell_pool_liq_usd) if v is not None] or [0.0]
+            )
+
             is_profitable = (
                 not is_unrealistic_spread
+                and not is_illiquid_pool
                 and net_profit_usdt > 0.0
                 and net_profit_percent > 0.0
                 and buy_price_impact <= limit_impact
@@ -819,23 +881,35 @@ def _evaluate_single_pair(
                 "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
                 "is_profitable": is_profitable,
                 "unrealistic_spread_guard": is_unrealistic_spread,
+                "buy_pool_liquidity_usd": buy_pool_liq_usd,
+                "sell_pool_liquidity_usd": sell_pool_liq_usd,
+                "min_pool_liquidity_usd": round(min_liq_usd, 2),
+                "is_illiquid": is_illiquid_pool,
                 "profitability_status": (
                     "UNREALISTIC_SPREAD_GUARD"
                     if is_unrealistic_spread
                     else (
-                        "PROFITABLE"
-                        if is_profitable
+                        "PRICE_IMPACT_EXCEEDED"
+                        if (buy_price_impact > limit_impact or sell_price_impact > limit_impact)
                         else (
-                            "PRICE_IMPACT_EXCEEDED"
-                            if (buy_price_impact > limit_impact or sell_price_impact > limit_impact)
-                            else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")
+                            "ILLIQUID"
+                            if is_illiquid_pool
+                            else (
+                                "PROFITABLE"
+                                if is_profitable
+                                else ("UNPROFITABLE_NEGATIVE_NET" if net_profit_usdt <= 0 else "BELOW_MIN_PROFIT")
+                            )
                         )
                     )
                 ),
                 "skip_reason": (
                     f"UNREALISTIC_SPREAD_GUARD: Spread {spread_pct:.2f}% exceeds {max_spread_cap:.1f}% max cap on {active_symbol}."
                     if is_unrealistic_spread
-                    else ""
+                    else (
+                        f"ILLIQUID: Pool liquidity (${min_seen_liq:.2f}) below MIN_POOL_LIQUIDITY_USD (${min_liq_usd:.2f})."
+                        if is_illiquid_pool
+                        else ""
+                    )
                 ),
                 "is_estimate": True,
                 "source": route_source,
@@ -864,6 +938,15 @@ def _evaluate_single_pair(
                 or (config.is_v3_dex(d2, chain_id=chain_id_val) and not is_v3_execution_ready(d2, chain_id=chain_id_val, user_settings=user_settings))
             )
             else "EXECUTABLE"
+        )
+        d1_liq = resolve_quote_pool_liquidity_usd(quotes.get(d1))
+        d2_liq = resolve_quote_pool_liquidity_usd(quotes.get(d2))
+        fb_illiquid = bool(
+            min_liq_usd > 0.0
+            and (
+                (d1_liq is not None and d1_liq < min_liq_usd)
+                or (d2_liq is not None and d2_liq < min_liq_usd)
+            )
         )
         opportunities.append({
             "buy_dex": d1,
@@ -896,6 +979,11 @@ def _evaluate_single_pair(
             "min_profit_threshold": 0.0,
             "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
             "is_profitable": False,
+            "buy_pool_liquidity_usd": d1_liq,
+            "sell_pool_liquidity_usd": d2_liq,
+            "min_pool_liquidity_usd": round(min_liq_usd, 2),
+            "is_illiquid": fb_illiquid,
+            "profitability_status": "ILLIQUID" if fb_illiquid else "NO_PROFITABLE_SPREAD",
             "source": fallback_source,
             "trading_mode": mode,
             "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
@@ -1865,6 +1953,10 @@ def execute_real_trade(
     if passed_impact > limit_impact:
         return _skip(f"Price impact ({passed_impact:.2f}%) exceeds safety limit ({limit_impact:.2f}%)")
 
+    if not eff_force_execute and route.get("is_illiquid"):
+        min_liq_cfg = config.get_min_pool_liquidity_usd(user_settings)
+        return _skip(f"ILLIQUID_POOL: Pool liquidity below minimum ${min_liq_cfg:,.2f} USD.")
+
     if not eff_force_execute and (not route.get("is_profitable", True) or float(route.get("net_profit_usdt", 1.0)) <= 0):
         return _skip(
             "Unprofitable spread: Net profit is zero or negative",
@@ -1985,6 +2077,21 @@ def execute_real_trade(
 
     fresh_buy_q = fresh_quotes[buy_dex]
     fresh_sell_q = fresh_quotes[sell_dex]
+
+    if not eff_force_execute:
+        min_liq_cfg = config.get_min_pool_liquidity_usd(user_settings)
+        if min_liq_cfg > 0.0:
+            fb_liq = resolve_quote_pool_liquidity_usd(fresh_buy_q)
+            fs_liq = resolve_quote_pool_liquidity_usd(fresh_sell_q)
+            if (fb_liq is not None and fb_liq < min_liq_cfg) or (fs_liq is not None and fs_liq < min_liq_cfg):
+                seen_min = min([v for v in (fb_liq, fs_liq) if v is not None] or [0.0])
+                return _skip(
+                    f"ILLIQUID_POOL: Fresh pool liquidity (${seen_min:,.2f}) below minimum ${min_liq_cfg:,.2f} USD.",
+                    route=f"{symbol_str} • {buy_dex} -> {sell_dex}",
+                    buy_dex=buy_dex,
+                    sell_dex=sell_dex,
+                    amount_in=trade_amt,
+                )
 
     # Validate that the spread still exists (sell price > buy price) unless force_execute live test override is set
     if not eff_force_execute and fresh_sell_q["spot_price"] <= fresh_buy_q["spot_price"]:
@@ -2401,6 +2508,8 @@ def trigger_event_driven_arbitrage_check(
         return {**check, "executed": False, "reason": "UNREALISTIC_SPREAD_GUARD"}
     if not check.get("meets_price_impact"):
         return {**check, "executed": False, "reason": "PRICE_IMPACT_EXCEEDED"}
+    if best.get("is_illiquid"):
+        return {**check, "executed": False, "reason": "ILLIQUID_POOL"}
     if not check.get("meets_min_profit"):
         return {**check, "executed": False, "reason": "BELOW_LIVE_MIN_NET_PROFIT_USDT"}
     if best.get("execution_status") == "QUOTE_ONLY":

@@ -298,6 +298,10 @@
                     <h2>Market Prices &amp; Spreads <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">ARBITRUM 42161</span></h2>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                    <label style="display:inline-flex; align-items:center; gap:6px; font-size:11px; color:#cbd5e1; background:rgba(15,23,42,0.8); padding:4px 10px; border-radius:6px; border:1px solid #1e293b; cursor:pointer; user-select:none;" title="Filter out pairs whose buy or sell pool liquidity is below Min Pool Liquidity ($)">
+                        <input type="checkbox" id="chkHideIlliquidPools" checked onchange="toggleHideIlliquidPools(this.checked)" style="accent-color:#38bdf8; cursor:pointer;" />
+                        <span>Hide Illiquid Pools</span>
+                    </label>
                     <span id="liveSpreadsUpdatedAgo" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted); background:rgba(15,23,42,0.8); padding:4px 10px; border-radius:6px; border:1px solid #1e293b;">Updated --s ago</span>
                     <button type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="fetchLiveSpreads(true)">🔄 Refresh</button>
                 </div>
@@ -1035,6 +1039,11 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                         </div>
 
                         <div class="form-group">
+                            <label>Min Pool Liquidity ($)</label>
+                            <input type="number" id="cfgMinPoolLiquidity" class="form-control" step="100" min="0" placeholder="5000">
+                        </div>
+
+                        <div class="form-group">
                             <label>Max Slippage Tolerance (%)</label>
                             <input type="number" id="cfgSlippage" class="form-control" step="0.05">
                         </div>
@@ -1343,6 +1352,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.19"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.20"></script>
 </body>
 </html>

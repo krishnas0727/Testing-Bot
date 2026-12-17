@@ -709,6 +709,22 @@ def compute_required_net_profit_usdt(
             pass
     scaled_margin = amt * (max(0.0, pct) / 100.0)
     return round(max(abs_floor, scaled_margin), 6)
+
+
+# Minimum pool liquidity (USD TVL) required on both buy and sell pools to avoid illiquid traps
+MIN_POOL_LIQUIDITY_USD = float(os.getenv("MIN_POOL_LIQUIDITY_USD", "5000.0"))
+
+
+def get_min_pool_liquidity_usd(user_settings: Optional[Dict[str, Any]] = None) -> float:
+    """Return effective minimum pool liquidity in USD TVL, honoring user override."""
+    if isinstance(user_settings, dict) and user_settings.get("min_pool_liquidity_usd") is not None:
+        try:
+            parsed = float(user_settings["min_pool_liquidity_usd"])
+            if math.isfinite(parsed) and parsed >= 0.0:
+                return parsed
+        except (TypeError, ValueError):
+            pass
+    return float(MIN_POOL_LIQUIDITY_USD)
 LIVE_GAS_SAFETY_MULT = float(os.getenv("LIVE_GAS_SAFETY_MULT", "1.5"))
 LIVE_GAS_LIMIT_BUFFER = float(os.getenv("LIVE_GAS_LIMIT_BUFFER", "1.3"))
 LIVE_MAX_PRIORITY_GWEI = float(os.getenv("LIVE_MAX_PRIORITY_GWEI", "0.05"))

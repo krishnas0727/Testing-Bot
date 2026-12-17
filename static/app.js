@@ -1701,7 +1701,14 @@ let _liveSpreadsAgeTimer = null;
 let _liveSpreadsLastUpdatedMs = 0;
 let isFetchingLiveSpreads = false;
 let _pendingForcedLiveSpreadsRefresh = false;
+let _hideIlliquidPools = true;
+let _userMinPoolLiquidityUsd = 5000.0;
 const MARKET_POLL_INTERVAL_MS = 750;
+function toggleHideIlliquidPools(checked) {
+    _hideIlliquidPools = Boolean(checked);
+    safeStorage.setItem("hideIlliquidPools", _hideIlliquidPools ? "1" : "0");
+    renderLiveSpreadsTable();
+}
 function updateLiveSpreadsAgeLabel() {
     const el = document.getElementById("liveSpreadsUpdatedAgo");
     if (!el) return;
@@ -1720,10 +1727,19 @@ function renderLiveSpreadsTable() {
         tbody.innerHTML = '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
         return;
     }
+    const chkEl = document.getElementById("chkHideIlliquidPools");
+    const hideIlliquid = chkEl ? Boolean(chkEl.checked) : _hideIlliquidPools;
+    const visibleRows = hideIlliquid
+        ? rows.filter(r => !(r.is_illiquid === true || String(r.status || "").toUpperCase() === "ILLIQUID"))
+        : rows;
+    if (visibleRows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">All scanned pools are currently below the $${Number(_userMinPoolLiquidityUsd || 5000).toLocaleString("en-US")} liquidity minimum (uncheck "Hide Illiquid Pools" to inspect).</td></tr>`;
+        return;
+    }
     const highlightedPair = (currentPairMode === "auto")
         ? (_latestLiveSpreadBestPair || currentSelectedSymbol)
         : currentSelectedSymbol;
-    tbody.innerHTML = rows.map(row => {
+    tbody.innerHTML = visibleRows.map(row => {
         const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
         const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
         const buyP = Number(row.buy_price || 0);
@@ -1739,7 +1755,12 @@ function renderLiveSpreadsTable() {
             : (spreadNum - beNum);
         const statusStr = String(row.status || "WAITING");
         const liveMinProfit = Number((_latestLiveMinProfitUsdt && _latestLiveMinProfitUsdt > 0) ? _latestLiveMinProfitUsdt : computeRequiredNetProfitUsdt(selectedTradeAmount || 5.0));
-        const isIlliquid = statusStr === "ILLIQUID" || (spreadNum >= beNum && netNum <= 0);
+        const isIlliquid = Boolean(row.is_illiquid) || statusStr === "ILLIQUID" || (spreadNum >= beNum && netNum <= 0);
+        const buyLiq = row.buy_pool_liquidity_usd;
+        const sellLiq = row.sell_pool_liquidity_usd;
+        const liqHint = (buyLiq !== null && buyLiq !== undefined && sellLiq !== null && sellLiq !== undefined)
+            ? ` • Pool TVL: $${Number(buyLiq).toLocaleString("en-US", { maximumFractionDigits: 0 })} / $${Number(sellLiq).toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+            : "";
         const displayStatus = isIlliquid ? "ILLIQUID" : statusStr;
         const isGreen = !isIlliquid && statusStr === "EXECUTE READY" && spreadNum >= beNum && netNum >= liveMinProfit;
         const isAmber = !isGreen && (isIlliquid || statusStr === "NEAR" || (netNum > -0.05 && gapNum >= -0.10));
@@ -1765,7 +1786,7 @@ function renderLiveSpreadsTable() {
             ? ' <span class="badge badge-green" style="font-size:9px; margin-left:6px; padding:1px 6px;">AUTO-BEST</span>'
             : (isHighlighted ? ' <span class="badge badge-blue" style="font-size:9px; margin-left:6px; padding:1px 6px;">ACTIVE</span>' : "");
 
-        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Required: ${reqFormatted}, Gap: ${gapFormatted})">
+        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Required: ${reqFormatted}, Gap: ${gapFormatted}${liqHint})">
             <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}${bestRowPill}</td>
             <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1; line-height:1.35;">
@@ -1824,6 +1845,9 @@ async function fetchLiveSpreads(force = false) {
         _latestLiveSpreadsRows = data.rows;
         if (data.live_min_net_profit_usdt !== undefined && Number(data.live_min_net_profit_usdt) > 0) {
             _latestLiveMinProfitUsdt = Number(data.live_min_net_profit_usdt);
+        }
+        if (data.min_pool_liquidity_usd !== undefined && Number.isFinite(Number(data.min_pool_liquidity_usd))) {
+            _userMinPoolLiquidityUsd = Number(data.min_pool_liquidity_usd);
         }
         const bestPair = String(data.best_pair || (data.rows[0] && data.rows[0].pair) || "").trim();
         const prevBestPair = _latestLiveSpreadBestPair;
@@ -4078,7 +4102,7 @@ function updateAutoTradeHeaderReason(autoStatus) {
         } else if (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE") {
             autoBadge.innerText = code === "EMERGENCY_STOP_ACTIVE" ? "BLOCKED" : "NO FUNDS";
             autoBadge.className = "badge badge-red";
-        } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED") {
+        } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED" || code === "ILLIQUID_POOL") {
             autoBadge.innerText = "STANDBY";
             autoBadge.className = "badge badge-yellow";
         } else if (code === "FILLED" || code === "ACTIVE") {
@@ -4272,6 +4296,11 @@ async function loadSettings() {
         setValue("cfgMinProfit", s.min_profit);
         const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.05;
         setValue("cfgMinNetProfitPct", effMinPct);
+        const effMinLiq = s.min_pool_liquidity_usd !== undefined ? s.min_pool_liquidity_usd : 5000;
+        setValue("cfgMinPoolLiquidity", effMinLiq);
+        if (Number.isFinite(Number(effMinLiq))) {
+            _userMinPoolLiquidityUsd = Number(effMinLiq);
+        }
         if (s.min_profit !== undefined && Number.isFinite(Number(s.min_profit))) {
             _userMinProfitUsdt = Number(s.min_profit);
         }
@@ -4601,6 +4630,11 @@ async function saveSettings(event) {
             const el = document.getElementById("cfgMinNetProfitPct");
             const v = el ? parseFloat(el.value) : _userMinNetProfitPct;
             return Number.isFinite(v) && v >= 0 ? v : 0.05;
+        })(),
+        min_pool_liquidity_usd: (() => {
+            const el = document.getElementById("cfgMinPoolLiquidity");
+            const v = el ? parseFloat(el.value) : _userMinPoolLiquidityUsd;
+            return Number.isFinite(v) && v >= 0 ? v : 5000;
         })(),
         slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
         max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),

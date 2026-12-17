@@ -1790,6 +1790,7 @@ def fetch_v3_quote(
         "sell_price": sell_effective_price,
         "base_reserve": virtual_base_res,
         "quote_reserve": virtual_quote_res,
+        "pool_tvl_usd": round(float(virtual_quote_res) * 2.0, 2),
         "buy_price_impact_pct": round(buy_impact, 3),
         "sell_price_impact_pct": round(sell_impact, 3),
         "fee_pct": fee_pct,
@@ -1853,6 +1854,7 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
         sell_effective_price = (usdt_marginal / marginal_weth) if marginal_weth > 0 else spot_price
         sell_price_impact = calculate_price_impact(marginal_weth, usdt_marginal, spot_price)
 
+    pool_tvl = (float(quote_res) + (float(base_res) * float(spot_price))) if (base_res > 0 or quote_res > 0) else 0.0
     return {
         "dex": dex_name,
         "spot_price": spot_price,
@@ -1860,6 +1862,9 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
         "sell_price": sell_effective_price, # Bid: USDT received for 1 WETH
         "base_reserve": base_res,
         "quote_reserve": quote_res,
+        "pool_base_reserve": round(float(base_res), 6) if base_res > 0 else 0.0,
+        "pool_quote_reserve": round(float(quote_res), 4) if quote_res > 0 else 0.0,
+        "pool_tvl_usd": round(pool_tvl, 2) if pool_tvl > 0 else 0.0,
         "buy_price_impact_pct": round(buy_price_impact, 3),
         "sell_price_impact_pct": round(sell_price_impact, 3),
         "fee_pct": dex_fee_pct,

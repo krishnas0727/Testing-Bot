@@ -103,6 +103,7 @@ from arbitrage import (
     emergency_stop_active,
     execute_real_trade,
     is_effective_emergency_stop,
+    resolve_quote_pool_liquidity_usd,
 )
 from dex_engine import (
     get_block_number,
@@ -862,6 +863,35 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 trading_mode=user_mode,
             )
             np = float(best.get("net_profit_usdt", 0.0))
+
+            if best.get("is_illiquid") or str(best.get("profitability_status") or "").upper() == "ILLIQUID":
+                liq_cand = next(
+                    (
+                        opp for opp in (market.get("opportunities") or [])
+                        if opp.get("is_profitable")
+                        and not opp.get("is_illiquid")
+                        and (user_mode not in ("LIVE", "TESTNET") or opp.get("execution_status") != "QUOTE_ONLY")
+                    ),
+                    None,
+                )
+                if not liq_cand:
+                    min_liq_req = config.get_min_pool_liquidity_usd(user_settings)
+                    _set_auto_trader_status(
+                        uid,
+                        f"STANDBY - ILLIQUID POOL (< ${min_liq_req:,.0f} TVL)",
+                        "ILLIQUID_POOL",
+                        f"Pool liquidity below minimum ${min_liq_req:,.0f} USD",
+                        effective_trade_amount=effective_amt,
+                        wallet_stable_balance=wallet_stable_bal,
+                        wallet_eth_balance=wallet_eth_bal,
+                        min_profit_threshold=min_prof_req,
+                        best_net_profit_usdt=np if best else 0.0,
+                    )
+                    skipped.append((uid, "ILLIQUID_POOL"))
+                    continue
+                market = {**market, "best_route": liq_cand, **{k: liq_cand[k] for k in ("buy_dex", "sell_dex", "token_pair", "net_profit_usdt", "amount_in") if k in liq_cand}}
+                best = liq_cand
+                np = float(best.get("net_profit_usdt", 0.0))
 
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
                 _set_auto_trader_status(
@@ -3355,6 +3385,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "trading_mode": str(user_settings.get("trading_mode", "MOCK")),
         "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
         "min_net_profit_pct": config.get_min_net_profit_pct(user_settings),
+        "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(user_settings),
         "min_profit_percent": float(user_settings.get("min_profit_percent", getattr(config, "MIN_PROFIT_PERCENT", 0.005))),
         "trade_amount": float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
         "min_trade_amount": getattr(config, "MIN_TRADE_AMOUNT", 0.0001),
@@ -3481,7 +3512,17 @@ def settings_api():
                 except (TypeError, ValueError):
                     pass
 
-            if any(k in data for k in ("trade_amount", "max_trade_amount", "min_profit", "min_net_profit_pct")):
+            if "min_pool_liquidity_usd" in data and data["min_pool_liquidity_usd"] is not None:
+                try:
+                    v = float(data["min_pool_liquidity_usd"])
+                    if math.isfinite(v) and v >= 0:
+                        save_bot_setting("min_pool_liquidity_usd", v, user_id=uid)
+                        with _LIVE_SPREADS_CACHE_LOCK:
+                            _LIVE_SPREADS_CACHE.clear()
+                except (TypeError, ValueError):
+                    pass
+
+            if any(k in data for k in ("trade_amount", "max_trade_amount", "min_profit", "min_net_profit_pct", "min_pool_liquidity_usd")):
                 existing_det = user_auto_trader_details.get(uid)
                 if isinstance(existing_det, dict) and existing_det.get("status_code") != "EXECUTING":
                     user_auto_trader_details.pop(uid, None)
@@ -4404,6 +4445,7 @@ def _compute_live_spread_rows(
         min_profit_pct=config.get_min_net_profit_pct(spread_user_settings),
         trading_mode="LIVE",
     )
+    min_pool_liq_usd = config.get_min_pool_liquidity_usd(spread_user_settings)
     default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
 
     def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
@@ -4461,10 +4503,33 @@ def _compute_live_spread_rows(
         sell_price_val = float(sell_price_raw or 0.0)
         price_dec = 4 if ((buy_price_val > 0 and buy_price_val < 10.0) or (sell_price_val > 0 and sell_price_val < 10.0) or pair_str == "USDC/USDT") else 2
 
-        if not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit:
-            row_status = "EXECUTE READY"
-        elif spread_pct >= break_even_pct and net_profit_usdt <= 0.0:
+        reserves_map = mkt.get("reserves") if isinstance(mkt.get("reserves"), dict) else {}
+        dex_px_map = mkt.get("dex_prices") if isinstance(mkt.get("dex_prices"), dict) else {}
+        buy_liq_usd = br.get("buy_pool_liquidity_usd")
+        if buy_liq_usd is None and buy_dex:
+            buy_liq_usd = resolve_quote_pool_liquidity_usd(reserves_map.get(buy_dex) or dex_px_map.get(buy_dex))
+        sell_liq_usd = br.get("sell_pool_liquidity_usd")
+        if sell_liq_usd is None and sell_dex:
+            sell_liq_usd = resolve_quote_pool_liquidity_usd(reserves_map.get(sell_dex) or dex_px_map.get(sell_dex))
+        buy_liq_f = round(float(buy_liq_usd), 2) if buy_liq_usd is not None else None
+        sell_liq_f = round(float(sell_liq_usd), 2) if sell_liq_usd is not None else None
+        below_min_liq = bool(
+            min_pool_liq_usd > 0.0
+            and (
+                (buy_liq_f is not None and buy_liq_f < min_pool_liq_usd)
+                or (sell_liq_f is not None and sell_liq_f < min_pool_liq_usd)
+            )
+        )
+        is_illiquid_row = bool(
+            br.get("is_illiquid")
+            or below_min_liq
+            or (spread_pct >= break_even_pct and net_profit_usdt <= 0.0)
+        )
+
+        if is_illiquid_row:
             row_status = "ILLIQUID"
+        elif not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit:
+            row_status = "EXECUTE READY"
         elif not is_guarded and net_profit_usdt > -0.05 and (spread_gap_pct >= -0.10 or spread_pct >= 0.20):
             row_status = "NEAR"
         else:
@@ -4487,6 +4552,9 @@ def _compute_live_spread_rows(
             "unrealistic_spread_guard": is_guarded,
             "gas_cost_usdt": round(gas_cost_usdt, 4),
             "dex_fees_usdt": round(dex_fees_usdt, 4),
+            "buy_pool_liquidity_usd": buy_liq_f,
+            "sell_pool_liquidity_usd": sell_liq_f,
+            "is_illiquid": is_illiquid_row,
             "is_best": False,
         }
 
@@ -4502,7 +4570,7 @@ def _compute_live_spread_rows(
             be_val = float(r.get("break_even_pct") or 0.0)
             net_val = float(r.get("net_profit_usdt") or 0.0)
             exec_ok = (r.get("execution_status") == "EXECUTABLE")
-            is_liquid = 1 if (valid_route and st != "ILLIQUID" and net_val > -0.05) else 0
+            is_liquid = 1 if (valid_route and not r.get("is_illiquid") and st != "ILLIQUID" and net_val > -0.05) else 0
             is_tier1 = 1 if (is_liquid and exec_ok and st == "EXECUTE READY" and spread_val >= be_val and net_val >= live_min_profit) else 0
             if is_tier1:
                 return (2, 1, 1, net_val, spread_val)
@@ -4841,12 +4909,14 @@ def live_spreads_api():
             r["is_best"] = (r["pair"] == best_pair_name)
 
         now_ts_ms = time.time() * 1000.0
+        spread_u_cfg = load_all_bot_settings(user_id=uid) if uid else None
         payload = {
             "success": True,
             "chain_id": target_cid,
             "trade_amount": scan_amt,
             "live_min_net_profit_usdt": live_min_profit,
             "required_net_profit_usdt": round(live_min_profit, 6),
+            "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(spread_u_cfg),
             "best_pair": best_pair_name,
             "best_route": best_row,
             "cached": False,

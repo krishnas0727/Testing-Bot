@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.19", index_html)
+        self.assertIn("app.js?v=4.20", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1725,6 +1725,115 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="cfgMinNetProfitPct"', html_body)
         self.assertIn('id="arbMinNetLabel"', html_body)
         self.assertIn("computeRequiredNetProfitUsdt", js_body)
+
+    def test_min_pool_liquidity_guard_filters_dashboard_and_auto_trader(self):
+        """MIN_POOL_LIQUIDITY_USD (default 5000) flags illiquid pools, excludes from auto-trader, exposes fields on /api/live-spreads, and wires UI toggle."""
+        import app as app_mod
+        import arbitrage as arb_mod
+
+        uid = 2
+        self.assertAlmostEqual(float(config.MIN_POOL_LIQUIDITY_USD), 5000.0, places=2)
+        self.assertAlmostEqual(config.get_min_pool_liquidity_usd(), 5000.0, places=2)
+
+        # 1. Settings GET/POST persistence for min_pool_liquidity_usd
+        res_post = self.client.post("/api/settings", json={"min_pool_liquidity_usd": 5000.0})
+        self.assertEqual(res_post.status_code, 200)
+        res_get = self.client.get("/api/settings")
+        self.assertEqual(res_get.status_code, 200)
+        self.assertAlmostEqual(float(res_get.get_json()["settings"]["min_pool_liquidity_usd"]), 5000.0, places=2)
+
+        # 2. Arbitrage pair scanner marks low-TVL pools (< $5000) as is_illiquid=True and is_profitable=False
+        low_liq_quotes = {
+            "DeltaSwap_V2": {
+                "dex": "DeltaSwap_V2",
+                "spot_price": 1.00,
+                "base_reserve": 1000.0,
+                "quote_reserve": 1000.0,  # $2,000 TVL < $5,000 min (~0.5% price impact <= 1% cap)
+                "pool_tvl_usd": 2000.0,
+                "fee_pct": 0.01,
+                "fee_tier_bps": 100,
+                "is_v3": False,
+                "execution_status": "EXECUTABLE",
+                "source": "on-chain-rpc",
+            },
+            "Uniswap_V3": {
+                "dex": "Uniswap_V3",
+                "spot_price": 1.02,
+                "base_reserve": 100_000.0,
+                "quote_reserve": 102_000.0,  # $204,000 TVL >= $5,000 min (+2.0% > 1.2% high-fee gate)
+                "pool_tvl_usd": 204_000.0,
+                "fee_pct": 0.01,
+                "fee_tier_bps": 100,
+                "is_v3": True,
+                "execution_status": "EXECUTABLE",
+                "source": "on-chain-rpc",
+            },
+        }
+        gas_ok = {"gas_price_gwei": 0.02, "gas_cost_usd": 0.008, "l2_gas_cost_usd": 0.008, "is_gas_acceptable": True}
+        with patch("arbitrage.get_all_dex_quotes", return_value=low_liq_quotes), \
+             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+             patch("arbitrage.is_v3_execution_ready", return_value=True):
+            mkt_ill = arb_mod.analyze_market(custom_amount=5.0, chain_id=42161, user_id=uid, symbol="ARB/USDC", trading_mode="LIVE", scan_all_pairs=False)
+        br_ill = mkt_ill["best_route"]
+        self.assertTrue(br_ill["is_illiquid"])
+        self.assertFalse(br_ill["is_profitable"])
+        self.assertEqual(br_ill["profitability_status"], "ILLIQUID")
+        self.assertAlmostEqual(float(br_ill["buy_pool_liquidity_usd"]), 2000.0, places=2)
+        self.assertAlmostEqual(float(br_ill["sell_pool_liquidity_usd"]), 204000.0, places=2)
+
+        # 3. /api/live-spreads exposes buy_pool_liquidity_usd, sell_pool_liquidity_usd, is_illiquid, and ranks liquid above illiquid
+        app_mod._LIVE_SPREADS_CACHE.clear()
+        mock_rows_by_pair = {
+            "ARB/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "buy_price": 0.25, "sell_price": 0.255, "spread_pct": 2.00, "net_profit_usdt": 0.08, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 1200.0, "sell_pool_liquidity_usd": 150000.0, "is_illiquid": True, "execution_status": "EXECUTABLE"},
+            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3015.0, "spread_pct": 0.50, "net_profit_usdt": 0.015, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 2500000.0, "sell_pool_liquidity_usd": 1800000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+            "WETH/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 3000.0, "sell_price": 3000.6, "spread_pct": 0.02, "net_profit_usdt": -0.009, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 800000.0, "sell_pool_liquidity_usd": 600000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+            "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0000, "sell_price": 1.0001, "spread_pct": 0.01, "net_profit_usdt": -0.009, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 5000000.0, "sell_pool_liquidity_usd": 4000000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+            "GMX/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 7.00, "sell_price": 7.001, "spread_pct": 0.014, "net_profit_usdt": -0.009, "dex_fees_usdt": 0.002, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 120000.0, "sell_pool_liquidity_usd": 350000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.501, "spread_pct": 0.028, "net_profit_usdt": -0.008, "dex_fees_usdt": 0.002, "gas_cost_usdt": 0.009, "buy_pool_liquidity_usd": 90000.0, "sell_pool_liquidity_usd": 220000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+        }
+        try:
+            with patch("arbitrage.analyze_market", side_effect=lambda **kw: {"token_pair": kw["symbol"], "best_route": dict(mock_rows_by_pair[kw["symbol"]], token_pair=kw["symbol"])}):
+                res_ls = self.client.get("/api/live-spreads")
+            self.assertEqual(res_ls.status_code, 200)
+            ls_data = res_ls.get_json()
+            self.assertAlmostEqual(float(ls_data["min_pool_liquidity_usd"]), 5000.0, places=2)
+            rows_map = {r["pair"]: r for r in ls_data["rows"]}
+            self.assertTrue(rows_map["ARB/USDC"]["is_illiquid"])
+            self.assertEqual(rows_map["ARB/USDC"]["status"], "ILLIQUID")
+            self.assertAlmostEqual(float(rows_map["ARB/USDC"]["buy_pool_liquidity_usd"]), 1200.0, places=2)
+            self.assertAlmostEqual(float(rows_map["ARB/USDC"]["sell_pool_liquidity_usd"]), 150000.0, places=2)
+            self.assertFalse(rows_map["WETH/USDC"]["is_illiquid"])
+            self.assertEqual(ls_data["best_pair"], "WETH/USDC")
+        finally:
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
+        # 4. Auto-Trader blocks ILLIQUID routes cleanly
+        database.save_bot_setting("chain_id", 42161, user_id=uid)
+        database.save_bot_setting("auto_trade", True, user_id=uid)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=uid)
+        database.save_bot_setting("emergency_stop", False, user_id=uid)
+        database.save_bot_setting("trade_amount", 5.0, user_id=uid)
+        database.save_bot_setting("min_pool_liquidity_usd", 5000.0, user_id=uid)
+        database.save_bot_setting("wallet_address", "0x" + "1" * 40, user_id=uid)
+        funded_wb = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 100.0, "eth": 0.05}
+        with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+             patch("app.get_wallet_balances", return_value=funded_wb), \
+             patch("app.analyze_market", return_value=mkt_ill), \
+             patch("app.config.EMERGENCY_STOP", False):
+            cyc = app_mod.run_auto_trader_cycle()
+            self.assertEqual(cyc["executed"], [])
+            self.assertEqual(cyc["skipped"], [(uid, "ILLIQUID_POOL")])
+        st_ill = self.client.get("/api/status").get_json()
+        self.assertEqual(st_ill["status_code"], "ILLIQUID_POOL")
+
+        # 5. HTML & JS UI verification
+        html_body = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="chkHideIlliquidPools"', html_body)
+        self.assertIn("checked", html_body[html_body.index('id="chkHideIlliquidPools"'):html_body.index('id="chkHideIlliquidPools"') + 120])
+        self.assertIn('id="cfgMinPoolLiquidity"', html_body)
+        self.assertIn("toggleHideIlliquidPools", js_body)
 
 
 if __name__ == "__main__":
