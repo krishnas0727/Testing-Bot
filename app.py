@@ -268,10 +268,28 @@ try:
 except Exception as _r_err:
     print(f"[DEX App] Router configuration check warning: {_r_err}", flush=True)
 
+def _has_persisted_armed_live_user() -> bool:
+    """Return True if any user explicitly persisted live_trading_armed=true in SQLite without emergency_stop."""
+    try:
+        import database as _db_boot
+        with _db_boot.get_connection() as conn:
+            armed_rows = conn.execute(
+                "SELECT DISTINCT user_id FROM bot_settings WHERE key = 'live_trading_armed' AND LOWER(value) IN ('true', '1', '\"true\"')"
+            ).fetchall()
+            for row in armed_rows:
+                uid_val = row[0]
+                u_settings = load_all_bot_settings(user_id=uid_val) or {}
+                if bool(u_settings.get("live_trading_armed", False)) and not bool(u_settings.get("emergency_stop", True)):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 # Phase 4 Mandatory Runtime Safety Controls:
-# All automated and live trading features remain disarmed by default at startup.
+# Global defaults remain fail-closed unless explicitly persisted by a user without Emergency Stop.
 config.AUTO_TRADE_ENABLED = False
-config.LIVE_TRADING_ARMED = False
+config.LIVE_TRADING_ARMED = bool(getattr(config, "LIVE_TRADING_ARMED", False) or _has_persisted_armed_live_user())
 config.EMERGENCY_STOP = True
 config.TRADING_MODE = "MOCK"
 
@@ -3558,8 +3576,6 @@ def settings_api():
             if "trading_mode" in data and str(data["trading_mode"]).upper() in {"MOCK", "TESTNET", "LIVE"}:
                 val = str(data["trading_mode"]).upper()
                 save_bot_setting("trading_mode", val, user_id=uid)
-                if val != "LIVE":
-                    save_bot_setting("live_trading_armed", False, user_id=uid)
 
             # Disarming is permitted through settings, but arming requires explicit confirm_live=True
             # or the dedicated /api/trade/arm endpoint.
@@ -3845,7 +3861,6 @@ def switch_chain_api():
         prev_settings = load_all_bot_settings(user_id=uid)
         save_bot_setting("chain_id", chain_id, user_id=uid)
         save_bot_setting("rpc_url", chain_info["rpc_url"], user_id=uid)
-        save_bot_setting("live_trading_armed", False, user_id=uid)
         supported_pairs = _get_chain_supported_pairs(chain_id)
         prev_sym = str(prev_settings.get("symbol") or "").strip()
         chain_default_sym = str(chain_info.get("default_symbol") or getattr(config, "SYMBOL", "WETH/USDT"))
@@ -5459,7 +5474,7 @@ def health_check():
         "success": True,
         "status": "running",
         "mode": config.TRADING_MODE,
-        "live_trading_armed": config.LIVE_TRADING_ARMED,
+        "live_trading_armed": bool(getattr(config, "LIVE_TRADING_ARMED", False) or _has_persisted_armed_live_user()),
         "auto_trade_enabled": config.AUTO_TRADE_ENABLED,
         "emergency_stop": emergency_stop_active(),
         "chain": config.DEFAULT_CHAIN,

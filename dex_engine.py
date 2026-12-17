@@ -3596,6 +3596,8 @@ def execute_atomic_trade(plan: Dict[str, Any], is_manual: bool = False) -> Dict[
                 }
     if "live_trading_armed" in plan:
         is_armed = bool(plan.get("live_trading_armed"))
+    elif isinstance(plan_uid, int) and plan_uid > 0 and "live_trading_armed" in u_settings:
+        is_armed = bool(u_settings.get("live_trading_armed", False))
     else:
         is_armed = bool(getattr(config, "LIVE_TRADING_ARMED", False)) or bool(u_settings.get("live_trading_armed", False))
     if not is_armed:

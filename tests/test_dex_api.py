@@ -2122,6 +2122,66 @@ class DEXApiTests(unittest.TestCase):
                 if k in prev and prev[k] is not None:
                     database.save_bot_setting(k, prev[k], user_id=2)
 
+    def test_live_trading_armed_persists_across_restart_and_chain_switch(self):
+        """Verify live_trading_armed persists across restarts, chain switches, and mode changes until Disarm or Emergency Stop."""
+        import app as app_mod
+
+        prev = database.load_all_bot_settings(user_id=2)
+        orig_armed_global = config.LIVE_TRADING_ARMED
+        try:
+            self.client.post("/api/emergency-stop", json={"active": False})
+            res_arm = self.client.post("/api/trade/arm", json={"arm": True, "confirm_live": True})
+            self.assertEqual(res_arm.status_code, 200)
+            self.assertTrue(res_arm.get_json()["live_trading_armed"])
+
+            # Chain switch and trading_mode toggle must NOT disarm live_trading_armed
+            res_sw = self.client.post("/api/chain/switch", json={"chain_id": 42161})
+            self.assertEqual(res_sw.status_code, 200)
+            self.assertTrue(bool(database.load_all_bot_settings(user_id=2).get("live_trading_armed")))
+
+            res_mode = self.client.post("/api/settings", json={"trading_mode": "MOCK"})
+            self.assertEqual(res_mode.status_code, 200)
+            self.assertTrue(res_mode.get_json()["settings"]["live_trading_armed"])
+
+            res_live_mode = self.client.post("/api/settings", json={"trading_mode": "LIVE"})
+            self.assertEqual(res_live_mode.status_code, 200)
+            self.assertTrue(res_live_mode.get_json()["settings"]["live_trading_armed"])
+
+            # Simulated server restart check: DB armed state survives and /api/health reports armed
+            self.assertTrue(app_mod._has_persisted_armed_live_user())
+            config.LIVE_TRADING_ARMED = bool(app_mod._has_persisted_armed_live_user())
+            self.assertTrue(config.LIVE_TRADING_ARMED)
+            self.assertTrue(self.client.get("/api/health").get_json()["live_trading_armed"])
+
+            # Armed user proceeds past arming gate on /api/trade (never NOT_ARMED)
+            res_trade = self.client.post("/api/trade", json={"trade_amount": 5.0})
+            self.assertNotEqual((res_trade.get_json() or {}).get("status"), "NOT_ARMED")
+
+            # Explicitly clicking Disarm disarms live_trading_armed
+            res_disarm = self.client.post("/api/trade/arm", json={"arm": False})
+            self.assertEqual(res_disarm.status_code, 200)
+            self.assertFalse(res_disarm.get_json()["live_trading_armed"])
+            self.assertFalse(bool(database.load_all_bot_settings(user_id=2).get("live_trading_armed")))
+
+            # Unarmed user is still blocked with NOT_ARMED even if global LIVE_TRADING_ARMED is True
+            config.LIVE_TRADING_ARMED = True
+            res_blocked = self.client.post("/api/trade", json={"trade_amount": 5.0})
+            self.assertEqual(res_blocked.status_code, 400)
+            self.assertEqual(res_blocked.get_json()["status"], "NOT_ARMED")
+
+            # Re-arm then trigger Emergency Stop -> disarms live_trading_armed
+            self.client.post("/api/trade/arm", json={"arm": True, "confirm_live": True})
+            self.assertTrue(bool(database.load_all_bot_settings(user_id=2).get("live_trading_armed")))
+            res_kill = self.client.post("/api/emergency-stop", json={"active": True})
+            self.assertEqual(res_kill.status_code, 200)
+            self.assertFalse(res_kill.get_json()["live_trading_armed"])
+            self.assertFalse(bool(database.load_all_bot_settings(user_id=2).get("live_trading_armed")))
+        finally:
+            config.LIVE_TRADING_ARMED = orig_armed_global
+            for k in ("emergency_stop", "trading_mode", "live_trading_armed", "chain_id", "contract_address"):
+                if k in prev and prev[k] is not None:
+                    database.save_bot_setting(k, prev[k], user_id=2)
+
 
 if __name__ == "__main__":
     unittest.main()

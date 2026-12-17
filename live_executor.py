@@ -707,6 +707,8 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
     if "live_trading_armed" in plan:
         is_armed = bool(plan.get("live_trading_armed"))
+    elif isinstance(uid, int) and uid > 0 and "live_trading_armed" in user_settings:
+        is_armed = bool(user_settings.get("live_trading_armed", False))
     else:
         is_armed = bool(getattr(config, "LIVE_TRADING_ARMED", False)) or bool(user_settings.get("live_trading_armed", False))
     if not is_armed:

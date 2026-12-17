@@ -6026,7 +6026,7 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
         return;
     }
 
-    if (metamaskChainId && SUPPORTED_CHAINS[parseInt(metamaskChainId, 16)]) {
+    if (metamaskChainId && SUPPORTED_CHAINS[parseInt(metamaskChainId, 16)] && Number(currentSelectedChainId) !== Number(activeCid)) {
         fetch("/api/chain/switch", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
