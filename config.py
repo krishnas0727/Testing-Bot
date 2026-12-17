@@ -661,6 +661,54 @@ ON_CHAIN_STREAM_ENABLED = os.getenv("ON_CHAIN_STREAM_ENABLED", "true").lower() =
 LIVE_EXEC_RPC_URL = os.getenv("LIVE_EXEC_RPC_URL", "")
 # Required net profit AFTER gas, in stable units. Enforced on-chain via minProfit.
 LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.005"))
+# Dynamic trade-size profit margin percentage (default 0.05% of notional; floor is LIVE_MIN_NET_PROFIT_USDT)
+MIN_NET_PROFIT_PCT = float(os.getenv("MIN_NET_PROFIT_PCT", "0.05"))
+
+
+def get_min_net_profit_pct(user_settings: Optional[Dict[str, Any]] = None) -> float:
+    """Return effective minimum net profit percentage of trade size, honoring user override."""
+    if isinstance(user_settings, dict):
+        for key in ("min_net_profit_pct", "min_profit_pct"):
+            val = user_settings.get(key)
+            if val is not None:
+                try:
+                    parsed = float(val)
+                    if math.isfinite(parsed) and parsed >= 0.0:
+                        return parsed
+                except (TypeError, ValueError):
+                    pass
+    return float(MIN_NET_PROFIT_PCT)
+
+
+def compute_required_net_profit_usdt(
+    trade_amount_usdt: float,
+    *,
+    user_settings: Optional[Dict[str, Any]] = None,
+    trading_mode: Optional[str] = None,
+    min_profit_pct: Optional[float] = None,
+) -> float:
+    """Return dynamic minimum net profit (USDT): max(LIVE_MIN_NET_PROFIT_USDT, trade_amount * (MIN_NET_PROFIT_PCT / 100))."""
+    amt = max(0.0, float(trade_amount_usdt or 0.0))
+    eff_mode = str(
+        trading_mode
+        or ((user_settings or {}).get("trading_mode") if isinstance(user_settings, dict) else "")
+        or TRADING_MODE
+        or "MOCK"
+    ).upper()
+    pct = float(min_profit_pct) if min_profit_pct is not None else get_min_net_profit_pct(user_settings)
+    if eff_mode in ("LIVE", "TESTNET"):
+        abs_floor = max(float(LIVE_MIN_NET_PROFIT_USDT), float(MIN_PROFIT_USDT))
+    else:
+        abs_floor = float(MIN_PROFIT_USDT)
+    if isinstance(user_settings, dict) and user_settings.get("min_profit") is not None:
+        try:
+            u_min = float(user_settings["min_profit"])
+            if math.isfinite(u_min) and u_min >= 0.0:
+                abs_floor = max(abs_floor, u_min) if eff_mode in ("LIVE", "TESTNET") else u_min
+        except (TypeError, ValueError):
+            pass
+    scaled_margin = amt * (max(0.0, pct) / 100.0)
+    return round(max(abs_floor, scaled_margin), 6)
 LIVE_GAS_SAFETY_MULT = float(os.getenv("LIVE_GAS_SAFETY_MULT", "1.5"))
 LIVE_GAS_LIMIT_BUFFER = float(os.getenv("LIVE_GAS_LIMIT_BUFFER", "1.3"))
 LIVE_MAX_PRIORITY_GWEI = float(os.getenv("LIVE_MAX_PRIORITY_GWEI", "0.05"))

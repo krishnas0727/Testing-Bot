@@ -98,6 +98,7 @@ import config
 from arbitrage import (
     analyze_market,
     calculate_dynamic_trade_amount,
+    compute_required_net_profit_usdt,
     daily_loss_limit_reached,
     emergency_stop_active,
     execute_real_trade,
@@ -376,9 +377,17 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
     else:
         status_code, reason = _derive_auto_status_code(exec_status, last_res)
 
-    min_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)) or 0.005) if has_user else float(getattr(config, "MIN_PROFIT_USDT", 0.005))
-    if mode in ("LIVE", "TESTNET"):
-        min_req = max(min_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+    raw_trade_amt = (
+        float(detail["effective_trade_amount"])
+        if auto_enabled and detail.get("effective_trade_amount") and float(detail["effective_trade_amount"]) > 0
+        else float((user_settings.get("trade_amount") if has_user else None) or getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))
+    )
+    min_req = compute_required_net_profit_usdt(
+        raw_trade_amt,
+        user_settings=user_settings if has_user else None,
+        trading_mode=mode,
+    )
+    min_pct_val = config.get_min_net_profit_pct(user_settings if has_user else None)
 
     with _auto_trader_start_lock:
         thread_alive = bool(_auto_trader_thread is not None and _auto_trader_thread.is_alive())
@@ -399,6 +408,7 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
         "wallet_stable_balance": detail.get("wallet_stable_balance"),
         "wallet_eth_balance": detail.get("wallet_eth_balance"),
         "min_profit_threshold": round(min_req, 6),
+        "min_net_profit_pct": min_pct_val,
         "best_net_profit_usdt": detail.get("best_net_profit_usdt"),
         "updated_at": detail.get("updated_at") or utc_now_iso(),
     }
@@ -846,9 +856,11 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 skipped.append((uid, "UNREALISTIC_SPREAD_GUARD"))
                 continue
 
-            min_prof_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
-            if user_mode in ("LIVE", "TESTNET"):
-                min_prof_req = max(min_prof_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+            min_prof_req = compute_required_net_profit_usdt(
+                effective_amt,
+                user_settings=user_settings,
+                trading_mode=user_mode,
+            )
             np = float(best.get("net_profit_usdt", 0.0))
 
             if not market or not market.get("arbitrage_available", True) or not market.get("is_profitable"):
@@ -892,6 +904,11 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
 
             route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
             amt = float(effective_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+            min_prof_req = compute_required_net_profit_usdt(
+                amt,
+                user_settings=user_settings,
+                trading_mode=user_mode,
+            )
             if np <= 0 or np < min_prof_req:
                 _set_auto_trader_status(
                     uid,
@@ -1614,9 +1631,12 @@ def market_api():
                 current_exec_status = existing_detail.get("execution_status") or base_engine_status
             elif best:
                 net_p = float(best.get("net_profit_usdt", 0.0))
-                min_net_req = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
-                if mode in ("LIVE", "TESTNET"):
-                    min_net_req = max(min_net_req, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+                amt_for_min = float(best.get("amount_in") or parsed_amount or user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+                min_net_req = compute_required_net_profit_usdt(
+                    amt_for_min,
+                    user_settings=user_settings,
+                    trading_mode=mode,
+                )
                 if net_p <= 0 or net_p < min_net_req:
                     current_exec_status = (
                         f"STANDBY: Unprofitable spread (Net: -${abs(net_p):.4f} USDT)"
@@ -1891,6 +1911,7 @@ def verify_profit_api():
                     trading_mode=vp_mode,
                     gas_cost_override_usd=gas_info.get("l2_gas_cost_usd", gas_info.get("gas_cost_usd")),
                     slippage_pct=eff_slippage_vp,
+                    user_settings=user_settings,
                 )
                 net = result.get("net_profit_usdt", -999.0)
                 if best_net is None or net > best_net:
@@ -1938,6 +1959,7 @@ def verify_profit_api():
             "chain_name": chain_info.get("name", ""),
             "trade_amount": trade_amount,
             "net_profit_usdt": float(best_net),
+            "required_net_profit_usdt": float(best_result.get("required_net_profit_usdt") or compute_required_net_profit_usdt(trade_amount, user_settings=user_settings, trading_mode=vp_mode)),
             "net_profit_pct": float(best_result.get("net_profit_pct", 0)),
             "gross_return_usdt": float(best_result.get("usdt_out", 0)),
             "gross_profit_usdt": float(best_result.get("gross_profit_usdt", 0)),
@@ -3332,6 +3354,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "live_trading_armed": bool(user_settings.get("live_trading_armed", False)),
         "trading_mode": str(user_settings.get("trading_mode", "MOCK")),
         "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
+        "min_net_profit_pct": config.get_min_net_profit_pct(user_settings),
         "min_profit_percent": float(user_settings.get("min_profit_percent", getattr(config, "MIN_PROFIT_PERCENT", 0.005))),
         "trade_amount": float(user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
         "min_trade_amount": getattr(config, "MIN_TRADE_AMOUNT", 0.0001),
@@ -3449,6 +3472,19 @@ def settings_api():
                         save_bot_setting("min_profit", v, user_id=uid)
                 except (TypeError, ValueError):
                     pass
+
+            if "min_net_profit_pct" in data:
+                try:
+                    v = float(data["min_net_profit_pct"])
+                    if math.isfinite(v) and v >= 0:
+                        save_bot_setting("min_net_profit_pct", v, user_id=uid)
+                except (TypeError, ValueError):
+                    pass
+
+            if any(k in data for k in ("trade_amount", "max_trade_amount", "min_profit", "min_net_profit_pct")):
+                existing_det = user_auto_trader_details.get(uid)
+                if isinstance(existing_det, dict) and existing_det.get("status_code") != "EXECUTING":
+                    user_auto_trader_details.pop(uid, None)
 
             if "min_profit_percent" in data:
                 try:
@@ -4086,8 +4122,13 @@ def _build_unified_quote_payload(
     amt_val = float(best.get("amount_in") or trade_amount)
     dex_fees_val = float(best.get("dex_fees_usdt")) if best.get("dex_fees_usdt") is not None else round(amt_val * ((buy_fee_pct + sell_fee_pct) / 100.0), 4)
     gas_val = float(best.get("gas_cost_usdt", market.get("gas_cost_usdt", 0.0)))
-    live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005) or 0.005)
-    break_even_pct_val = round(((dex_fees_val + gas_val + live_min_profit) / max(amt_val, 1e-6)) * 100.0, 4)
+    dyn_min_profit = compute_required_net_profit_usdt(
+        amt_val,
+        user_settings=user_settings,
+        trading_mode=eff_mode,
+    )
+    min_profit_pct_val = config.get_min_net_profit_pct(user_settings)
+    break_even_pct_val = round(((dex_fees_val + gas_val + dyn_min_profit) / max(amt_val, 1e-6)) * 100.0, 4)
     active_pair = str(best.get("token_pair") or market.get("token_pair") or pair_sel["active_symbol"])
     if uid and pair_sel["pair_mode"] == "auto" and active_pair and str(user_settings.get("symbol") or "").strip() != active_pair:
         save_bot_setting("symbol", active_pair, user_id=uid)
@@ -4118,6 +4159,8 @@ def _build_unified_quote_payload(
         "buy_fee_tier_bps": int(best.get("buy_fee_tier_bps") or round(buy_fee_pct * 100)),
         "sell_fee_tier_bps": int(best.get("sell_fee_tier_bps") or round(sell_fee_pct * 100)),
         "net_profit_usdt": float(best.get("net_profit_usdt", market.get("net_profit", 0.0))),
+        "required_net_profit_usdt": round(dyn_min_profit, 6),
+        "min_net_profit_pct": min_profit_pct_val,
         "net_profit_percent": float(best.get("net_profit_percent", market.get("net_profit_percent", 0.0))),
         "max_price_impact_pct": float(best.get("max_price_impact_pct", market.get("price_impact", 0.0))),
         "execution_status": str(best.get("execution_status") or "EXECUTABLE"),
@@ -4355,7 +4398,12 @@ def _compute_live_spread_rows(
     """Evaluate all 6 core Arbitrum pairs and return (rows, best_row, live_min_profit)."""
     import arbitrage as _arbitrage_mod
     analyze_fn = _arbitrage_mod.analyze_market if _arbitrage_mod.analyze_market is not analyze_market else analyze_market
-    live_min_profit = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", getattr(config, "MIN_PROFIT_USDT", 0.005)))
+    spread_user_settings = load_all_bot_settings(user_id=uid) if uid else None
+    live_min_profit = compute_required_net_profit_usdt(
+        scan_amt,
+        min_profit_pct=config.get_min_net_profit_pct(spread_user_settings),
+        trading_mode="LIVE",
+    )
     default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
 
     def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
@@ -4798,6 +4846,7 @@ def live_spreads_api():
             "chain_id": target_cid,
             "trade_amount": scan_amt,
             "live_min_net_profit_usdt": live_min_profit,
+            "required_net_profit_usdt": round(live_min_profit, 6),
             "best_pair": best_pair_name,
             "best_route": best_row,
             "cached": False,

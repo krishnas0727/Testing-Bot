@@ -310,6 +310,48 @@ def calculate_dynamic_trade_amount(
     return max(0.0, safe_amt)
 
 
+def compute_required_net_profit_usdt(
+    trade_amount_usdt: float,
+    *,
+    user_settings: Optional[Dict[str, Any]] = None,
+    trading_mode: Optional[str] = None,
+    min_profit_pct: Optional[float] = None,
+) -> float:
+    """Return dynamic required net profit in USDT: max(LIVE_MIN_NET_PROFIT_USDT, trade_amount * (MIN_NET_PROFIT_PCT / 100))."""
+    amt = max(0.0, float(trade_amount_usdt or 0.0))
+    eff_mode = str(
+        trading_mode
+        or ((user_settings or {}).get("trading_mode") if isinstance(user_settings, dict) else "")
+        or getattr(config, "TRADING_MODE", "MOCK")
+    ).upper()
+    pct = float(min_profit_pct) if min_profit_pct is not None else None
+    if pct is None and isinstance(user_settings, dict):
+        for k in ("min_net_profit_pct", "min_profit_pct"):
+            if user_settings.get(k) is not None:
+                try:
+                    parsed = float(user_settings[k])
+                    if math.isfinite(parsed) and parsed >= 0.0:
+                        pct = parsed
+                        break
+                except (TypeError, ValueError):
+                    pass
+    if pct is None:
+        pct = float(getattr(config, "MIN_NET_PROFIT_PCT", 0.05))
+
+    min_cfg = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
+    live_cfg = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005))
+    abs_floor = max(live_cfg, min_cfg) if eff_mode in ("LIVE", "TESTNET") else min_cfg
+    if isinstance(user_settings, dict) and user_settings.get("min_profit") is not None:
+        try:
+            u_min = float(user_settings["min_profit"])
+            if math.isfinite(u_min) and u_min >= 0.0:
+                abs_floor = max(abs_floor, u_min) if eff_mode in ("LIVE", "TESTNET") else u_min
+        except (TypeError, ValueError):
+            pass
+    scaled_margin = amt * (max(0.0, pct) / 100.0)
+    return round(max(abs_floor, scaled_margin), 6)
+
+
 # ============================================================
 # MARKET SCANNER & PROFITABILITY GATES
 # ============================================================
@@ -1572,6 +1614,8 @@ def _calculate_net_profit(
     max_gas_price_gwei: Optional[float] = None,
     gas_cost_override_usd: Optional[float] = None,
     slippage_pct: Optional[float] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
+    min_net_profit_pct: Optional[float] = None,
 ) -> dict:
     """Calculate complete net profit for a proposed arbitrage trade.
 
@@ -1660,9 +1704,12 @@ def _calculate_net_profit(
     )
     is_gas_ok = (gas_price_gwei <= effective_gas_ceiling) and (gas_cost_usdt > 0)
     is_impact_ok = max_impact <= float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
-    min_profit_threshold = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
-    if eff_mode != "MOCK":
-        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+    min_profit_threshold = compute_required_net_profit_usdt(
+        trade_amt,
+        user_settings=user_settings,
+        trading_mode=eff_mode,
+        min_profit_pct=min_net_profit_pct,
+    )
 
     is_profitable = (
         net_profit_usdt > 0.0
@@ -1686,6 +1733,7 @@ def _calculate_net_profit(
         "slippage_cost_usdt": round(slippage_cost_usdt, 6),
         "slippage_buffer_usdt": round(slippage_buffer_usdt, 6),
         "slippage_pct": round(eff_slippage_pct, 4),
+        "required_net_profit_usdt": round(min_profit_threshold, 6),
         "net_profit_usdt": round(net_profit_usdt, 6),
         "net_profit_pct": round(net_profit_pct, 4),
         "buy_impact_pct": round(buy_impact, 4),
@@ -1988,6 +2036,7 @@ def execute_real_trade(
         max_gas_price_gwei=effective_gas_ceiling,
         gas_cost_override_usd=gas_info.get("l2_gas_cost_usd", gas_info.get("gas_cost_usd")),
         slippage_pct=eff_slippage_pct,
+        user_settings=user_settings,
     )
 
     print(
@@ -1998,10 +2047,12 @@ def execute_real_trade(
         flush=True
     )
 
-    # Gate 8: Net profit must be > 0 after real costs (unless explicit manual force_execute live test override is active)
-    min_profit_threshold = float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005)))
-    if mode == "LIVE":
-        min_profit_threshold = max(min_profit_threshold, float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+    # Gate 8: Net profit must exceed dynamic required net profit (unless explicit manual force_execute live test override is active)
+    min_profit_threshold = compute_required_net_profit_usdt(
+        trade_amt,
+        user_settings=user_settings,
+        trading_mode=mode,
+    )
 
     if not eff_force_execute and (not profit_check.get("is_profitable") or float(profit_check.get("net_profit_usdt", 0.0)) <= 0 or float(profit_check.get("net_profit_usdt", 0.0)) < min_profit_threshold):
         reason = profit_check.get("skip_reason") or f"INSUFFICIENT_PROFIT: Net profit (${profit_check.get('net_profit_usdt', 0.0):.6f} USDT) is not above threshold (${min_profit_threshold:.6f} USDT)"
@@ -2285,7 +2336,7 @@ def evaluate_swap_event_in_memory(
     best_route = (eval_res or {}).get("best_route") or {}
     net_profit = float(best_route.get("net_profit_usdt", 0.0)) if best_route else 0.0
     max_impact = float(best_route.get("max_price_impact_pct", 0.0)) if best_route else 0.0
-    min_net_req = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005)) if mode in ("LIVE", "TESTNET") else float(getattr(config, "MIN_PROFIT_USDT", 0.005))
+    min_net_req = compute_required_net_profit_usdt(trade_amount, user_settings=user_settings, trading_mode=mode)
     max_impact_cap = float(getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
 
     meets_profit = bool(best_route) and bool(best_route.get("is_profitable")) and (net_profit >= min_net_req)

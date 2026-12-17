@@ -1405,6 +1405,16 @@ function startClock() {
 // ============================================================
 
 const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
+let _userMinProfitUsdt = 0.005;
+let _userMinNetProfitPct = 0.05;
+let _latestLiveMinProfitUsdt = null;
+
+function computeRequiredNetProfitUsdt(tradeAmount, minProfitAbs = null, minProfitPct = null) {
+    const amt = Math.max(0.0, Number(tradeAmount ?? (typeof selectedTradeAmount !== "undefined" ? selectedTradeAmount : 5.0)) || 0.0);
+    const absFloor = Math.max(0.0001, Number(minProfitAbs ?? _userMinProfitUsdt ?? 0.005) || 0.005);
+    const pctMargin = Math.max(0.0, Number(minProfitPct ?? _userMinNetProfitPct ?? 0.05) || 0.0);
+    return Number(Math.max(absFloor, amt * (pctMargin / 100.0)).toFixed(6));
+}
 
 function getLiveSpreadThresholdPct(pairKey) {
     const pk = String(pairKey || "").trim();
@@ -1428,7 +1438,7 @@ function getLiveSpreadThresholdPct(pairKey) {
         const gasCost = Number(br.gas_cost_usdt || 0);
         const dexFees = Number(br.dex_fees_usdt || 0);
         if (amtIn > 0 && (gasCost > 0 || dexFees > 0)) {
-            const liveMin = 0.005;
+            const liveMin = computeRequiredNetProfitUsdt(amtIn);
             return Number((((dexFees + gasCost + liveMin) / amtIn) * 100.0).toFixed(4));
         }
     }
@@ -1728,14 +1738,14 @@ function renderLiveSpreadsTable() {
             ? Number(row.spread_gap_pct)
             : (spreadNum - beNum);
         const statusStr = String(row.status || "WAITING");
-        const liveMinProfit = 0.005;
+        const liveMinProfit = Number((_latestLiveMinProfitUsdt && _latestLiveMinProfitUsdt > 0) ? _latestLiveMinProfitUsdt : computeRequiredNetProfitUsdt(selectedTradeAmount || 5.0));
         const isIlliquid = statusStr === "ILLIQUID" || (spreadNum >= beNum && netNum <= 0);
         const displayStatus = isIlliquid ? "ILLIQUID" : statusStr;
         const isGreen = !isIlliquid && statusStr === "EXECUTE READY" && spreadNum >= beNum && netNum >= liveMinProfit;
         const isAmber = !isGreen && (isIlliquid || statusStr === "NEAR" || (netNum > -0.05 && gapNum >= -0.10));
         const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
         const gapColor = isIlliquid ? "#f59e0b" : (gapNum >= 0 ? "#10b981" : (gapNum >= -0.10 ? "#f59e0b" : "#64748b"));
-        const netColor = netNum >= 0.005 ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
+        const netColor = netNum >= liveMinProfit ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
         const badgeStyle = isGreen
             ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
             : (isAmber
@@ -1812,6 +1822,9 @@ async function fetchLiveSpreads(force = false) {
         _liveSpreadsLastUpdatedMs = Date.now();
         updateLiveSpreadsAgeLabel();
         _latestLiveSpreadsRows = data.rows;
+        if (data.live_min_net_profit_usdt !== undefined && Number(data.live_min_net_profit_usdt) > 0) {
+            _latestLiveMinProfitUsdt = Number(data.live_min_net_profit_usdt);
+        }
         const bestPair = String(data.best_pair || (data.rows[0] && data.rows[0].pair) || "").trim();
         const prevBestPair = _latestLiveSpreadBestPair;
         if (bestPair) {
@@ -2180,10 +2193,11 @@ function renderSpreadLogsSummaryAndRows(data) {
             : (isPeakHighlighted ? ' class="peak-spread-row"' : "");
         const peakBadgeHtml = isHighestRow ? ' <span class="peak-badge">PEAK</span>' : "";
 
-        const isLogGreen = maxSp >= reqSp && estNet >= 0.005;
+        const reqNetLog = computeRequiredNetProfitUsdt(item.trade_amount || selectedTradeAmount || 5.0);
+        const isLogGreen = maxSp >= reqSp && estNet >= reqNetLog;
         const isLogAmber = !isLogGreen && ((maxSp >= reqSp && estNet <= 0) || (estNet > -0.05 && (maxSp - reqSp) >= -0.10));
         const spColor = isHighestRow ? "#fbbf24" : (isLogGreen ? "#10b981" : (isLogAmber ? "#f59e0b" : "#94a3b8"));
-        const netColor = estNet >= 0.005 ? "#10b981" : (estNet > 0 ? "#34d399" : "#f87171");
+        const netColor = estNet >= reqNetLog ? "#10b981" : (estNet > 0 ? "#34d399" : "#f87171");
         const netSign = estNet >= 0 ? "+" : "-";
         return `<tr${rowClass}>
             <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${tsEsc}</td>
@@ -2653,6 +2667,12 @@ function updateDashboardUI(payload) {
 
     const autoToggle = document.getElementById("headerAutoTradeToggle");
     if (autoToggle) autoToggle.checked = Boolean(settings.auto_trade);
+    if (settings.min_profit !== undefined && Number.isFinite(Number(settings.min_profit))) {
+        _userMinProfitUsdt = Number(settings.min_profit);
+    }
+    if (settings.min_net_profit_pct !== undefined && Number.isFinite(Number(settings.min_net_profit_pct))) {
+        _userMinNetProfitPct = Number(settings.min_net_profit_pct);
+    }
 
     if (settings.emergency_stop !== undefined) {
         updateEmergencyStopUI(Boolean(settings.emergency_stop));
@@ -3277,14 +3297,19 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         best_route: { ...bestRoute, amount_in: amt, gross_return_usdt: grossOut, gas_cost_usdt: gasCost, net_profit_usdt: netProf, slippage_pct: activeSlipPct },
     };
 
+    const reqMinNet = Number(bestRoute.required_net_profit_usdt || marketMeta?.required_net_profit_usdt || computeRequiredNetProfitUsdt(amt));
+    const minNetLblEl = document.getElementById("arbMinNetLabel");
+    if (minNetLblEl) {
+        minNetLblEl.innerText = `(Min Net: $${reqMinNet.toFixed(4)})`;
+    }
     const planBadge = document.getElementById("arbPlanBadge");
     if (planBadge) {
         if (bestRoute.execution_status === "QUOTE_ONLY") {
             planBadge.innerText = "QUOTE_ONLY";
             planBadge.className = "badge badge-yellow";
         } else {
-            planBadge.innerText = netProf >= 0.005 ? "OPTIMAL ROUTE" : "STANDBY (< $0.005)";
-            planBadge.className = "badge " + (netProf >= 0.005 ? "badge-green" : "badge-yellow");
+            planBadge.innerText = netProf >= reqMinNet ? "OPTIMAL ROUTE" : `STANDBY (< $${reqMinNet.toFixed(4)})`;
+            planBadge.className = "badge " + (netProf >= reqMinNet ? "badge-green" : "badge-yellow");
         }
     }
 }
@@ -3329,10 +3354,14 @@ async function fetchUnifiedArbitrageQuote(force = false) {
                 renderLiveSpreadChart();
             }
         }
+        if (q.min_net_profit_pct !== undefined && Number.isFinite(Number(q.min_net_profit_pct))) {
+            _userMinNetProfitPct = Number(q.min_net_profit_pct);
+        }
         renderExecutionPlanFromRoute(q.best_route, q.trade_amount || selectedTradeAmount, {
             is_unified_quote: true,
             arbitrage_available: true,
             trading_mode: q.trading_mode,
+            required_net_profit_usdt: q.required_net_profit_usdt,
         });
         return q;
     } catch (e) {
@@ -4028,6 +4057,14 @@ function updateAutoTradeHeaderReason(autoStatus) {
     }
     const code = String(autoStatus.status_code || "").trim();
     const rawReason = String(autoStatus.reason || autoStatus.last_skip_reason || "").trim();
+    if (autoStatus.min_net_profit_pct !== undefined && Number.isFinite(Number(autoStatus.min_net_profit_pct))) {
+        _userMinNetProfitPct = Number(autoStatus.min_net_profit_pct);
+    }
+    const minThresh = Number(
+        autoStatus.min_profit_threshold && Number(autoStatus.min_profit_threshold) > 0
+            ? autoStatus.min_profit_threshold
+            : computeRequiredNetProfitUsdt(autoStatus.effective_trade_amount || selectedTradeAmount || 5.0)
+    );
     if (!autoStatus.auto_trade_enabled && (!code || code === "STANDBY")) {
         reasonEl.style.display = "none";
         reasonEl.innerText = "";
@@ -4049,10 +4086,12 @@ function updateAutoTradeHeaderReason(autoStatus) {
             autoBadge.className = "badge badge-green";
         }
     }
-    const displayTxt = rawReason || code;
+    const minTag = `Min Net: $${minThresh.toFixed(4)}`;
+    const baseTxt = rawReason || code;
+    const displayTxt = baseTxt ? (baseTxt.includes("Min ") ? baseTxt : `${baseTxt} · ${minTag}`) : minTag;
     if (displayTxt) {
         reasonEl.innerText = displayTxt;
-        reasonEl.title = rawReason ? `${code}: ${rawReason}` : code;
+        reasonEl.title = rawReason ? `${code}: ${rawReason} (${minTag})` : `${code} (${minTag})`;
         reasonEl.style.display = "inline-block";
         reasonEl.style.color = (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE")
             ? "#f87171"
@@ -4231,6 +4270,14 @@ async function loadSettings() {
         setValue("cfgPancakeV3AdapterAddress", s.pancakeswap_v3_adapter_address || "");
         setValue("cfgTradeAmount", s.trade_amount);
         setValue("cfgMinProfit", s.min_profit);
+        const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.05;
+        setValue("cfgMinNetProfitPct", effMinPct);
+        if (s.min_profit !== undefined && Number.isFinite(Number(s.min_profit))) {
+            _userMinProfitUsdt = Number(s.min_profit);
+        }
+        if (Number.isFinite(Number(effMinPct))) {
+            _userMinNetProfitPct = Number(effMinPct);
+        }
         setValue("cfgSlippage", s.slippage_pct);
         setValue("cfgPriceImpact", s.max_price_impact_pct);
         setValue("cfgGasCeiling", s.max_gas_price_gwei);
@@ -4550,6 +4597,11 @@ async function saveSettings(event) {
         pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
         trade_amount: parseFloat(document.getElementById("cfgTradeAmount").value),
         min_profit: parseFloat(document.getElementById("cfgMinProfit").value),
+        min_net_profit_pct: (() => {
+            const el = document.getElementById("cfgMinNetProfitPct");
+            const v = el ? parseFloat(el.value) : _userMinNetProfitPct;
+            return Number.isFinite(v) && v >= 0 ? v : 0.05;
+        })(),
         slippage_pct: parseFloat(document.getElementById("cfgSlippage").value),
         max_price_impact_pct: parseFloat(document.getElementById("cfgPriceImpact").value),
         max_gas_price_gwei: gasCeilingVal,
@@ -6294,8 +6346,9 @@ async function fetchMultiPairData(force = false) {
             const feeTagStr = (p.buy_fee_pct !== undefined && p.sell_fee_pct !== undefined)
                 ? `${Number(p.buy_fee_pct).toFixed(2)}%/${Number(p.sell_fee_pct).toFixed(2)}% fee`
                 : "";
+            const cardMinNet = computeRequiredNetProfitUsdt(p.trade_amount || selectedTradeAmount || 5);
             const netLineHtml = hasNetP
-                ? `<div style="font-size:11px; color:${netPVal >= 0.005 ? "var(--profit-color)" : "var(--text-secondary)"}; font-family:var(--font-mono); margin-bottom:4px;">Est. Net ($${Number(p.trade_amount || selectedTradeAmount || 5).toFixed(2)}): ${netSign}$${netPVal.toFixed(4)} ${feeTagStr ? `· ${feeTagStr}` : ""}</div>`
+                ? `<div style="font-size:11px; color:${netPVal >= cardMinNet ? "var(--profit-color)" : "var(--text-secondary)"}; font-family:var(--font-mono); margin-bottom:4px;">Est. Net ($${Number(p.trade_amount || selectedTradeAmount || 5).toFixed(2)}): ${netSign}$${netPVal.toFixed(4)} ${feeTagStr ? `· ${feeTagStr}` : ""}</div>`
                 : "";
 
             card.innerHTML = `

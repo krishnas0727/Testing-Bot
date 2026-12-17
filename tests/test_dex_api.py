@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.18", index_html)
+        self.assertIn("app.js?v=4.19", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1554,6 +1554,7 @@ class DEXApiTests(unittest.TestCase):
 
         uid = 2
         database.save_bot_setting("chain_id", 42161, user_id=uid)
+        database.save_bot_setting("auto_trade", True, user_id=uid)
         database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
         database.save_bot_setting("live_trading_armed", True, user_id=uid)
         database.save_bot_setting("emergency_stop", False, user_id=uid)
@@ -1640,6 +1641,90 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="headerAutoTradeReason"', html_body)
         self.assertIn("updateAutoTradeHeaderReason", js_body)
         self.assertIn("fetchAutoTradeStatus", js_body)
+
+    def test_dynamic_trade_size_profit_threshold_scaling(self):
+        """Dynamic minimum profit scales with trade size via MIN_NET_PROFIT_PCT and persists across settings, APIs, auto-trader, and UI."""
+        import app as app_mod
+
+        uid = 2
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(5.0, trading_mode="LIVE"), 0.005, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(50.0, trading_mode="LIVE"), 0.025, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(100.0, trading_mode="LIVE"), 0.050, places=6)
+
+        # Save min_net_profit_pct via POST /api/settings and confirm GET persistence
+        res_post = self.client.post("/api/settings", json={"trade_amount": 50.0, "min_profit": 0.005, "min_net_profit_pct": 0.05})
+        self.assertEqual(res_post.status_code, 200)
+        res_get = self.client.get("/api/settings")
+        self.assertEqual(res_get.status_code, 200)
+        self.assertAlmostEqual(float(res_get.get_json()["settings"]["min_net_profit_pct"]), 0.05, places=4)
+
+        # /api/status reports scaled threshold ($0.025 for $50 trade)
+        st_50 = self.client.get("/api/status").get_json()
+        self.assertAlmostEqual(float(st_50["min_profit_threshold"]), 0.025, places=6)
+        self.assertAlmostEqual(float(st_50["min_net_profit_pct"]), 0.05, places=4)
+
+        # /api/arbitrage/quote scales required_net_profit_usdt dynamically with requested amount
+        mock_mkt = {
+            "chain_id": 42161,
+            "arbitrage_available": True,
+            "is_profitable": False,
+            "token_pair": "WETH/USDC",
+            "gas_cost_usdt": 0.01,
+            "best_route": {
+                "chain_id": 42161,
+                "token_pair": "WETH/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "amount_in": 50.0,
+                "buy_fee_pct": 0.01,
+                "sell_fee_pct": 0.01,
+                "dex_fees_usdt": 0.01,
+                "gas_cost_usdt": 0.01,
+                "net_profit_usdt": 0.012,
+                "execution_status": "EXECUTABLE",
+            },
+        }
+        with patch("app.analyze_market", return_value=mock_mkt):
+            q_50 = self.client.get("/api/arbitrage/quote?chain_id=42161&amount=50&symbol=WETH/USDC").get_json()
+            self.assertAlmostEqual(float(q_50["required_net_profit_usdt"]), 0.025, places=6)
+            self.assertAlmostEqual(float(q_50["min_net_profit_pct"]), 0.05, places=4)
+            # break_even_pct = (0.01 + 0.01 + 0.025) / 50 * 100 = 0.09%
+            self.assertAlmostEqual(float(q_50["break_even_pct"]), 0.09, places=4)
+
+        # Auto-trader skips $50 trade if net_profit=$0.012 (< $0.025 required), even though $0.012 >= $0.005 flat floor
+        import arbitrage as arb_mod
+        arb_mod._user_last_trade.pop(uid, None)
+        database.save_bot_setting("chain_id", 42161, user_id=uid)
+        database.save_bot_setting("auto_trade", True, user_id=uid)
+        database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+        database.save_bot_setting("live_trading_armed", True, user_id=uid)
+        database.save_bot_setting("emergency_stop", False, user_id=uid)
+        database.save_bot_setting("trade_amount", 50.0, user_id=uid)
+        database.save_bot_setting("max_trade_amount", 100.0, user_id=uid)
+        database.save_bot_setting("min_profit", 0.005, user_id=uid)
+        database.save_bot_setting("min_net_profit_pct", 0.05, user_id=uid)
+        database.save_bot_setting("wallet_address", "0x" + "1" * 40, user_id=uid)
+        mock_mkt_edge = {**mock_mkt, "is_profitable": True}
+        funded_100 = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 100.0, "eth": 0.05}
+        with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+             patch("app.get_wallet_balances", return_value=funded_100), \
+             patch("app.analyze_market", return_value=mock_mkt_edge), \
+             patch("app.config.MAX_TRADE_AMOUNT", 100.0), \
+             patch("app.config.LIVE_MIN_NET_PROFIT_USDT", 0.005), \
+             patch("app.config.EMERGENCY_STOP", False):
+            cyc = app_mod.run_auto_trader_cycle()
+            self.assertEqual(cyc["executed"], [])
+            self.assertEqual(cyc["skipped"], [(uid, "BELOW_MIN_PROFIT")])
+        st_skip = self.client.get("/api/status").get_json()
+        self.assertEqual(st_skip["status_code"], "BELOW_MIN_PROFIT_THRESHOLD")
+        self.assertAlmostEqual(float(st_skip["min_profit_threshold"]), 0.025, places=6)
+
+        # Verify UI controls and dynamic helper exist in HTML/JS
+        html_body = self.client.get("/").get_data(as_text=True)
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn('id="cfgMinNetProfitPct"', html_body)
+        self.assertIn('id="arbMinNetLabel"', html_body)
+        self.assertIn("computeRequiredNetProfitUsdt", js_body)
 
 
 if __name__ == "__main__":

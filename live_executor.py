@@ -354,11 +354,16 @@ def _build_arb_params_tuple(
 
     force_execute = bool(plan.get("force_execute", False))
     gas_cost_est_usd = float(plan.get("gas_cost_usdt", 0.0))
-    margin_usd = float(
-        min_profit_override
-        if min_profit_override is not None
-        else (user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005))
-    )
+    if min_profit_override is not None:
+        margin_usd = float(min_profit_override)
+    elif hasattr(config, "compute_required_net_profit_usdt"):
+        margin_usd = float(config.compute_required_net_profit_usdt(
+            amount_in_f,
+            user_settings=user_settings,
+            trading_mode=str(plan.get("trading_mode") or _cfg("TRADING_MODE", "LIVE")),
+        ))
+    else:
+        margin_usd = float((user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005)))
     min_profit_raw = 0 if force_execute else int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
 
     slippage_pct = float(plan.get("slippage_pct") if plan.get("slippage_pct") is not None else (user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
@@ -754,11 +759,20 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
         buy_dex, sell_dex = plan["buy_dex"], plan["sell_dex"]
         force_execute = bool(plan.get("force_execute", False))
         try:
+            dyn_margin = (
+                0.0
+                if force_execute
+                else (
+                    float(config.compute_required_net_profit_usdt(float(plan.get("amount_in") or 0.0), user_settings=user_settings, trading_mode=mode))
+                    if hasattr(config, "compute_required_net_profit_usdt")
+                    else float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005))
+                )
+            )
             params, meta = _build_arb_params_tuple(
                 plan,
                 cid,
                 user_settings=user_settings,
-                min_profit_override=0.0 if force_execute else float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005)),
+                min_profit_override=dyn_margin,
             )
         except ValueError as exc:
             return _fail("TRADE SKIPPED", str(exc))

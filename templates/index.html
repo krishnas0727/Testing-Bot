@@ -684,7 +684,7 @@
                                 <strong id="arbDexFees">Included in Expected Output</strong>
                             </div>
                             <div class="plan-item-row highlight">
-                                <span style="color:var(--text-bright); font-weight:700;">Net Profit:</span>
+                                <span style="color:var(--text-bright); font-weight:700;">Net Profit:<span id="arbMinNetLabel" style="font-size:11px; font-weight:500; color:var(--text-muted); margin-left:6px;">(Min Net: $0.0050)</span></span>
                                 <strong id="arbNetProfit" style="color:var(--text-muted); font-size:16px;">--</strong>
                             </div>
                         </div>
@@ -1025,8 +1025,13 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                         </div>
 
                         <div class="form-group">
-                            <label>Minimum Net Profit (USDT)</label>
+                            <label>Minimum Net Profit Floor (USDT)</label>
                             <input type="number" id="cfgMinProfit" class="form-control" step="0.001" min="0.0001">
+                        </div>
+
+                        <div class="form-group">
+                            <label>Min Profit Margin (% of Trade Size)</label>
+                            <input type="number" id="cfgMinNetProfitPct" class="form-control" step="0.01" min="0" placeholder="0.05">
                         </div>
 
                         <div class="form-group">
@@ -1338,6 +1343,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.18"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.19"></script>
 </body>
 </html>
