@@ -4595,8 +4595,16 @@ def _compute_live_spread_rows(
             or (spread_pct >= break_even_pct and net_profit_usdt <= 0.0)
         )
 
+        is_v2_excl = bool(
+            low_fee_v3_only
+            and chain_has_v3
+            and (config.is_v2_dex_name(buy_dex, chain_id=target_cid) or config.is_v2_dex_name(sell_dex, chain_id=target_cid))
+        )
+
         if is_illiquid_row:
             row_status = "ILLIQUID"
+        elif is_v2_excl:
+            row_status = "WAITING"
         elif not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit:
             row_status = "EXECUTE READY"
         elif not is_guarded and net_profit_usdt > -0.05 and (spread_gap_pct >= -0.10 or spread_pct >= 0.20):
@@ -4655,7 +4663,12 @@ def _compute_live_spread_rows(
             return (0, valid_route, 0, spread_val, net_val)
 
         best_row = max(rows, key=_best_pair_rank_key)
-    update_latest_live_quotes(rows, chain_id=target_cid, trade_amount=scan_amt)
+    update_latest_live_quotes(
+        rows,
+        chain_id=target_cid,
+        trade_amount=scan_amt,
+        low_fee_v3_only=low_fee_v3_only,
+    )
     return rows, best_row, live_min_profit
 
 
@@ -4663,6 +4676,7 @@ LATEST_LIVE_QUOTES_LOCK = threading.Lock()
 LATEST_LIVE_QUOTES: Dict[str, Any] = {
     "chain_id": 42161,
     "trade_amount": 5.0,
+    "low_fee_v3_only": bool(getattr(config, "LOW_FEE_V3_ONLY", True)),
     "rows": [],
     "max_row": None,
     "updated_at_epoch": 0.0,
@@ -4675,21 +4689,51 @@ def clear_latest_live_quotes() -> None:
         LATEST_LIVE_QUOTES.update({
             "chain_id": 42161,
             "trade_amount": 5.0,
+            "low_fee_v3_only": config.get_low_fee_v3_only(),
             "rows": [],
             "max_row": None,
             "updated_at_epoch": 0.0,
         })
 
 
+def _row_uses_v2_dex(r: Dict[str, Any], chain_id: int = 42161) -> bool:
+    """Return True if a spread row involves any *_V2 DEX or is marked V2_EXCLUDED."""
+    if not isinstance(r, dict):
+        return False
+    if r.get("is_v2_excluded") or str(r.get("status") or "").upper() == "V2_EXCLUDED":
+        return True
+    bd = str(r.get("buy_dex") or "").strip()
+    sd = str(r.get("sell_dex") or "").strip()
+    return bool(
+        (bd and config.is_v2_dex_name(bd, chain_id=chain_id))
+        or (sd and config.is_v2_dex_name(sd, chain_id=chain_id))
+    )
+
+
 def update_latest_live_quotes(
     rows: List[Dict[str, Any]],
     chain_id: int = 42161,
     trade_amount: float = 5.0,
+    low_fee_v3_only: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Update thread-safe LATEST_LIVE_QUOTES snapshot with max-spread pair from latest async scan."""
-    valid_rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("route") != "N/A" and not r.get("unrealistic_spread_guard")]
-    if not valid_rows:
-        valid_rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("route") != "N/A"]
+    """Update thread-safe LATEST_LIVE_QUOTES snapshot with max-spread eligible pair from latest async scan."""
+    cid = int(chain_id)
+    v3_only = config.get_low_fee_v3_only() if low_fee_v3_only is None else bool(low_fee_v3_only)
+    chain_has_v3 = len(config.CHAIN_REGISTRY.get(cid, {}).get("v3_protocols") or {}) >= 2
+
+    base_rows = [r for r in (rows or []) if isinstance(r, dict) and r.get("route") != "N/A"]
+    unguarded_rows = [r for r in base_rows if not r.get("unrealistic_spread_guard")]
+    candidate_pool = unguarded_rows if unguarded_rows else base_rows
+
+    if v3_only and chain_has_v3:
+        candidate_pool = [r for r in candidate_pool if not _row_uses_v2_dex(r, chain_id=cid)]
+
+    liquid_pool = [
+        r for r in candidate_pool
+        if not r.get("is_illiquid") and str(r.get("status") or "").upper() != "ILLIQUID"
+    ]
+    valid_rows = liquid_pool if liquid_pool else candidate_pool
+
     max_row = (
         max(
             valid_rows,
@@ -4702,12 +4746,13 @@ def update_latest_live_quotes(
         else None
     )
     with LATEST_LIVE_QUOTES_LOCK:
-        LATEST_LIVE_QUOTES["chain_id"] = int(chain_id)
+        LATEST_LIVE_QUOTES["chain_id"] = cid
         LATEST_LIVE_QUOTES["trade_amount"] = float(trade_amount)
+        LATEST_LIVE_QUOTES["low_fee_v3_only"] = bool(v3_only)
         if rows:
             LATEST_LIVE_QUOTES["rows"] = [dict(r) for r in rows if isinstance(r, dict)]
+        LATEST_LIVE_QUOTES["max_row"] = dict(max_row) if max_row is not None else None
         if max_row is not None:
-            LATEST_LIVE_QUOTES["max_row"] = dict(max_row)
             LATEST_LIVE_QUOTES["updated_at_epoch"] = time.time()
     return dict(max_row) if max_row else None
 
@@ -4793,7 +4838,32 @@ def write_spread_log_tick_from_memory(tick_epoch: Optional[int] = None) -> Dict[
     ts_ist = database.format_ist_timestamp(epoch_sec)
 
     with LATEST_LIVE_QUOTES_LOCK:
+        cid_snap = int(LATEST_LIVE_QUOTES.get("chain_id") or 42161)
+        v3_only_snap = bool(config.get_low_fee_v3_only())
         max_row = dict(LATEST_LIVE_QUOTES["max_row"]) if isinstance(LATEST_LIVE_QUOTES.get("max_row"), dict) else None
+        rows_snap = [dict(r) for r in (LATEST_LIVE_QUOTES.get("rows") or []) if isinstance(r, dict)]
+
+    chain_has_v3 = len(config.CHAIN_REGISTRY.get(cid_snap, {}).get("v3_protocols") or {}) >= 2
+    if v3_only_snap and chain_has_v3 and max_row and _row_uses_v2_dex(max_row, chain_id=cid_snap):
+        v3_cands = [
+            r for r in rows_snap
+            if r.get("route") != "N/A"
+            and not r.get("unrealistic_spread_guard")
+            and not _row_uses_v2_dex(r, chain_id=cid_snap)
+            and not r.get("is_illiquid")
+            and str(r.get("status") or "").upper() != "ILLIQUID"
+        ]
+        max_row = (
+            max(
+                v3_cands,
+                key=lambda r: (
+                    float(r.get("spread_pct") or 0.0),
+                    float(r.get("net_profit_usdt") or -999.0),
+                ),
+            )
+            if v3_cands
+            else None
+        )
 
     if max_row:
         entry = {

@@ -1937,6 +1937,32 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("checked", html_body[html_body.index('id="cfgLowFeeV3Only"'):html_body.index('id="cfgLowFeeV3Only"') + 120])
         self.assertIn("cfgLowFeeV3Only", js_body)
 
+        # 5. Background 24/7 spread logger strictly excludes *_V2 (e.g. DeltaSwap_V2 -> Uniswap_V3) and illiquid rows when LOW_FEE_V3_ONLY=True
+        import database as _db_mod
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "v3_logger_guard.db")), \
+             patch.object(config, "SPREAD_LOGS_DIR", os.path.join(tmpdir, "logs"), create=True):
+            _db_mod.create_database()
+            _db_mod.ensure_spread_logs_table()
+            app_mod.clear_latest_live_quotes()
+            mixed_rows = {
+                "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "buy_price": 7.00, "sell_price": 7.154, "spread_pct": 2.20, "net_profit_usdt": -0.7076, "dex_fees_usdt": 0.025, "gas_cost_usdt": 0.0095, "is_illiquid": True, "execution_status": "EXECUTABLE"},
+                "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3004.5, "spread_pct": 0.15, "net_profit_usdt": -0.002, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "buy_pool_liquidity_usd": 2_000_000.0, "sell_pool_liquidity_usd": 1_500_000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+                "ARB/USDC": {"buy_dex": "SushiSwap_V2", "sell_dex": "PancakeSwap_V2", "buy_price": 0.25, "sell_price": 0.254, "spread_pct": 1.60, "net_profit_usdt": 0.04, "dex_fees_usdt": 0.015, "gas_cost_usdt": 0.0095, "buy_pool_liquidity_usd": 100_000.0, "sell_pool_liquidity_usd": 100_000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+                "WETH/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 3000.0, "sell_price": 3001.5, "spread_pct": 0.05, "net_profit_usdt": -0.007, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "buy_pool_liquidity_usd": 1_000_000.0, "sell_pool_liquidity_usd": 900_000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+                "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0000, "sell_price": 1.0003, "spread_pct": 0.03, "net_profit_usdt": -0.008, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "buy_pool_liquidity_usd": 5_000_000.0, "sell_pool_liquidity_usd": 4_000_000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+                "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.502, "spread_pct": 0.057, "net_profit_usdt": -0.006, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "buy_pool_liquidity_usd": 500_000.0, "sell_pool_liquidity_usd": 800_000.0, "is_illiquid": False, "execution_status": "EXECUTABLE"},
+            }
+            with patch("arbitrage.analyze_market", side_effect=lambda **kw: {"token_pair": kw["symbol"], "best_route": dict(mixed_rows[kw["symbol"]], token_pair=kw["symbol"])}):
+                tick_v3 = app_mod.collect_max_spread_log_tick(chain_id=42161, trade_amount=5.0)
+            self.assertIsNotNone(tick_v3)
+            self.assertEqual(tick_v3["pair"], "WETH/USDC")
+            self.assertEqual(tick_v3["buy_dex"], "Uniswap_V3")
+            self.assertEqual(tick_v3["sell_dex"], "PancakeSwap_V3")
+            self.assertFalse(tick_v3["buy_dex"].endswith("_V2"))
+            self.assertFalse(tick_v3["sell_dex"].endswith("_V2"))
+            app_mod.clear_latest_live_quotes()
+
 
 if __name__ == "__main__":
     unittest.main()
