@@ -703,15 +703,12 @@ def _evaluate_single_pair(
 
     low_fee_v3_only = config.get_low_fee_v3_only(user_settings)
     chain_v3_count = len(config.CHAIN_REGISTRY.get(chain_id_val, {}).get("v3_protocols") or {})
+    enforce_v3_only = bool(low_fee_v3_only and chain_v3_count >= 2)
     v3_route_quotes = {
         d: q for d, q in quotes.items()
         if not config.is_v2_dex_name(d, q, chain_id=chain_id_val)
     }
-    route_quotes = (
-        v3_route_quotes
-        if (low_fee_v3_only and chain_v3_count >= 2 and len(v3_route_quotes) >= 2)
-        else quotes
-    )
+    route_quotes = v3_route_quotes if enforce_v3_only else quotes
 
     opportunities = []
     for buy_dex, buy_q in route_quotes.items():
@@ -935,75 +932,131 @@ def _evaluate_single_pair(
             opportunities.append(opp)
 
     if not opportunities:
-        dex_keys = list(quotes.keys())
-        d1 = dex_keys[0]
-        d2 = dex_keys[1] if len(dex_keys) > 1 else d1
-        d1_src = quotes.get(d1, {}).get("source", "simulated-pool")
-        d2_src = quotes.get(d2, {}).get("source", "simulated-pool")
-        fallback_source = "on-chain-rpc" if (d1_src == "on-chain-rpc" and d2_src == "on-chain-rpc") else "simulated-pool"
-        fallback_exec_status = (
-            "QUOTE_ONLY"
-            if (
-                (quotes.get(d1) or {}).get("execution_status") == "QUOTE_ONLY"
-                or (quotes.get(d2) or {}).get("execution_status") == "QUOTE_ONLY"
-                or (config.is_v3_dex(d1, chain_id=chain_id_val) and not is_v3_execution_ready(d1, chain_id=chain_id_val, user_settings=user_settings))
-                or (config.is_v3_dex(d2, chain_id=chain_id_val) and not is_v3_execution_ready(d2, chain_id=chain_id_val, user_settings=user_settings))
+        dex_keys = list(v3_route_quotes.keys()) if enforce_v3_only else list(quotes.keys())
+        if enforce_v3_only and len(dex_keys) < 2:
+            ref_q = next(iter(v3_route_quotes.values()), next(iter(quotes.values()), {}))
+            ref_px = float((ref_q or {}).get("spot_price") or 0.0)
+            pdec_fb = 4 if (0.0 < ref_px < 10.0) else 2
+            ref_liq = resolve_quote_pool_liquidity_usd(ref_q)
+            opportunities.append({
+                "buy_dex": "",
+                "sell_dex": "",
+                "execution_status": "NO_V3_ROUTE",
+                "no_v3_route": True,
+                "token_pair": active_symbol,
+                "funding_token": quote_sym,
+                "requires_weth_balance": False,
+                "chain_id": chain_id_val,
+                "chain_name": chain_name_val,
+                "chain_label": chain_label_val,
+                "amount_in": trade_amount,
+                "weth_amount": 0.0,
+                "buy_price": round(ref_px, pdec_fb),
+                "sell_price": round(ref_px, pdec_fb),
+                "effective_buy_price": round(ref_px, pdec_fb),
+                "effective_sell_price": round(ref_px, pdec_fb),
+                "eth_price_usdt": round(avg_eth_price, 2),
+                "gross_return_usdt": round(trade_amount, 4),
+                "gross_profit_usdt": 0.0,
+                "gas_cost_usdt": round(gas_cost_usdt, 4),
+                "gas_price_gwei": gas_price_gwei,
+                "dex_fees_usdt": 0.0,
+                "net_profit_usdt": round(-gas_cost_usdt, 4),
+                "net_profit_percent": round((-gas_cost_usdt / trade_amount) * 100.0, 2) if trade_amount > 0 else 0.0,
+                "spread_usdt": 0.0,
+                "spread_pct": 0.0,
+                "buy_price_impact_pct": 0.0,
+                "sell_price_impact_pct": 0.0,
+                "max_price_impact_pct": 0.0,
+                "min_output_usdt": round(trade_amount, 4),
+                "slippage_pct": config.SLIPPAGE_PCT,
+                "min_profit_threshold": 0.0,
+                "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
+                "is_profitable": False,
+                "buy_pool_liquidity_usd": ref_liq,
+                "sell_pool_liquidity_usd": ref_liq,
+                "min_pool_liquidity_usd": round(min_liq_usd, 2),
+                "is_illiquid": True,
+                "profitability_status": "NO_V3_ROUTE",
+                "skip_reason": f"NO_V3_ROUTE: {active_symbol} lacks two liquid V3 pools.",
+                "is_v3_route": True,
+                "source": str((ref_q or {}).get("source") or "on-chain-rpc"),
+                "trading_mode": mode,
+                "is_simulated": bool(mode == "MOCK"),
+                "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
+                "includes_l1_fee": bool(mode != "MOCK"),
+                "timestamp": utc_now_ms(),
+                "timestamp_utc": utc_now_iso(),
+            })
+        else:
+            d1 = dex_keys[0]
+            d2 = dex_keys[1] if len(dex_keys) > 1 else d1
+            d1_src = quotes.get(d1, {}).get("source", "simulated-pool")
+            d2_src = quotes.get(d2, {}).get("source", "simulated-pool")
+            fallback_source = "on-chain-rpc" if (d1_src == "on-chain-rpc" and d2_src == "on-chain-rpc") else "simulated-pool"
+            fallback_exec_status = (
+                "QUOTE_ONLY"
+                if (
+                    (quotes.get(d1) or {}).get("execution_status") == "QUOTE_ONLY"
+                    or (quotes.get(d2) or {}).get("execution_status") == "QUOTE_ONLY"
+                    or (config.is_v3_dex(d1, chain_id=chain_id_val) and not is_v3_execution_ready(d1, chain_id=chain_id_val, user_settings=user_settings))
+                    or (config.is_v3_dex(d2, chain_id=chain_id_val) and not is_v3_execution_ready(d2, chain_id=chain_id_val, user_settings=user_settings))
+                )
+                else "EXECUTABLE"
             )
-            else "EXECUTABLE"
-        )
-        d1_liq = resolve_quote_pool_liquidity_usd(quotes.get(d1))
-        d2_liq = resolve_quote_pool_liquidity_usd(quotes.get(d2))
-        fb_illiquid = bool(
-            min_liq_usd > 0.0
-            and (
-                (d1_liq is not None and d1_liq < min_liq_usd)
-                or (d2_liq is not None and d2_liq < min_liq_usd)
+            d1_liq = resolve_quote_pool_liquidity_usd(quotes.get(d1))
+            d2_liq = resolve_quote_pool_liquidity_usd(quotes.get(d2))
+            fb_illiquid = bool(
+                min_liq_usd > 0.0
+                and (
+                    (d1_liq is not None and d1_liq < min_liq_usd)
+                    or (d2_liq is not None and d2_liq < min_liq_usd)
+                )
             )
-        )
-        opportunities.append({
-            "buy_dex": d1,
-            "sell_dex": d2,
-            "execution_status": fallback_exec_status,
-            "token_pair": active_symbol,
-            "chain_id": chain_id_val,
-            "chain_name": chain_name_val,
-            "chain_label": chain_label_val,
-            "amount_in": trade_amount,
-            "weth_amount": round(trade_amount / (quotes[d1]["spot_price"] or 3000.0), 6),
-            "buy_price": round(quotes[d1]["spot_price"], 2),
-            "sell_price": round(quotes[d2]["spot_price"], 2),
-            "effective_buy_price": round(quotes[d1]["spot_price"], 2),
-            "effective_sell_price": round(quotes[d2]["spot_price"], 2),
-            "eth_price_usdt": round(avg_eth_price, 2),
-            "gross_return_usdt": round(trade_amount, 4),
-            "gross_profit_usdt": 0.0,
-            "gas_cost_usdt": round(gas_cost_usdt, 4),
-            "gas_price_gwei": gas_price_gwei,
-            "net_profit_usdt": round(-gas_cost_usdt, 4),
-            "net_profit_percent": round((-gas_cost_usdt / trade_amount) * 100.0, 2),
-            "spread_usdt": round(quotes[d2]["spot_price"] - quotes[d1]["spot_price"], 2),
-            "spread_pct": 0.0,
-            "buy_price_impact_pct": 0.0,
-            "sell_price_impact_pct": 0.0,
-            "max_price_impact_pct": 0.0,
-            "min_output_usdt": round(trade_amount, 4),
-            "slippage_pct": config.SLIPPAGE_PCT,
-            "min_profit_threshold": 0.0,
-            "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
-            "is_profitable": False,
-            "buy_pool_liquidity_usd": d1_liq,
-            "sell_pool_liquidity_usd": d2_liq,
-            "min_pool_liquidity_usd": round(min_liq_usd, 2),
-            "is_illiquid": fb_illiquid,
-            "profitability_status": "ILLIQUID" if fb_illiquid else "NO_PROFITABLE_SPREAD",
-            "source": fallback_source,
-            "trading_mode": mode,
-            "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
-            "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
-            "includes_l1_fee": bool(mode != "MOCK"),
-            "timestamp": utc_now_ms(),
-            "timestamp_utc": utc_now_iso(),
-        })
+            opportunities.append({
+                "buy_dex": d1,
+                "sell_dex": d2,
+                "execution_status": fallback_exec_status,
+                "token_pair": active_symbol,
+                "chain_id": chain_id_val,
+                "chain_name": chain_name_val,
+                "chain_label": chain_label_val,
+                "amount_in": trade_amount,
+                "weth_amount": round(trade_amount / (quotes[d1]["spot_price"] or 3000.0), 6),
+                "buy_price": round(quotes[d1]["spot_price"], 2),
+                "sell_price": round(quotes[d2]["spot_price"], 2),
+                "effective_buy_price": round(quotes[d1]["spot_price"], 2),
+                "effective_sell_price": round(quotes[d2]["spot_price"], 2),
+                "eth_price_usdt": round(avg_eth_price, 2),
+                "gross_return_usdt": round(trade_amount, 4),
+                "gross_profit_usdt": 0.0,
+                "gas_cost_usdt": round(gas_cost_usdt, 4),
+                "gas_price_gwei": gas_price_gwei,
+                "net_profit_usdt": round(-gas_cost_usdt, 4),
+                "net_profit_percent": round((-gas_cost_usdt / trade_amount) * 100.0, 2),
+                "spread_usdt": round(quotes[d2]["spot_price"] - quotes[d1]["spot_price"], 2),
+                "spread_pct": 0.0,
+                "buy_price_impact_pct": 0.0,
+                "sell_price_impact_pct": 0.0,
+                "max_price_impact_pct": 0.0,
+                "min_output_usdt": round(trade_amount, 4),
+                "slippage_pct": config.SLIPPAGE_PCT,
+                "min_profit_threshold": 0.0,
+                "is_gas_acceptable": gas_info.get("is_gas_acceptable", True),
+                "is_profitable": False,
+                "buy_pool_liquidity_usd": d1_liq,
+                "sell_pool_liquidity_usd": d2_liq,
+                "min_pool_liquidity_usd": round(min_liq_usd, 2),
+                "is_illiquid": fb_illiquid,
+                "profitability_status": "ILLIQUID" if fb_illiquid else "NO_PROFITABLE_SPREAD",
+                "source": fallback_source,
+                "trading_mode": mode,
+                "is_simulated": bool(mode == "MOCK" or fallback_source != "on-chain-rpc"),
+                "gas_mode": "MOCK_SIMULATION" if mode == "MOCK" else "LIVE_ONCHAIN",
+                "includes_l1_fee": bool(mode != "MOCK"),
+                "timestamp": utc_now_ms(),
+                "timestamp_utc": utc_now_iso(),
+            })
 
     opportunities.sort(key=opp_net_profit_rank_key, reverse=True)
     best = select_best_opportunity(opportunities)
@@ -1583,11 +1636,23 @@ def analyze_market(
 
         all_opps = []
         eth_prices_seen = []
+        enforce_multi_v3 = bool(v3_only_flag and len(chain_entry.get("v3_protocols") or {}) >= 2)
         for r in valid_results:
-            all_opps.extend(r.get("opportunities") or [])
+            for o in (r.get("opportunities") or []):
+                if o.get("no_v3_route"):
+                    continue
+                if enforce_multi_v3 and (
+                    config.is_v2_dex_name(o.get("buy_dex"), o, chain_id=chain_id_val)
+                    or config.is_v2_dex_name(o.get("sell_dex"), o, chain_id=chain_id_val)
+                ):
+                    continue
+                all_opps.append(o)
             ep = float(r.get("eth_price_usdt") or 0.0)
             if ep > 10.0 and ("ETH" in str(r.get("token_pair", "")).upper()):
                 eth_prices_seen.append(ep)
+
+        if not all_opps:
+            all_opps = [r["best_route"] for r in valid_results if r.get("best_route")]
 
         # Attach execution_status dynamically if quotes missed it (e.g., unit mocks injecting V3 names)
         for opp_item in all_opps:

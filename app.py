@@ -691,10 +691,18 @@ def _apply_preferred_route(
     buy_dex: str = "",
     sell_dex: str = "",
     symbol: str = "",
+    *,
+    user_settings: Optional[Dict[str, Any]] = None,
+    chain_id: Optional[int] = None,
 ) -> None:
     """If an explicit (buy_dex, sell_dex) route matches an evaluated opportunity, pin it as best_route."""
     if not isinstance(market, dict) or not buy_dex or not sell_dex:
         return
+    eff_cid = int(chain_id if chain_id is not None else market.get("chain_id") or getattr(config, "CHAIN_ID", 42161))
+    chain_has_v3 = len(config.CHAIN_REGISTRY.get(eff_cid, {}).get("v3_protocols") or {}) >= 2
+    if config.get_low_fee_v3_only(user_settings) and chain_has_v3:
+        if config.is_v2_dex_name(buy_dex, chain_id=eff_cid) or config.is_v2_dex_name(sell_dex, chain_id=eff_cid):
+            return
     opps = market.get("opportunities") or []
     for opp in opps:
         if opp.get("buy_dex") == buy_dex and opp.get("sell_dex") == sell_dex:
@@ -1693,7 +1701,32 @@ def market_api():
                 buy_dex=pref_buy,
                 sell_dex=pref_sell,
                 symbol=pair_sel["active_symbol"],
+                user_settings=user_settings,
+                chain_id=target_cid,
             )
+        if isinstance(market, dict):
+            mkt_has_v3 = len(config.CHAIN_REGISTRY.get(target_cid, {}).get("v3_protocols") or {}) >= 2
+            if config.get_low_fee_v3_only(user_settings) and mkt_has_v3:
+                cur_best = market.get("best_route") if isinstance(market.get("best_route"), dict) else None
+                v3_opps = [
+                    o for o in (market.get("opportunities") or [])
+                    if isinstance(o, dict)
+                    and not o.get("no_v3_route")
+                    and not config.is_v2_dex_name(o.get("buy_dex"), o, chain_id=target_cid)
+                    and not config.is_v2_dex_name(o.get("sell_dex"), o, chain_id=target_cid)
+                ]
+                if v3_opps and cur_best and (
+                    config.is_v2_dex_name(cur_best.get("buy_dex"), cur_best, chain_id=target_cid)
+                    or config.is_v2_dex_name(cur_best.get("sell_dex"), cur_best, chain_id=target_cid)
+                ):
+                    picked_v3 = v3_opps[0]
+                    market["best_route"] = picked_v3
+                    market["buy_dex"] = picked_v3.get("buy_dex", "")
+                    market["sell_dex"] = picked_v3.get("sell_dex", "")
+                    market["spread_pct"] = picked_v3.get("spread_pct", market.get("spread_pct", 0.0))
+                    market["net_profit"] = picked_v3.get("net_profit_usdt", market.get("net_profit", 0.0))
+                if v3_opps:
+                    market["top_opportunities"] = v3_opps[:10]
         if not market:
             return jsonify({
                 "success": False,
@@ -4589,7 +4622,8 @@ def _compute_live_spread_rows(
                     br = v3_best
         buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
         sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
-        route_str = f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A"
+        no_v3_route = bool(br.get("no_v3_route", False))
+        route_str = "NO V3 ROUTE" if no_v3_route else (f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A")
 
         spread_raw = br.get("spread_pct") if br.get("spread_pct") is not None else mkt.get("spread_pct", 0.0)
         net_raw = br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else mkt.get("net_profit", 0.0)
@@ -4645,7 +4679,8 @@ def _compute_live_spread_rows(
             )
         )
         is_illiquid_row = bool(
-            br.get("is_illiquid")
+            no_v3_route
+            or br.get("is_illiquid")
             or below_min_liq
             or (spread_pct >= break_even_pct and net_profit_usdt <= 0.0)
         )
@@ -4670,6 +4705,7 @@ def _compute_live_spread_rows(
         return {
             "pair": pair_str,
             "route": route_str,
+            "no_v3_route": no_v3_route,
             "buy_dex": buy_dex,
             "sell_dex": sell_dex,
             "buy_price": round(buy_price_val, price_dec),
@@ -4697,6 +4733,12 @@ def _compute_live_spread_rows(
 
     with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
         rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
+
+    if low_fee_v3_only and chain_has_v3:
+        rows = [
+            r for r in rows
+            if not (r.get("pair") == "GMX/USDC" and (r.get("no_v3_route") or (r.get("is_illiquid") and not r.get("buy_dex"))))
+        ]
 
     best_row = None
     if rows:

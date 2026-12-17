@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.23", index_html)
+        self.assertIn("app.js?v=4.24", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1771,10 +1771,16 @@ class DEXApiTests(unittest.TestCase):
             },
         }
         gas_ok = {"gas_price_gwei": 0.02, "gas_cost_usd": 0.008, "l2_gas_cost_usd": 0.008, "is_gas_acceptable": True}
-        with patch("arbitrage.get_all_dex_quotes", return_value=low_liq_quotes), \
-             patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
-             patch("arbitrage.is_v3_execution_ready", return_value=True):
-            mkt_ill = arb_mod.analyze_market(custom_amount=5.0, chain_id=42161, user_id=uid, symbol="ARB/USDC", trading_mode="LIVE", scan_all_pairs=False)
+        prev_v3_only = database.load_all_bot_settings(user_id=uid).get("low_fee_v3_only")
+        database.save_bot_setting("low_fee_v3_only", False, user_id=uid)
+        try:
+            with patch("arbitrage.get_all_dex_quotes", return_value=low_liq_quotes), \
+                 patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+                 patch("arbitrage.is_v3_execution_ready", return_value=True):
+                mkt_ill = arb_mod.analyze_market(custom_amount=5.0, chain_id=42161, user_id=uid, symbol="ARB/USDC", trading_mode="LIVE", scan_all_pairs=False)
+        finally:
+            if prev_v3_only is not None:
+                database.save_bot_setting("low_fee_v3_only", prev_v3_only, user_id=uid)
         br_ill = mkt_ill["best_route"]
         self.assertTrue(br_ill["is_illiquid"])
         self.assertFalse(br_ill["is_profitable"])
@@ -2179,6 +2185,77 @@ class DEXApiTests(unittest.TestCase):
         finally:
             config.LIVE_TRADING_ARMED = orig_armed_global
             for k in ("emergency_stop", "trading_mode", "live_trading_armed", "chain_id", "contract_address"):
+                if k in prev and prev[k] is not None:
+                    database.save_bot_setting(k, prev[k], user_id=2)
+
+    def test_v3_only_enforced_when_less_than_two_v3_quotes_and_gmx_excluded(self):
+        """Verify LOW_FEE_V3_ONLY never falls back to *_V2 routes and excludes GMX/USDC when no V3-to-V3 route exists."""
+        import app as app_mod
+        import arbitrage as arb_mod
+
+        prev = database.load_all_bot_settings(user_id=2)
+        try:
+            database.save_bot_setting("chain_id", 42161, user_id=2)
+            database.save_bot_setting("low_fee_v3_only", True, user_id=2)
+            database.save_bot_setting("pair_mode", "manual", user_id=2)
+            database.save_bot_setting("symbol", "WETH/USDC", user_id=2)
+            database.save_bot_setting("preferred_buy_dex", "SushiSwap_V2", user_id=2)
+            database.save_bot_setting("preferred_sell_dex", "Uniswap_V2", user_id=2)
+            arb_mod._MARKET_CACHE.clear()
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
+            gas_ok = {"gas_price_gwei": 0.02, "gas_cost_usd": 0.010, "l2_gas_cost_usd": 0.010, "is_gas_acceptable": True}
+
+            # 1. GMX/USDC with 1 V3 DEX + V2 DEX must NOT fall back to V2 route
+            gmx_quotes = {
+                "DeltaSwap_V2": {"dex": "DeltaSwap_V2", "spot_price": 6.65, "base_reserve": 500.0, "quote_reserve": 3325.0, "pool_tvl_usd": 6650.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 6.55, "base_reserve": 2000.0, "quote_reserve": 13100.0, "pool_tvl_usd": 26200.0, "fee_pct": 0.30, "fee_tier_bps": 3000, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+            with patch("arbitrage.get_all_dex_quotes", return_value=gmx_quotes), \
+                 patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+                 patch("arbitrage.is_v3_execution_ready", return_value=True):
+                mkt_gmx = arb_mod.analyze_market(custom_amount=5.0, chain_id=42161, user_id=2, symbol="GMX/USDC", trading_mode="LIVE", scan_all_pairs=False)
+                self.assertTrue(mkt_gmx["best_route"].get("no_v3_route"))
+                self.assertEqual(mkt_gmx["best_route"]["buy_dex"], "")
+                self.assertEqual(mkt_gmx["best_route"]["sell_dex"], "")
+
+            # 2. WETH/USDC /api/market rejects SushiSwap_V2 -> Uniswap_V2 preferred route and returns pure V3-to-V3
+            weth_quotes = {
+                "SushiSwap_V2": {"dex": "SushiSwap_V2", "spot_price": 1450.0, "base_reserve": 500.0, "quote_reserve": 725_000.0, "pool_tvl_usd": 1_450_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "Uniswap_V2": {"dex": "Uniswap_V2", "spot_price": 1475.0, "base_reserve": 500.0, "quote_reserve": 737_500.0, "pool_tvl_usd": 1_475_000.0, "fee_pct": 0.30, "is_v3": False, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 1465.0, "base_reserve": 500.0, "quote_reserve": 732_500.0, "pool_tvl_usd": 1_465_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 1465.8, "base_reserve": 500.0, "quote_reserve": 732_900.0, "pool_tvl_usd": 1_465_800.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 1465.2, "base_reserve": 500.0, "quote_reserve": 732_600.0, "pool_tvl_usd": 1_465_200.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+            with patch("arbitrage.get_all_dex_quotes", return_value=weth_quotes), \
+                 patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+                 patch("arbitrage.is_v3_execution_ready", return_value=True):
+                res_mkt = self.client.get("/api/market?chain_id=42161&symbol=WETH/USDC&amount=5")
+                self.assertEqual(res_mkt.status_code, 200)
+                br = res_mkt.get_json()["data"]["best_route"]
+                self.assertFalse(br["buy_dex"].endswith("_V2"))
+                self.assertFalse(br["sell_dex"].endswith("_V2"))
+                self.assertIn(br["buy_dex"], ("Uniswap_V3", "PancakeSwap_V3", "Camelot_V3"))
+                self.assertIn(br["sell_dex"], ("Uniswap_V3", "PancakeSwap_V3", "Camelot_V3"))
+
+            # 3. /api/live-spreads omits GMX/USDC when no V3 route exists and keeps V3 required spread < 0.40%
+            def _quotes_by_sym(amt, base_sym, quote_sym, **_kw):
+                return gmx_quotes if base_sym == "GMX" else weth_quotes
+
+            arb_mod._MARKET_CACHE.clear()
+            app_mod._LIVE_SPREADS_CACHE.clear()
+            with patch("arbitrage.get_all_dex_quotes", side_effect=_quotes_by_sym), \
+                 patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+                 patch("arbitrage.is_v3_execution_ready", return_value=True):
+                ls = self.client.get("/api/live-spreads?amount=5").get_json()
+            pairs_seen = [r["pair"] for r in ls["rows"]]
+            self.assertNotIn("GMX/USDC", pairs_seen)
+            for r in ls["rows"]:
+                self.assertFalse(r["buy_dex"].endswith("_V2"), r)
+                self.assertFalse(r["sell_dex"].endswith("_V2"), r)
+                self.assertLess(float(r["break_even_pct"]), 0.40, r)
+        finally:
+            for k in ("chain_id", "low_fee_v3_only", "pair_mode", "symbol", "preferred_buy_dex", "preferred_sell_dex"):
                 if k in prev and prev[k] is not None:
                     database.save_bot_setting(k, prev[k], user_id=2)
 

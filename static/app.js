@@ -1759,7 +1759,13 @@ function renderLiveSpreadsTable() {
     const chkEl = document.getElementById("chkHideIlliquidPools");
     const hideIlliquid = chkEl ? Boolean(chkEl.checked) : _hideIlliquidPools;
     const visibleRows = hideIlliquid
-        ? rows.filter(r => !(r.is_illiquid === true || String(r.status || "").toUpperCase() === "ILLIQUID"))
+        ? rows.filter(r => {
+            const stUp = String(r.status || "").toUpperCase();
+            const rtStr = String(r.route || "");
+            const isNoV3 = Boolean(r.no_v3_route) || rtStr === "NO V3 ROUTE";
+            const gmxNoLiquidV3 = (r.pair === "GMX/USDC") && (isNoV3 || Boolean(r.is_v2_excluded) || Boolean(r.is_illiquid) || stUp === "ILLIQUID" || rtStr.includes("_V2") || rtStr === "N/A");
+            return !(r.is_illiquid === true || stUp === "ILLIQUID" || isNoV3 || gmxNoLiquidV3);
+        })
         : rows;
     if (visibleRows.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">All scanned pools are currently below the $${Number(_userMinPoolLiquidityUsd || 5000).toLocaleString("en-US")} liquidity minimum (uncheck "Hide Illiquid Pools" to inspect).</td></tr>`;
