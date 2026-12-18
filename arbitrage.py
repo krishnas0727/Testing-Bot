@@ -1456,6 +1456,8 @@ def analyze_market(
     trading_mode: Optional[str] = None,
     scan_all_pairs: Optional[bool] = None,
     pairs: Optional[Any] = None,
+    pre_fetched_quotes: Optional[Dict[str, Dict[str, Any]]] = None,
+    skip_alt_pair_enrich: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Scan all supported DEX pools for executable arbitrage routes.
     
@@ -1748,20 +1750,21 @@ def analyze_market(
     market_data = _evaluate_single_pair(
         base_sym, quote_sym, active_symbol, trade_amount, chain_id_val, chain_name_val, chain_label_val,
         mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
-        max_trade_amount=max_trade, user_settings=user_settings,
+        max_trade_amount=max_trade, pre_fetched_quotes=pre_fetched_quotes, user_settings=user_settings,
     )
     if market_data:
         market_data["scan_ms"] = round((time.perf_counter() - scan_start_perf) * 1000.0, 2)
     if market_data and market_data.get("best_route"):
-        market_data["dex_prices"] = enrich_dex_prices_for_chain(
-            chain_id=chain_id_val,
-            active_symbol=active_symbol,
-            prices=market_data.get("prices") or {},
-            reserves=market_data.get("reserves") or {},
-            quotes_by_pair={active_symbol: market_data.get("dex_prices") or {}},
-            alt_fetch_amount=trade_amount,
-            trading_mode=mode,
-        )
+        if not skip_alt_pair_enrich:
+            market_data["dex_prices"] = enrich_dex_prices_for_chain(
+                chain_id=chain_id_val,
+                active_symbol=active_symbol,
+                prices=market_data.get("prices") or {},
+                reserves=market_data.get("reserves") or {},
+                quotes_by_pair={active_symbol: market_data.get("dex_prices") or {}},
+                alt_fetch_amount=trade_amount,
+                trading_mode=mode,
+            )
         _MARKET_CACHE[cache_key] = (now, market_data)
     return market_data
 

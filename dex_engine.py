@@ -1726,7 +1726,8 @@ def fetch_v3_quote(
 
             if any_call_answered or (candidates and best_fee is None):
                 for mk, why in failed_tiers:
-                    _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {base_sym}/{quote_sym}")
+                    if _is_cacheable_v3_rejection(why, allow_empty_quoter=False):
+                        _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {base_sym}/{quote_sym}")
 
     if best_base_out > 0 and best_fee is not None:
         return _build_v3_quote_payload(
@@ -1885,6 +1886,85 @@ def _resolve_token_decimals_fast(sym: str, tok_info: Dict[str, Any], chain_id: O
     return get_token_decimals(addr, fallback_decimals=fb, chain_id=chain_id) if addr else fb
 
 
+def _is_cacheable_v3_rejection(why: str, *, allow_empty_quoter: bool = True) -> bool:
+    """Return True only when a V3 tier rejection reflects missing/illiquid/invalid pool state, not transient RPC glitches."""
+    w = str(why or "").lower()
+    if not w:
+        return False
+    if not allow_empty_quoter and "empty/invalid quoter" in w:
+        return False
+    transient_markers = (
+        "reverse quoter",
+        "timeout",
+        "timed out",
+        "429",
+        "too many requests",
+        "rate limit",
+        "connection",
+        "network",
+        "unavailable",
+        "http ",
+        "header not found",
+    )
+    if any(m in w for m in transient_markers):
+        return False
+    return True
+
+
+def _eth_call_multicall3_chunked(
+    mc_addr: str,
+    calls: List[Tuple[str, bool, str]],
+    chain_id: Optional[int] = None,
+    *,
+    max_chunk_size: int = 14,
+    max_workers: int = 3,
+) -> Optional[List[Tuple[bool, str]]]:
+    """Execute Multicall3 aggregate3 calls in bounded chunks, bisecting reverting chunks automatically.
+
+    Returns None if no chunk returned a valid aggregate3 payload (e.g. RPC down / mocked '0x'),
+    allowing callers to trigger their standard fallback cleanly without poisoning caches.
+    """
+    if not calls:
+        return []
+    chunk_sz = max(1, int(max_chunk_size))
+    chunks = [calls[i:i + chunk_sz] for i in range(0, len(calls), chunk_sz)]
+
+    def _run_chunk(sub_calls: List[Tuple[str, bool, str]], allow_bisect_on_all_fail: bool = True) -> Tuple[bool, List[Tuple[bool, str]]]:
+        try:
+            raw = eth_call(mc_addr, encode_multicall3_aggregate3(sub_calls), chain_id=chain_id)
+            dec = decode_multicall3_aggregate3(raw)
+            if dec is not None and len(dec) == len(sub_calls):
+                return True, dec
+        except Exception:
+            pass
+        if len(sub_calls) <= 1 or not allow_bisect_on_all_fail:
+            return False, [(False, "0x")] * len(sub_calls)
+        mid = len(sub_calls) // 2
+        ok_l, res_l = _run_chunk(sub_calls[:mid], allow_bisect_on_all_fail=True)
+        # If single-chunk fallback (e.g. RPC returning "0x" globally) failed both left half and sub-bisects,
+        # avoid fan-out on the right half if left never succeeded and caller only had 1 top-level chunk.
+        if not ok_l and len(chunks) == 1 and len(sub_calls) == len(calls):
+            ok_r, res_r = _run_chunk(sub_calls[mid:], allow_bisect_on_all_fail=False)
+        else:
+            ok_r, res_r = _run_chunk(sub_calls[mid:], allow_bisect_on_all_fail=True)
+        return (ok_l or ok_r), (res_l + res_r)
+
+    if len(chunks) == 1:
+        any_ok, merged = _run_chunk(chunks[0], allow_bisect_on_all_fail=True)
+        return merged if any_ok else None
+
+    with ThreadPoolExecutor(max_workers=min(len(chunks), max(1, int(max_workers)))) as ex:
+        chunk_outcomes = list(ex.map(lambda c: _run_chunk(c, True), chunks))
+
+    any_ok = any(ok for ok, _ in chunk_outcomes)
+    if not any_ok:
+        return None
+    merged_out: List[Tuple[bool, str]] = []
+    for _, part in chunk_outcomes:
+        merged_out.extend(part)
+    return merged_out
+
+
 def fetch_all_quotes_multicall3(
     amount_usdt: float,
     base_sym: str = "WETH",
@@ -1893,6 +1973,7 @@ def fetch_all_quotes_multicall3(
     trading_mode: Optional[str] = None,
     *,
     pairs: Optional[List[str]] = None,
+    include_v2: bool = True,
 ) -> Optional[Dict[str, Any]]:
     """Batch V2 (getReserves + getAmountsOut) and V3 (QuoterV2.quoteExactInputSingle) across pairs in ONE Multicall3 RPC round-trip.
 
@@ -1962,7 +2043,7 @@ def fetch_all_quotes_multicall3(
         }
 
         for dex_name in dexes:
-            if config.is_v3_dex(dex_name, chain_id=cid):
+            if not include_v2 or config.is_v3_dex(dex_name, chain_id=cid):
                 continue
             if cid == 1:
                 kd = KNOWN_PAIRS.get(dex_name) or {}
@@ -1996,8 +2077,7 @@ def fetch_all_quotes_multicall3(
     if missing_pair_queries:
         gp_calls = [(fq_factory, True, encode_get_pair(ba, qa)) for (_, _, fq_factory, _, ba, qa) in missing_pair_queries]
         try:
-            gp_raw = eth_call(mc_addr, encode_multicall3_aggregate3(gp_calls), chain_id=chain_id)
-            gp_res = decode_multicall3_aggregate3(gp_raw)
+            gp_res = _eth_call_multicall3_chunked(mc_addr, gp_calls, chain_id=chain_id, max_chunk_size=32)
             if gp_res is None or len(gp_res) != len(missing_pair_queries):
                 return None
             for (pair_str, dex_name, _, cache_k, _, _), (ok, ret_hex) in zip(missing_pair_queries, gp_res):
@@ -2028,11 +2108,10 @@ def fetch_all_quotes_multicall3(
             continue
         missing_t0.append((p_addr, t0_k))
 
-    if missing_t0:
+    if missing_t0 and include_v2:
         t0_calls = [(pa, True, "0x0dfe1681") for (pa, _) in missing_t0]
         try:
-            t0_raw = eth_call(mc_addr, encode_multicall3_aggregate3(t0_calls), chain_id=chain_id)
-            t0_res = decode_multicall3_aggregate3(t0_raw)
+            t0_res = _eth_call_multicall3_chunked(mc_addr, t0_calls, chain_id=chain_id, max_chunk_size=32)
             if t0_res is None or len(t0_res) != len(missing_t0):
                 return None
             for (_, t0_k), (ok, ret_hex) in zip(missing_t0, t0_res):
@@ -2078,6 +2157,8 @@ def fetch_all_quotes_multicall3(
                     call_tags.append(("v3_fwd", pair_str, dex_name, tier, mk))
                 continue
 
+            if not include_v2:
+                continue
             p_addr = resolved_pairs.get((pair_str, dex_name))
             if not p_addr:
                 continue
@@ -2095,8 +2176,13 @@ def fetch_all_quotes_multicall3(
         return None if pairs is None else {}
 
     try:
-        mc_raw = eth_call(mc_addr, encode_multicall3_aggregate3(batch_calls), chain_id=chain_id)
-        mc_decoded = decode_multicall3_aggregate3(mc_raw)
+        has_v3_calls = any(t[0] == "v3_fwd" for t in call_tags)
+        mc_decoded = _eth_call_multicall3_chunked(
+            mc_addr,
+            batch_calls,
+            chain_id=chain_id,
+            max_chunk_size=14 if has_v3_calls else 32,
+        )
         if mc_decoded is None or len(mc_decoded) != len(batch_calls):
             return None
     except Exception:
@@ -2233,8 +2319,7 @@ def fetch_all_quotes_multicall3(
 
         if v3_fac_calls:
             try:
-                fac_raw = eth_call(mc_addr, encode_multicall3_aggregate3(v3_fac_calls), chain_id=chain_id)
-                fac_dec = decode_multicall3_aggregate3(fac_raw)
+                fac_dec = _eth_call_multicall3_chunked(mc_addr, v3_fac_calls, chain_id=chain_id, max_chunk_size=32)
                 if fac_dec and len(fac_dec) == len(v3_fac_calls):
                     for ck, (ok_f, ret_f) in zip(v3_fac_keys, fac_dec):
                         if ok_f and ret_f and ret_f != "0x" and len(ret_f) >= 66:
@@ -2279,8 +2364,7 @@ def fetch_all_quotes_multicall3(
         pool_metrics: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         if liq_calls:
             try:
-                liq_raw = eth_call(mc_addr, encode_multicall3_aggregate3(liq_calls), chain_id=chain_id)
-                liq_dec = decode_multicall3_aggregate3(liq_raw)
+                liq_dec = _eth_call_multicall3_chunked(mc_addr, liq_calls, chain_id=chain_id, max_chunk_size=32)
                 if liq_dec and len(liq_dec) == len(liq_calls):
                     for ltag, (ok_l, ret_l) in zip(liq_tags, liq_dec):
                         kind_l = ltag[0]
@@ -2348,8 +2432,10 @@ def fetch_all_quotes_multicall3(
             else:
                 del v3_candidates[v3_k]
                 if v3_k in v3_answered:
+                    allow_empty = not bool(vm.get("is_dynamic_fee"))
                     for mk, why in v3_failed_tiers.get(v3_k, []):
-                        _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
+                        if _is_cacheable_v3_rejection(why, allow_empty_quoter=allow_empty):
+                            _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
 
     # Pass 3: Batch reverse verification for top V3 candidates (up to 2 highest-liquidity tiers per DEX/pair) in ONE aggregate3 call
     v3_rev_calls: List[Tuple[str, bool, str]] = []
@@ -2369,8 +2455,7 @@ def fetch_all_quotes_multicall3(
     rev_map: Dict[Tuple[str, str, int], Tuple[bool, Optional[Dict[str, Any]]]] = {}
     if v3_rev_calls:
         try:
-            rev_raw_mc = eth_call(mc_addr, encode_multicall3_aggregate3(v3_rev_calls), chain_id=chain_id)
-            rev_dec_mc = decode_multicall3_aggregate3(rev_raw_mc)
+            rev_dec_mc = _eth_call_multicall3_chunked(mc_addr, v3_rev_calls, chain_id=chain_id, max_chunk_size=12)
             if rev_dec_mc and len(rev_dec_mc) == len(v3_rev_calls):
                 for (pair_str, dex_name, tier), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
                     vm = v3_meta_map[(pair_str, dex_name)]
@@ -2402,8 +2487,10 @@ def fetch_all_quotes_multicall3(
                 break
 
         if (pair_str, dex_name) in v3_answered:
+            allow_empty = not bool(vm.get("is_dynamic_fee"))
             for mk, why in v3_failed_tiers.get((pair_str, dex_name), []):
-                _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
+                if _is_cacheable_v3_rejection(why, allow_empty_quoter=allow_empty):
+                    _MISSING_PAIR_CACHE[mk] = (now, f"V3 tier rejected ({why}) for {dex_name} {pair_str}")
 
         if chosen:
             best_base_out, best_fee, best_rev_quote_out, best_meta = chosen

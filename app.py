@@ -4590,17 +4590,47 @@ def _compute_live_spread_rows(
     low_fee_v3_only = config.get_low_fee_v3_only(spread_user_settings)
     chain_has_v3 = len(config.CHAIN_REGISTRY.get(target_cid, {}).get("v3_protocols") or {}) >= 2
     default_fee_pct = float(getattr(config, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    use_prefetched_mc3 = (
+        analyze_fn is analyze_market
+        and "Mock" not in type(_arbitrage_mod.get_all_dex_quotes).__name__
+    )
+    prefetched_mc3_by_pair: Optional[Dict[str, Dict[str, Any]]] = None
+    if use_prefetched_mc3:
+        try:
+            import dex_engine as _dex_engine_mod
+            prefetched_mc3_by_pair = _dex_engine_mod.fetch_all_quotes_multicall3(
+                scan_amt,
+                chain_id=target_cid,
+                trading_mode="LIVE",
+                pairs=list(_LIVE_SPREADS_PAIRS),
+                include_v2=not (low_fee_v3_only and chain_has_v3),
+            )
+        except Exception:
+            prefetched_mc3_by_pair = None
 
     def _eval_spread_pair(pair_str: str) -> Dict[str, Any]:
         try:
-            mkt = analyze_fn(
-                custom_amount=scan_amt,
-                chain_id=target_cid,
-                user_id=uid,
-                symbol=pair_str,
-                trading_mode="LIVE",
-                scan_all_pairs=False,
-            )
+            if analyze_fn is analyze_market:
+                pf_q = prefetched_mc3_by_pair.get(pair_str) if isinstance(prefetched_mc3_by_pair, dict) else None
+                mkt = analyze_fn(
+                    custom_amount=scan_amt,
+                    chain_id=target_cid,
+                    user_id=uid,
+                    symbol=pair_str,
+                    trading_mode="LIVE",
+                    scan_all_pairs=False,
+                    pre_fetched_quotes=pf_q,
+                    skip_alt_pair_enrich=True,
+                )
+            else:
+                mkt = analyze_fn(
+                    custom_amount=scan_amt,
+                    chain_id=target_cid,
+                    user_id=uid,
+                    symbol=pair_str,
+                    trading_mode="LIVE",
+                    scan_all_pairs=False,
+                )
         except Exception:
             mkt = None
 
@@ -4622,7 +4652,10 @@ def _compute_live_spread_rows(
                     br = v3_best
         buy_dex = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
         sell_dex = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
-        no_v3_route = bool(br.get("no_v3_route", False))
+        no_v3_route = bool(
+            br.get("no_v3_route", False)
+            or (low_fee_v3_only and chain_has_v3 and not (buy_dex and sell_dex))
+        )
         route_str = "NO V3 ROUTE" if no_v3_route else (f"{buy_dex} -> {sell_dex}" if (buy_dex and sell_dex) else "N/A")
 
         spread_raw = br.get("spread_pct") if br.get("spread_pct") is not None else mkt.get("spread_pct", 0.0)
@@ -4631,7 +4664,9 @@ def _compute_live_spread_rows(
         net_profit_usdt = float(net_raw or 0.0)
 
         gas_cost_usdt = float(br.get("gas_cost_usdt") if br.get("gas_cost_usdt") is not None else (mkt.get("gas_cost_usdt") or 0.0105))
-        if br.get("dex_fees_usdt") is not None:
+        if no_v3_route:
+            dex_fees_usdt = 0.0
+        elif br.get("dex_fees_usdt") is not None:
             dex_fees_usdt = float(br.get("dex_fees_usdt"))
         else:
             b_fee = br.get("buy_fee_pct")
@@ -4647,7 +4682,7 @@ def _compute_live_spread_rows(
         break_even_pct = round(((dex_fees_usdt + gas_cost_usdt + live_min_profit) / max(scan_amt, 1e-6)) * 100.0, 4)
         spread_gap_pct = round(spread_pct - break_even_pct, 4)
         is_guarded = bool(br.get("unrealistic_spread_guard", False))
-        exec_status = str(br.get("execution_status") or "EXECUTABLE")
+        exec_status = str(br.get("execution_status") or ("NO_V3_ROUTE" if no_v3_route else "EXECUTABLE"))
 
         buy_price_raw = br.get("buy_price") if br.get("buy_price") is not None else mkt.get("buy_price")
         sell_price_raw = br.get("sell_price") if br.get("sell_price") is not None else mkt.get("sell_price")
@@ -4657,6 +4692,12 @@ def _compute_live_spread_rows(
                 buy_price_raw = px_map.get(buy_dex)
             if sell_price_raw is None and sell_dex in px_map:
                 sell_price_raw = px_map.get(sell_dex)
+            if no_v3_route and px_map:
+                ref_px = next((v for v in px_map.values() if v), None)
+                if buy_price_raw is None:
+                    buy_price_raw = ref_px
+                if sell_price_raw is None:
+                    sell_price_raw = ref_px
         buy_price_val = float(buy_price_raw or 0.0)
         sell_price_val = float(sell_price_raw or 0.0)
         price_dec = 4 if ((buy_price_val > 0 and buy_price_val < 10.0) or (sell_price_val > 0 and sell_price_val < 10.0) or pair_str == "USDC/USDT") else 2

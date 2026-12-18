@@ -2262,6 +2262,122 @@ class DEXApiTests(unittest.TestCase):
                 if k in prev and prev[k] is not None:
                     database.save_bot_setting(k, prev[k], user_id=2)
 
+    def test_multicall3_chunking_bisect_and_non_poisoning_v3_cache(self):
+        """Verify chunked Multicall3 splits large aggregate3 calls, bisects reverting chunks, and never caches transient reverse errors."""
+        import dex_engine
+        from web3 import Web3
+
+        arb = config.CHAIN_REGISTRY[42161]
+        v3_p = arb["v3_protocols"]
+        mc_addr_l = dex_engine.MULTICALL3_ADDRESS.lower()
+        usdc_addr = arb["tokens"]["USDC"]["address"].lower()
+        usdt_addr = arb["tokens"]["USDT"]["address"].lower()
+        sqrt_weth_3000 = int((3000.0 * (10 ** (6 - 18))) ** 0.5 * (2 ** 96))
+        sqrt_stable_1 = int((1.0 * (10 ** (6 - 6))) ** 0.5 * (2 ** 96))
+
+        def _pack_quoter(amount_out_raw: int, sqrt_after: int, ticks: int, gas_est: int) -> str:
+            return "0x" + "".join([
+                dex_engine.pad_uint256(amount_out_raw),
+                dex_engine.pad_uint256(sqrt_after),
+                dex_engine.pad_uint256(ticks),
+                dex_engine.pad_uint256(gas_est),
+            ])
+
+        def _encode_mc_results(items):
+            w3_i = Web3()
+            return "0x" + w3_i.codec.encode(
+                ["(bool,bytes)[]"],
+                [[(bool(ok), bytes.fromhex(hx[2:] if hx.startswith("0x") else hx)) for ok, hx in items]],
+            ).hex()
+
+        chunk_sizes_seen = []
+        pool_dummy = "0x1111111111111111111111111111111111111111"
+
+        def _fake_chunked_mc_eth_call(to_addr, calldata, chain_id=None, **_kw):
+            self.assertEqual(str(to_addr).lower(), mc_addr_l)
+            raw = bytes.fromhex(calldata[10:])
+            decoded_calls = Web3().codec.decode(["(address,bool,bytes)[]"], raw)[0]
+            chunk_sizes_seen.append(len(decoded_calls))
+
+            # Simulate an RPC gas-limit revert when chunk >= 10 and contains QuoterV2 calls
+            # so _eth_call_multicall3_chunked MUST bisect and recover cleanly!
+            has_quoter = any(Web3.to_checksum_address(c[0]).lower() in (
+                v3_p["Uniswap_V3"]["quoter_v2"].lower(),
+                v3_p["PancakeSwap_V3"]["quoter_v2"].lower(),
+                v3_p["Camelot_V3"]["quoter_v2"].lower(),
+            ) for c in decoded_calls)
+            if has_quoter and len(decoded_calls) >= 10:
+                return "0x"
+
+            replies = []
+            for tgt_addr, _allow_fail, inner_b in decoded_calls:
+                inner_cd = "0x" + inner_b.hex()
+                sel = inner_cd[:10].lower()
+                if sel == dex_engine.SELECTOR_QUOTER_V2_SINGLE:  # Uni V3 / Pancake V3 QuoterV2
+                    t_in = "0x" + inner_cd[10:74][-40:].lower()
+                    t_out = "0x" + inner_cd[74:138][-40:].lower()
+                    amt_in = int(inner_cd[138:202], 16)
+                    if t_in in (usdc_addr, usdt_addr) and t_out in (usdc_addr, usdt_addr):
+                        replies.append((True, _pack_quoter(int(amt_in * 0.9999), sqrt_stable_1, 1, 95_000)))
+                    elif t_in in (usdc_addr, usdt_addr):
+                        replies.append((True, _pack_quoter(int((amt_in / 1e6) / 3000.0 * 1e18), sqrt_weth_3000, 1, 95_000)))
+                    else:
+                        replies.append((True, _pack_quoter(int((amt_in / 1e18) * 2999.0 * 1e6), sqrt_weth_3000, 1, 95_000)))
+                elif sel == dex_engine.SELECTOR_ALGEBRA_QUOTER_SINGLE:  # Camelot V3 QuoterV2
+                    t_in = "0x" + inner_cd[10:74][-40:].lower()
+                    t_out = "0x" + inner_cd[74:138][-40:].lower()
+                    amt_in = int(inner_cd[138:202], 16)
+                    if t_in in (usdc_addr, usdt_addr) and t_out in (usdc_addr, usdt_addr):
+                        out_raw = int(amt_in * 1.0001)
+                    elif t_in in (usdc_addr, usdt_addr):
+                        out_raw = int((amt_in / 1e6) / 3002.0 * 1e18)
+                    else:
+                        out_raw = int((amt_in / 1e18) * 3001.0 * 1e6)
+                    res_hex = "0x" + dex_engine.pad_uint256(out_raw) + dex_engine.pad_uint256(100)
+                    replies.append((True, res_hex))
+                elif sel in ("0x1698ee82", "0xd9a641e1"):  # getPool / poolByPair
+                    replies.append((True, "0x" + dex_engine.pad_address(pool_dummy)))
+                elif sel == dex_engine.SELECTOR_V3_POOL_LIQUIDITY:
+                    replies.append((True, "0x" + dex_engine.pad_uint256(5_000_000_000_000)))
+                elif sel == dex_engine.SELECTOR_ALGEBRA_GLOBAL_STATE:
+                    replies.append((True, "0x" + dex_engine.pad_uint256(sqrt_weth_3000) + dex_engine.pad_uint256(0) + dex_engine.pad_uint256(250)))
+                elif sel == "0x70a08231":  # balanceOf
+                    replies.append((True, "0x" + dex_engine.pad_uint256(100_000 * 10**6)))
+                else:
+                    replies.append((False, "0x"))
+            return _encode_mc_results(replies)
+
+        prev_miss = dict(dex_engine._MISSING_PAIR_CACHE)
+        try:
+            dex_engine._MISSING_PAIR_CACHE.clear()
+            with patch("dex_engine.eth_call", side_effect=_fake_chunked_mc_eth_call):
+                res = dex_engine.fetch_all_quotes_multicall3(
+                    5.0,
+                    chain_id=42161,
+                    trading_mode="LIVE",
+                    pairs=["WETH/USDC", "WETH/USDT", "ARB/USDC", "USDC/USDT"],
+                    include_v2=False,
+                )
+            self.assertIsInstance(res, dict)
+            for p_str in ("WETH/USDC", "WETH/USDT", "ARB/USDC", "USDC/USDT"):
+                self.assertIn(p_str, res)
+                for v3_name in ("Uniswap_V3", "PancakeSwap_V3", "Camelot_V3"):
+                    self.assertIn(v3_name, res[p_str], f"Missing {v3_name} on {p_str}")
+            # Confirm chunking + bisection ran (both >=10 revert triggers and <10 recovered sub-chunks)
+            self.assertTrue(any(sz >= 10 for sz in chunk_sizes_seen))
+            self.assertTrue(any(sz < 10 for sz in chunk_sizes_seen))
+
+            # Verify transient / reverse QuoterV2 reasons are never negative-cached
+            self.assertFalse(dex_engine._is_cacheable_v3_rejection("reverse QuoterV2 missing"))
+            self.assertFalse(dex_engine._is_cacheable_v3_rejection("reverse QuoterV2 reverted/empty"))
+            self.assertFalse(dex_engine._is_cacheable_v3_rejection("HTTP 429 Too Many Requests"))
+            self.assertFalse(dex_engine._is_cacheable_v3_rejection("empty/invalid QuoterV2 response", allow_empty_quoter=False))
+            self.assertTrue(dex_engine._is_cacheable_v3_rejection("V3 factory pool=None"))
+            self.assertTrue(dex_engine._is_cacheable_v3_rejection("zero active V3 pool liquidity (0x1234...)"))
+        finally:
+            dex_engine._MISSING_PAIR_CACHE.clear()
+            dex_engine._MISSING_PAIR_CACHE.update(prev_miss)
+
 
 if __name__ == "__main__":
     unittest.main()
