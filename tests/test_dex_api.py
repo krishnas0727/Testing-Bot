@@ -777,13 +777,14 @@ class DEXApiTests(unittest.TestCase):
             exp_bad = self.client.get("/api/spread-logs/export.csv?date=invalid-date")
             self.assertEqual(exp_bad.status_code, 400)
 
-    def test_auto_best_pair_three_tier_near_selection_priority(self):
-        """Verify Auto-Best picks Tier 1 EXECUTE READY, else Tier 2 NEAR/closest break-even, else highest spread."""
+    def test_auto_best_pair_strictly_ranks_by_highest_net_profit(self):
+        """Verify Auto-Best ranks eligible pairs strictly by highest net_profit_usdt (not lowest required_spread_pct or raw spread_pct)."""
         import app as app_mod
 
         app_mod._LIVE_SPREADS_CACHE.clear()
-        # No pair is EXECUTE READY; ARB/USDC has higher net (-$0.003 vs -$0.004) but larger gap to BE,
-        # while WETH/USDC is NEAR with smaller gap to break-even (0.25 - 0.21 = 0.04%).
+        # No pair is EXECUTE READY; WETH/USDC has smallest gap to break-even (NEAR, higher spread 0.21%),
+        # while USDC/USDT has highest net_profit_usdt (-$0.002 vs -$0.003 ARB/USDC and -$0.004 WETH/USDC).
+        # GMX/USDC is ILLIQUID (+2.36% spread but -$0.6924 net). Auto-Best MUST pick USDC/USDT strictly by highest net_profit_usdt.
         near_map = {
             "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 0.25, "sell_price": 0.2504, "spread_pct": 0.16, "net_profit_usdt": -0.003, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
             "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3006.3, "spread_pct": 0.21, "net_profit_usdt": -0.004, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
@@ -799,11 +800,12 @@ class DEXApiTests(unittest.TestCase):
             data = res.get_json()
             rows_by_pair = {r["pair"]: r for r in data["rows"]}
             self.assertEqual(rows_by_pair["GMX/USDC"]["status"], "ILLIQUID")
-            self.assertEqual(data["best_pair"], "WETH/USDC")
-            self.assertEqual(data["best_route"]["status"], "NEAR")
+            self.assertEqual(rows_by_pair["WETH/USDC"]["status"], "NEAR")
+            self.assertEqual(data["best_pair"], "USDC/USDT")
             js_body = self.client.get("/static/app.js").get_data(as_text=True)
             self.assertIn("isIlliquid", js_body)
             self.assertIn('"ILLIQUID"', js_body)
+            self.assertIn("selectBestPairByNetProfit", js_body)
         finally:
             app_mod._LIVE_SPREADS_CACHE.clear()
 
@@ -1327,7 +1329,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.26", index_html)
+        self.assertIn("app.js?v=4.27", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -2377,6 +2379,89 @@ class DEXApiTests(unittest.TestCase):
         finally:
             dex_engine._MISSING_PAIR_CACHE.clear()
             dex_engine._MISSING_PAIR_CACHE.update(prev_miss)
+
+    def test_auto_trader_evaluates_all_v3_pairs_and_fires_highest_net_profit(self):
+        """Verify AUTO-BEST evaluates all V3-to-V3 pairs and executes the highest net_profit_usdt pair crossing $0.0003."""
+        import app as app_mod
+        import arbitrage as arb_mod
+
+        uid = 2
+        prev = database.load_all_bot_settings(user_id=uid)
+        gas_ok = {"gas_price_gwei": 0.02, "gas_cost_usd": 0.0095, "l2_gas_cost_usd": 0.0095, "is_gas_acceptable": True}
+
+        def _fake_quotes(amt, base_sym, quote_sym, **_kw):
+            # Both WETH/USDC (+~$0.0006 net) and ARB/USDC (+~$0.004 net) cross $0.0003,
+            # while USDC/USDT has lower spread (-$0.009). ARB/USDC has highest net_profit_usdt!
+            if base_sym == "WETH" and quote_sym == "USDC":
+                return {
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 500.0, "quote_reserve": 1_500_000.0, "pool_tvl_usd": 3_000_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3009.0, "base_reserve": 500.0, "quote_reserve": 1_504_500.0, "pool_tvl_usd": 3_009_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            if base_sym == "ARB" and quote_sym == "USDC":
+                return {
+                    "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 0.2500, "base_reserve": 400_000.0, "quote_reserve": 100_000.0, "pool_tvl_usd": 200_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "Camelot_V3": {"dex": "Camelot_V3", "spot_price": 0.2515, "base_reserve": 400_000.0, "quote_reserve": 100_600.0, "pool_tvl_usd": 201_200.0, "fee_pct": 0.025, "fee_tier_bps": 250, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            if base_sym == "USDC" and quote_sym == "USDT":
+                return {
+                    "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 1.0000, "base_reserve": 2_000_000.0, "quote_reserve": 2_000_000.0, "pool_tvl_usd": 4_000_000.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                    "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 1.0002, "base_reserve": 1_000_000.0, "quote_reserve": 1_000_200.0, "pool_tvl_usd": 2_000_400.0, "fee_pct": 0.01, "fee_tier_bps": 100, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                }
+            return {
+                "Uniswap_V3": {"dex": "Uniswap_V3", "spot_price": 3000.0, "base_reserve": 500.0, "quote_reserve": 1_500_000.0, "pool_tvl_usd": 3_000_000.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+                "PancakeSwap_V3": {"dex": "PancakeSwap_V3", "spot_price": 3000.5, "base_reserve": 500.0, "quote_reserve": 1_500_250.0, "pool_tvl_usd": 3_000_500.0, "fee_pct": 0.05, "fee_tier_bps": 500, "is_v3": True, "execution_status": "EXECUTABLE", "source": "on-chain-rpc"},
+            }
+
+        exec_calls = []
+
+        def _fake_exec(market, custom_amount=None, is_manual=False, user_id=None, **_kw):
+            exec_calls.append((market["best_route"]["token_pair"], float(market["best_route"]["net_profit_usdt"])))
+            return {"success": True, "trade": {"tx_hash": "0x" + "a" * 64, "net_profit": float(market["best_route"]["net_profit_usdt"])}}
+
+        try:
+            database.save_bot_setting("chain_id", 42161, user_id=uid)
+            database.save_bot_setting("pair_mode", "auto", user_id=uid)
+            database.save_bot_setting("symbol", "USDC/USDT", user_id=uid)  # Even with stale stored symbol, AUTO-BEST scans all pairs
+            database.save_bot_setting("low_fee_v3_only", True, user_id=uid)
+            database.save_bot_setting("auto_trade", True, user_id=uid)
+            database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+            database.save_bot_setting("live_trading_armed", True, user_id=uid)
+            database.save_bot_setting("emergency_stop", False, user_id=uid)
+            database.save_bot_setting("trade_amount", 5.0, user_id=uid)
+            database.save_bot_setting("max_trade_amount", 20.0, user_id=uid)
+            database.save_bot_setting("min_profit", 0.0003, user_id=uid)
+            database.save_bot_setting("min_net_profit_pct", 0.003, user_id=uid)
+            database.save_bot_setting("min_pool_liquidity_usd", 5000.0, user_id=uid)
+            database.save_bot_setting("wallet_address", "0x" + "1" * 40, user_id=uid)
+            arb_mod._MARKET_CACHE.clear()
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
+            funded_wb = {"is_connected": True, "wallet_address": "0x" + "1" * 40, "total_stable_usdt": 100.0, "eth": 0.05}
+            with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+                 patch("app.get_wallet_balances", return_value=funded_wb), \
+                 patch("arbitrage.get_all_dex_quotes", side_effect=_fake_quotes), \
+                 patch("arbitrage.estimate_arbitrage_gas_cost_usd", return_value=gas_ok), \
+                 patch("arbitrage.is_v3_execution_ready", return_value=True), \
+                 patch("app.config.PRIVATE_KEY", "0x" + "1" * 64), \
+                 patch("app.config.EMERGENCY_STOP", False), \
+                 patch("app.execute_real_trade", side_effect=_fake_exec):
+                cyc = app_mod.run_auto_trader_cycle()
+
+            self.assertEqual(cyc["executed"], [uid])
+            self.assertEqual(len(exec_calls), 1)
+            self.assertEqual(exec_calls[0][0], "ARB/USDC")
+            self.assertGreaterEqual(exec_calls[0][1], 0.0003)
+        finally:
+            arb_mod._MARKET_CACHE.clear()
+            app_mod._LIVE_SPREADS_CACHE.clear()
+            for k in (
+                "chain_id", "pair_mode", "symbol", "low_fee_v3_only", "auto_trade",
+                "trading_mode", "live_trading_armed", "emergency_stop", "trade_amount",
+                "max_trade_amount", "min_profit", "min_net_profit_pct",
+                "min_pool_liquidity_usd", "wallet_address",
+            ):
+                if k in prev and prev[k] is not None:
+                    database.save_bot_setting(k, prev[k], user_id=uid)
 
 
 if __name__ == "__main__":

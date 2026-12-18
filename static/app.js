@@ -1839,6 +1839,52 @@ function renderLiveSpreadsTable() {
     }).join("");
 }
 
+function selectBestPairByNetProfit(rows) {
+    if (!Array.isArray(rows) || rows.length === 0) return "";
+    const eligible = rows.filter(r => {
+        const st = String(r.status || "").toUpperCase();
+        const rt = String(r.route || "").toUpperCase();
+        return !r.no_v3_route
+            && !r.unrealistic_spread_guard
+            && !r.is_illiquid
+            && !r.is_v2_excluded
+            && st !== "ILLIQUID"
+            && rt !== "N/A"
+            && rt !== "NO V3 ROUTE";
+    });
+    const nonEmpty = rows.filter(r => {
+        const rt = String(r.route || "").toUpperCase();
+        return !r.no_v3_route && rt !== "N/A" && rt !== "NO V3 ROUTE";
+    });
+    const candidates = eligible.length > 0 ? eligible : (nonEmpty.length > 0 ? nonEmpty : rows);
+    let winner = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+        const c = candidates[i];
+        const wExecReady = (String(winner.status || "").toUpperCase() === "EXECUTE READY") ? 1 : 0;
+        const cExecReady = (String(c.status || "").toUpperCase() === "EXECUTE READY") ? 1 : 0;
+        if (cExecReady !== wExecReady) {
+            if (cExecReady > wExecReady) winner = c;
+            continue;
+        }
+        const wExec = (String(winner.execution_status || "EXECUTABLE") === "EXECUTABLE") ? 1 : 0;
+        const cExec = (String(c.execution_status || "EXECUTABLE") === "EXECUTABLE") ? 1 : 0;
+        if (cExec !== wExec) {
+            if (cExec > wExec) winner = c;
+            continue;
+        }
+        const wNet = Number(winner.net_profit_usdt ?? -999999);
+        const cNet = Number(c.net_profit_usdt ?? -999999);
+        if (cNet !== wNet) {
+            if (cNet > wNet) winner = c;
+            continue;
+        }
+        if (Number(c.spread_pct || 0) > Number(winner.spread_pct || 0)) {
+            winner = c;
+        }
+    }
+    return String(winner?.pair || "").trim();
+}
+
 async function fetchLiveSpreads(force = false) {
     const tbody = document.getElementById("liveSpreadsTableBody");
     if (!tbody) return;
@@ -1888,7 +1934,7 @@ async function fetchLiveSpreads(force = false) {
         if (data.min_pool_liquidity_usd !== undefined && Number.isFinite(Number(data.min_pool_liquidity_usd))) {
             _userMinPoolLiquidityUsd = Number(data.min_pool_liquidity_usd);
         }
-        const bestPair = String(data.best_pair || (data.rows[0] && data.rows[0].pair) || "").trim();
+        const bestPair = selectBestPairByNetProfit(data.rows) || String(data.best_pair || (data.rows[0] && data.rows[0].pair) || "").trim();
         const prevBestPair = _latestLiveSpreadBestPair;
         if (bestPair) {
             _latestLiveSpreadBestPair = bestPair;

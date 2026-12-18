@@ -4513,6 +4513,8 @@ def all_pairs_api():
                     "max_price_impact_pct": float(br.get("max_price_impact_pct", 0.0)),
                     "execution_status": str(br.get("execution_status") or "EXECUTABLE"),
                     "unrealistic_spread_guard": bool(br.get("unrealistic_spread_guard", False)),
+                    "is_illiquid": bool(br.get("is_illiquid", False)),
+                    "no_v3_route": bool(br.get("no_v3_route", False)),
                     "is_profitable": bool(br.get("is_profitable", False)),
                     "source": br.get("source", pair_eval.get("source", "simulated-pool")),
                     "dex_count": len(pair_eval.get("prices") or {}),
@@ -4525,10 +4527,10 @@ def all_pairs_api():
             scanned = list(executor.map(_scan_one_pair, target_pairs))
 
         for pair_res in scanned:
-            if not pair_res:
+            if not pair_res or pair_res.get("no_v3_route"):
                 continue
             results.append(pair_res)
-            is_exec_row = 1 if (pair_res.get("execution_status", "EXECUTABLE") == "EXECUTABLE" and not pair_res.get("unrealistic_spread_guard")) else 0
+            is_exec_row = 1 if (pair_res.get("execution_status", "EXECUTABLE") == "EXECUTABLE" and not pair_res.get("unrealistic_spread_guard") and not pair_res.get("is_illiquid")) else 0
             rank_k = (is_exec_row,) + opp_net_profit_rank_key(pair_res)
             if best_rank_key is None or rank_k > best_rank_key:
                 best_rank_key = rank_k
@@ -4783,22 +4785,20 @@ def _compute_live_spread_rows(
 
     best_row = None
     if rows:
-        def _best_pair_rank_key(r: Dict[str, Any]) -> Tuple[int, int, int, float, float]:
+        def _best_pair_rank_key(r: Dict[str, Any]) -> Tuple[int, int, float, float]:
             st = str(r.get("status") or "WAITING")
-            valid_route = 1 if (not r.get("unrealistic_spread_guard") and r.get("route") != "N/A") else 0
+            valid_route = 1 if (not r.get("unrealistic_spread_guard") and not r.get("no_v3_route") and r.get("route") not in ("N/A", "NO V3 ROUTE")) else 0
             spread_val = float(r.get("spread_pct") or 0.0)
             be_val = float(r.get("break_even_pct") or 0.0)
             net_val = float(r.get("net_profit_usdt") or 0.0)
-            exec_ok = (r.get("execution_status") == "EXECUTABLE")
-            is_liquid = 1 if (valid_route and not r.get("is_illiquid") and not r.get("is_v2_excluded") and st != "ILLIQUID" and net_val > -0.05) else 0
+            exec_ok = 1 if (r.get("execution_status") == "EXECUTABLE") else 0
+            is_liquid = 1 if (valid_route and not r.get("is_illiquid") and not r.get("is_v2_excluded") and st != "ILLIQUID") else 0
             is_tier1 = 1 if (is_liquid and exec_ok and st == "EXECUTE READY" and spread_val >= be_val and net_val >= live_min_profit) else 0
             if is_tier1:
-                return (2, 1, 1, net_val, spread_val)
+                return (2, 1, net_val, spread_val)
             if is_liquid:
-                gap_to_be = be_val - spread_val
-                is_near = 1 if (st == "NEAR" or gap_to_be <= 0.10) else 0
-                return (1, is_near, valid_route, -gap_to_be, spread_val)
-            return (0, valid_route, 0, spread_val, net_val)
+                return (1, exec_ok, net_val, spread_val)
+            return (0, valid_route, net_val, spread_val)
 
         best_row = max(rows, key=_best_pair_rank_key)
     update_latest_live_quotes(
