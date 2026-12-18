@@ -1030,12 +1030,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
                         <div class="form-group">
                             <label>Minimum Net Profit Floor (USDT)</label>
-                            <input type="number" id="cfgMinProfit" class="form-control" step="0.001" min="0.0001">
+                            <input type="number" id="cfgMinProfit" class="form-control" step="0.0001" min="0.0001" placeholder="0.0003">
                         </div>
 
                         <div class="form-group">
                             <label>Min Profit Margin (% of Trade Size)</label>
-                            <input type="number" id="cfgMinNetProfitPct" class="form-control" step="0.01" min="0" placeholder="0.02">
+                            <input type="number" id="cfgMinNetProfitPct" class="form-control" step="0.001" min="0" placeholder="0.003">
                         </div>
 
                         <div class="form-group">
@@ -1357,6 +1357,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.24"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.26"></script>
 </body>
 </html>

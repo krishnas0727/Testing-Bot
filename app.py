@@ -3509,7 +3509,7 @@ def current_settings(user_id: Optional[int] = None) -> Dict[str, Any]:
         "auto_trade_enabled": bool(user_settings.get("auto_trade", False)),
         "live_trading_armed": bool(user_settings.get("live_trading_armed", False)),
         "trading_mode": str(user_settings.get("trading_mode", "MOCK")),
-        "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.005))),
+        "min_profit": float(user_settings.get("min_profit", getattr(config, "MIN_PROFIT_USDT", 0.0003))),
         "min_net_profit_pct": config.get_min_net_profit_pct(user_settings),
         "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(user_settings),
         "low_fee_v3_only": config.get_low_fee_v3_only(user_settings),

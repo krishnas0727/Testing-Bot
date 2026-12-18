@@ -373,7 +373,7 @@ def _build_arb_params_tuple(
             trading_mode=str(plan.get("trading_mode") or _cfg("TRADING_MODE", "LIVE")),
         ))
     else:
-        margin_usd = float((user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005)))
+        margin_usd = float((user_settings or {}).get("min_profit", _cfg("LIVE_MIN_NET_PROFIT_USDT", 0.0003)))
     min_profit_raw = 0 if force_execute else int((gas_cost_est_usd * float(_cfg("LIVE_GAS_SAFETY_MULT", 1.5)) + margin_usd) * 10 ** dec)
 
     slippage_pct = float(plan.get("slippage_pct") if plan.get("slippage_pct") is not None else (user_settings or {}).get("slippage_pct", _cfg("SLIPPAGE_PCT", 0.50)))
@@ -777,7 +777,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 else (
                     float(config.compute_required_net_profit_usdt(float(plan.get("amount_in") or 0.0), user_settings=user_settings, trading_mode=mode))
                     if hasattr(config, "compute_required_net_profit_usdt")
-                    else float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.005))
+                    else float(_cfg("LIVE_MIN_NET_PROFIT_USDT", 0.0003))
                 )
             )
             params, meta = _build_arb_params_tuple(

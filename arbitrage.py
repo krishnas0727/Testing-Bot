@@ -383,10 +383,10 @@ def compute_required_net_profit_usdt(
                 except (TypeError, ValueError):
                     pass
     if pct is None:
-        pct = float(getattr(config, "MIN_NET_PROFIT_PCT", 0.02))
+        pct = float(getattr(config, "MIN_NET_PROFIT_PCT", 0.003))
 
-    min_cfg = float(getattr(config, "MIN_PROFIT_USDT", 0.005))
-    live_cfg = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.005))
+    min_cfg = float(getattr(config, "MIN_PROFIT_USDT", 0.0003))
+    live_cfg = float(getattr(config, "LIVE_MIN_NET_PROFIT_USDT", 0.0003))
     abs_floor = max(live_cfg, min_cfg) if eff_mode in ("LIVE", "TESTNET") else min_cfg
     if isinstance(user_settings, dict) and user_settings.get("min_profit") is not None:
         try:
@@ -875,7 +875,7 @@ def _evaluate_single_pair(
                 "sell_router_type": config.get_dex_router_type(sell_dex, chain_id=chain_id_val),
                 "is_v3_route": is_v3_route,
                 "execution_status": route_exec_status,
-                "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.005)), 4),
+                "safety_margin_usdt": round(float(getattr(config, "SAFETY_MARGIN_USDT", 0.0003)), 4),
                 "net_profit_usdt": round(net_profit_usdt, 4),
                 "net_profit_percent": round(net_profit_percent, 2),
                 "roi_pct": round(net_profit_percent, 2),

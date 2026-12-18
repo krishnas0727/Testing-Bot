@@ -783,14 +783,14 @@ class DEXApiTests(unittest.TestCase):
 
         app_mod._LIVE_SPREADS_CACHE.clear()
         # No pair is EXECUTE READY; ARB/USDC has higher net (-$0.003 vs -$0.004) but larger gap to BE,
-        # while WETH/USDC is NEAR with smaller gap to break-even (0.31 - 0.26 = 0.05%).
+        # while WETH/USDC is NEAR with smaller gap to break-even (0.25 - 0.21 = 0.04%).
         near_map = {
             "ARB/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 0.25, "sell_price": 0.2504, "spread_pct": 0.16, "net_profit_usdt": -0.003, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3007.8, "spread_pct": 0.26, "net_profit_usdt": -0.004, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "WETH/USDC": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 3000.0, "sell_price": 3006.3, "spread_pct": 0.21, "net_profit_usdt": -0.004, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
             "WETH/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "Camelot_V3", "buy_price": 3000.0, "sell_price": 3000.6, "spread_pct": 0.02, "net_profit_usdt": -0.009, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
             "USDC/USDT": {"buy_dex": "Uniswap_V3", "sell_dex": "PancakeSwap_V3", "buy_price": 1.0000, "sell_price": 1.0003, "spread_pct": 0.03, "net_profit_usdt": -0.002, "dex_fees_usdt": 0.001, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
             "GMX/USDC": {"buy_dex": "DeltaSwap_V2", "sell_dex": "Uniswap_V3", "buy_price": 7.00, "sell_price": 7.1652, "spread_pct": 2.36, "net_profit_usdt": -0.6924, "dex_fees_usdt": 0.0155, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
-            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.507, "spread_pct": 0.21, "net_profit_usdt": -0.007, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
+            "PENDLE/USDC": {"buy_dex": "Camelot_V3", "sell_dex": "Uniswap_V3", "buy_price": 3.50, "sell_price": 3.5053, "spread_pct": 0.15, "net_profit_usdt": -0.007, "dex_fees_usdt": 0.003, "gas_cost_usdt": 0.0095, "execution_status": "EXECUTABLE"},
         }
         try:
             with patch("arbitrage.analyze_market", side_effect=lambda **kw: {"token_pair": kw["symbol"], "best_route": dict(near_map[kw["symbol"]], token_pair=kw["symbol"])}):
@@ -1327,7 +1327,7 @@ class DEXApiTests(unittest.TestCase):
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.24", index_html)
+        self.assertIn("app.js?v=4.26", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
@@ -1647,10 +1647,12 @@ class DEXApiTests(unittest.TestCase):
         import app as app_mod
 
         uid = 2
-        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.02, places=4)
-        self.assertAlmostEqual(config.compute_required_net_profit_usdt(5.0, trading_mode="LIVE"), 0.005, places=6)
-        self.assertAlmostEqual(config.compute_required_net_profit_usdt(50.0, trading_mode="LIVE"), 0.010, places=6)
-        self.assertAlmostEqual(config.compute_required_net_profit_usdt(100.0, trading_mode="LIVE"), 0.020, places=6)
+        self.assertAlmostEqual(float(config.MIN_PROFIT_USDT), 0.0003, places=6)
+        self.assertAlmostEqual(float(config.LIVE_MIN_NET_PROFIT_USDT), 0.0003, places=6)
+        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.003, places=4)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(5.0, trading_mode="LIVE"), 0.0003, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(50.0, trading_mode="LIVE"), 0.0015, places=6)
+        self.assertAlmostEqual(config.compute_required_net_profit_usdt(100.0, trading_mode="LIVE"), 0.0030, places=6)
 
         # Save min_net_profit_pct via POST /api/settings and confirm GET persistence
         res_post = self.client.post("/api/settings", json={"trade_amount": 50.0, "min_profit": 0.005, "min_net_profit_pct": 0.05})
@@ -1726,6 +1728,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="cfgMinNetProfitPct"', html_body)
         self.assertIn('id="arbMinNetLabel"', html_body)
         self.assertIn("computeRequiredNetProfitUsdt", js_body)
+        self.assertIn("Math.max(0.0003", js_body)
 
     def test_min_pool_liquidity_guard_filters_dashboard_and_auto_trader(self):
         """MIN_POOL_LIQUIDITY_USD (default 5000) flags illiquid pools, excludes from auto-trader, exposes fields on /api/live-spreads, and wires UI toggle."""
@@ -1850,7 +1853,7 @@ class DEXApiTests(unittest.TestCase):
         uid = 2
         self.assertTrue(config.LOW_FEE_V3_ONLY)
         self.assertTrue(config.get_low_fee_v3_only())
-        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.02, places=4)
+        self.assertAlmostEqual(float(config.MIN_NET_PROFIT_PCT), 0.003, places=4)
 
         # 1. Settings persistence for low_fee_v3_only
         res_off = self.client.post("/api/settings", json={"low_fee_v3_only": False})

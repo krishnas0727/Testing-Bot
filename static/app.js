@@ -1434,14 +1434,14 @@ function startClock() {
 // ============================================================
 
 const LIVE_SPREAD_PROFIT_TARGET_PCT = 0.33;
-let _userMinProfitUsdt = 0.005;
-let _userMinNetProfitPct = 0.02;
+let _userMinProfitUsdt = 0.0003;
+let _userMinNetProfitPct = 0.003;
 let _latestLiveMinProfitUsdt = null;
 
 function computeRequiredNetProfitUsdt(tradeAmount, minProfitAbs = null, minProfitPct = null) {
     const amt = Math.max(0.0, Number(tradeAmount ?? (typeof selectedTradeAmount !== "undefined" ? selectedTradeAmount : 5.0)) || 0.0);
-    const absFloor = Math.max(0.0001, Number(minProfitAbs ?? _userMinProfitUsdt ?? 0.005) || 0.005);
-    const pctMargin = Math.max(0.0, Number(minProfitPct ?? _userMinNetProfitPct ?? 0.02) || 0.0);
+    const absFloor = Math.max(0.0003, Number(minProfitAbs ?? _userMinProfitUsdt ?? 0.0003) || 0.0003);
+    const pctMargin = Math.max(0.0, Number(minProfitPct ?? _userMinNetProfitPct ?? 0.003) || 0.0);
     return Number(Math.max(absFloor, amt * (pctMargin / 100.0)).toFixed(6));
 }
 
@@ -4404,7 +4404,7 @@ async function loadSettings() {
         setValue("cfgPancakeV3AdapterAddress", s.pancakeswap_v3_adapter_address || "");
         setValue("cfgTradeAmount", s.trade_amount);
         setValue("cfgMinProfit", s.min_profit);
-        const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.02;
+        const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.003;
         setValue("cfgMinNetProfitPct", effMinPct);
         const effMinLiq = s.min_pool_liquidity_usd !== undefined ? s.min_pool_liquidity_usd : 5000;
         setValue("cfgMinPoolLiquidity", effMinLiq);
@@ -4748,11 +4748,11 @@ async function saveSettings(event) {
         uniswap_v3_adapter_address: (document.getElementById("cfgUniswapV3AdapterAddress")?.value || "").trim(),
         pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
         trade_amount: Number.isFinite(tradeAmountValRaw) ? tradeAmountValRaw : Number(selectedTradeAmount || 5.0),
-        min_profit: Number.isFinite(minProfitValRaw) ? minProfitValRaw : Number(_userMinProfitUsdt || 0.005),
+        min_profit: Number.isFinite(minProfitValRaw) ? minProfitValRaw : Number(_userMinProfitUsdt || 0.0003),
         min_net_profit_pct: (() => {
             const el = document.getElementById("cfgMinNetProfitPct");
             const v = el ? parseFloat(el.value) : _userMinNetProfitPct;
-            return Number.isFinite(v) && v >= 0 ? v : 0.02;
+            return Number.isFinite(v) && v >= 0 ? v : 0.003;
         })(),
         min_pool_liquidity_usd: (() => {
             const el = document.getElementById("cfgMinPoolLiquidity");

@@ -584,7 +584,7 @@ MAX_TRADE_AMOUNT = float(os.getenv("MAX_TRADE_AMOUNT", "20.0"))   # FIXED: was 5
 # ============================================================
 
 # Minimum net profit in USDT required after gas & protocol fees (calibrated for Arbitrum / L2 sub-cent gas fees)
-MIN_PROFIT_USDT = float(os.getenv("MIN_PROFIT_USDT", "0.005"))
+MIN_PROFIT_USDT = float(os.getenv("MIN_PROFIT_USDT", "0.0003"))
 MINIMUM_NET_PROFIT = MIN_PROFIT_USDT
 
 # Low-fee V3 pool priority & high-fee V2 pool gating
@@ -660,9 +660,9 @@ ON_CHAIN_STREAM_ENABLED = os.getenv("ON_CHAIN_STREAM_ENABLED", "true").lower() =
 # Optional dedicated RPC just for sending/reading the trade tx (e.g. Base Flashblocks: https://mainnet-preconf.base.org)
 LIVE_EXEC_RPC_URL = os.getenv("LIVE_EXEC_RPC_URL", "")
 # Required net profit AFTER gas, in stable units. Enforced on-chain via minProfit.
-LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.005"))
-# Dynamic trade-size profit margin percentage (default 0.02% of notional; floor is LIVE_MIN_NET_PROFIT_USDT)
-MIN_NET_PROFIT_PCT = float(os.getenv("MIN_NET_PROFIT_PCT", "0.02"))
+LIVE_MIN_NET_PROFIT_USDT = float(os.getenv("LIVE_MIN_NET_PROFIT_USDT", "0.0003"))
+# Dynamic trade-size profit margin percentage (default 0.003% = 0.00003 of notional; floor is LIVE_MIN_NET_PROFIT_USDT)
+MIN_NET_PROFIT_PCT = float(os.getenv("MIN_NET_PROFIT_PCT", "0.003"))
 
 
 def get_min_net_profit_pct(user_settings: Optional[Dict[str, Any]] = None) -> float:
