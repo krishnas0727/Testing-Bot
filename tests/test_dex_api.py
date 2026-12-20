@@ -1324,15 +1324,58 @@ class DEXApiTests(unittest.TestCase):
             peak_pairs = [r["pair"] for r in data_peaks["logs"]]
             self.assertEqual(peak_pairs, ["USDC/USDT", "ARB/USDC"])
 
+            # Insert a threshold-crossing negative-net row to prove positive_only / min_net=0 strictly filters est_net_usdt > 0
+            database.record_spread_log_24h({
+                "timestamp_ist": f"{today_str} 14:30:04 IST",
+                "epoch_sec": base_epoch + 3,
+                "pair": "GMX/USDC",
+                "buy_dex": "DeltaSwap_V2",
+                "sell_dex": "Uniswap_V3",
+                "buy_price": 7.00,
+                "sell_price": 7.03,
+                "max_spread_pct": 0.42,
+                "required_spread_pct": 0.25,
+                "est_net_usdt": -0.0500,
+            })
+
+            res_pos = self.client.get(f"/api/spread-logs?limit=50&offset=0&pair=ALL&date={today_str}&positive_only=1")
+            self.assertEqual(res_pos.status_code, 200)
+            d_pos = res_pos.get_json()
+            self.assertTrue(d_pos["positive_only"])
+            self.assertEqual(d_pos["filtered_count"], 2)
+            self.assertEqual(d_pos["positive_count"], 2)
+            self.assertAlmostEqual(d_pos["best_positive_net_usdt"], 0.0115, places=4)
+            self.assertTrue(all(float(r["est_net_usdt"]) > 0.0 for r in d_pos["logs"]))
+            self.assertEqual([r["pair"] for r in d_pos["logs"]], ["USDC/USDT", "ARB/USDC"])
+            self.assertEqual(d_pos["daily_buckets"][0]["positive_count"], 2)
+            self.assertAlmostEqual(d_pos["daily_buckets"][0]["best_positive_net_usdt"], 0.0115, places=4)
+
+            res_min0 = self.client.get(f"/api/spread-logs?limit=50&offset=0&pair=ARB/USDC&date={today_str}&min_net=0")
+            self.assertEqual(res_min0.status_code, 200)
+            d_min0 = res_min0.get_json()
+            self.assertTrue(d_min0["positive_only"])
+            self.assertEqual(d_min0["filtered_count"], 1)
+            self.assertEqual(d_min0["logs"][0]["pair"], "ARB/USDC")
+
+            csv_pos = self.client.get(f"/api/spread-logs/export.csv?date={today_str}&pair=ALL&positive_only=true")
+            self.assertEqual(csv_pos.status_code, 200)
+            csv_lines = csv_pos.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(csv_lines), 4)  # summary + header + 2 positive rows
+            self.assertNotIn("GMX/USDC", "\n".join(csv_lines))
+
         index_html = self.client.get("/").get_data(as_text=True)
         css_body = self.client.get("/static/style.css").get_data(as_text=True)
         js_body = self.client.get("/static/app.js").get_data(as_text=True)
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
-        self.assertIn("app.js?v=4.27", index_html)
+        self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
+        self.assertIn("app.js?v=4.28", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
+        self.assertIn(".btn-positive-toggle.active", css_body)
         self.assertIn("toggleSpreadLogsPeaksOnly", js_body)
+        self.assertIn("toggleSpreadLogsPositiveOnly", js_body)
+        self.assertIn("positive_only=", js_body)
         self.assertIn("peak-spread-row", js_body)
         self.assertIn('<span class="peak-badge">PEAK</span>', js_body)
 

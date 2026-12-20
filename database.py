@@ -1755,7 +1755,11 @@ def get_spread_log_days_summary(
         cur = c.cursor()
         cur.execute(
             """
-            SELECT ist_date, COUNT(*) AS total_logs, MAX(max_spread_pct) AS peak_spread_pct
+            SELECT ist_date,
+                   COUNT(*) AS total_logs,
+                   MAX(max_spread_pct) AS peak_spread_pct,
+                   SUM(CASE WHEN est_net_usdt > 0 THEN 1 ELSE 0 END) AS positive_count,
+                   MAX(CASE WHEN est_net_usdt > 0 THEN est_net_usdt ELSE 0 END) AS best_positive_net_usdt
             FROM spread_logs_24h
             WHERE ist_date != '' AND ist_date >= ?
             GROUP BY ist_date
@@ -1779,6 +1783,8 @@ def get_spread_log_days_summary(
                 (d_str,),
             )
             pr = cur.fetchone()
+            pos_cnt = int(b["positive_count"] or 0)
+            best_pos = round(float(b["best_positive_net_usdt"] or 0.0), 4) if pos_cnt > 0 else 0.0
             out.append({
                 "ist_date": d_str,
                 "is_today": (d_str == today_ist),
@@ -1786,6 +1792,8 @@ def get_spread_log_days_summary(
                 "max_logs": SPREAD_LOG_MAX_PER_DAY,
                 "peak_spread_pct": round(float(b["peak_spread_pct"] or 0.0), 4),
                 "peak_pair": str(pr["pair"]) if pr else "--",
+                "positive_count": pos_cnt,
+                "best_positive_net_usdt": best_pos,
             })
         return out
     finally:
@@ -1799,6 +1807,8 @@ def get_spread_logs_24h(
     pair: str = "ALL",
     peaks_only: bool = False,
     ist_date: Optional[str] = None,
+    positive_only: bool = False,
+    min_net: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Return paginated retained IST max-spread logs, today's count, 5-day buckets, and peak summary."""
     lim = max(1, min(500, int(limit or 200)))
@@ -1842,11 +1852,34 @@ def get_spread_logs_24h(
         peak_row = cur.fetchone()
         peak_id = int(peak_row["id"]) if peak_row else -1
 
+        pos_scope_clauses = list(peak_clauses) + ["est_net_usdt > 0"]
+        pos_scope_where = f"WHERE {' AND '.join(pos_scope_clauses)}"
+        cur.execute(
+            f"""
+            SELECT COUNT(*) AS cnt, COALESCE(MAX(est_net_usdt), 0.0) AS max_net
+            FROM spread_logs_24h
+            {pos_scope_where}
+            """,
+            tuple(peak_params),
+        )
+        pos_agg = cur.fetchone()
+        positive_count = int(pos_agg["cnt"] or 0) if pos_agg else 0
+        best_positive_net = round(float(pos_agg["max_net"] or 0.0), 4) if positive_count > 0 else 0.0
+
         where_clauses = list(peak_clauses)
         where_params: List[Any] = list(peak_params)
         if peaks_only:
             where_clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0 OR id = ?)")
             where_params.append(peak_id)
+        if positive_only and (min_net is None or float(min_net) <= 0.0):
+            where_clauses.append("est_net_usdt > 0")
+        elif min_net is not None:
+            min_v = float(min_net)
+            if min_v <= 0.0:
+                where_clauses.append("est_net_usdt > ?")
+            else:
+                where_clauses.append("est_net_usdt >= ?")
+            where_params.append(min_v)
 
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
         if where_clauses:
@@ -1896,6 +1929,10 @@ def get_spread_logs_24h(
             "daily_buckets": daily_buckets,
             "filtered_count": filtered_count,
             "peaks_only": bool(peaks_only),
+            "positive_only": bool(positive_only or (min_net is not None and float(min_net) >= 0.0)),
+            "min_net": float(min_net) if min_net is not None else None,
+            "positive_count": positive_count,
+            "best_positive_net_usdt": best_positive_net,
             "max_rows": MAX_SPREAD_LOGS_24H,
             "limit": lim,
             "offset": off,
@@ -1915,6 +1952,9 @@ def get_spread_logs_24h(
 def query_spread_logs_for_export(
     date_ist: Optional[str] = None,
     pair: str = "ALL",
+    positive_only: bool = False,
+    peaks_only: bool = False,
+    min_net: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """Query retained spread log records ordered chronologically for CSV export (optional YYYY-MM-DD filter)."""
     pair_norm = str(pair or "ALL").strip()
@@ -1930,6 +1970,14 @@ def query_spread_logs_for_export(
     if filter_pair:
         clauses.append("pair = ?")
         params.append(pair_norm)
+    if peaks_only:
+        clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0)")
+    if positive_only and (min_net is None or float(min_net) <= 0.0):
+        clauses.append("est_net_usdt > 0")
+    elif min_net is not None:
+        min_v = float(min_net)
+        clauses.append("est_net_usdt > ?" if min_v <= 0.0 else "est_net_usdt >= ?")
+        params.append(min_v)
 
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     sql = (

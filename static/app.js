@@ -2053,6 +2053,7 @@ let _spreadLogsOffset = 0;
 let _spreadLogsPair = "ALL";
 let _spreadLogsDate = "ALL";
 let _spreadLogsPeaksOnly = false;
+let _spreadLogsPositiveOnly = false;
 let _spreadLogsTotalFiltered = 0;
 let _spreadLogsPollingTimer = null;
 let _isFetchingSpreadLogs = false;
@@ -2106,6 +2107,20 @@ function toggleSpreadLogsPeaksOnly() {
     fetchSpreadLogs(true);
 }
 
+function toggleSpreadLogsPositiveOnly() {
+    _spreadLogsPositiveOnly = !_spreadLogsPositiveOnly;
+    _spreadLogsOffset = 0;
+    const btn = document.getElementById("btnTogglePositiveNetOnly");
+    if (btn) {
+        btn.classList.toggle("active", _spreadLogsPositiveOnly);
+        btn.innerText = _spreadLogsPositiveOnly ? "💰 Positive Net Only: ON" : "💰 Positive Net Only";
+    }
+    if (_lastSpreadLogsData) {
+        renderSpreadLogsSummaryAndRows(_lastSpreadLogsData);
+    }
+    fetchSpreadLogs(true);
+}
+
 function prevSpreadLogsPage() {
     if (_spreadLogsOffset <= 0) return;
     _spreadLogsOffset = Math.max(0, _spreadLogsOffset - _SPREAD_LOGS_PAGE_SIZE);
@@ -2122,7 +2137,9 @@ function downloadSpreadLogsCsv(specificDate = null) {
     const pairParam = encodeURIComponent(_spreadLogsPair || "ALL");
     const targetDate = String(specificDate || _spreadLogsDate || "all").trim() || "all";
     const dateParam = encodeURIComponent(targetDate.toLowerCase() === "all" ? "all" : targetDate);
-    const url = `/api/spread-logs/export.csv?date=${dateParam}&pair=${pairParam}`;
+    const posParam = _spreadLogsPositiveOnly ? "&positive_only=true" : "";
+    const peaksParam = _spreadLogsPeaksOnly ? "&peaks_only=true" : "";
+    const url = `/api/spread-logs/export.csv?date=${dateParam}&pair=${pairParam}${posParam}${peaksParam}`;
     const link = document.createElement("a");
     link.href = url;
     link.download = (targetDate && targetDate.toLowerCase() !== "all")
@@ -2139,6 +2156,7 @@ function renderSpreadLogsDailyBar(data) {
     const buckets = Array.isArray(data.daily_buckets) ? data.daily_buckets : [];
     const totalRetained = Number(data.total_count !== undefined ? data.total_count : 0);
     const allPeak = buckets.length ? Math.max(...buckets.map(b => Number(b.peak_spread_pct || 0))) : Number(data.peak_spread_pct || 0);
+    const totalPos5d = buckets.reduce((acc, b) => acc + Number(b.positive_count || 0), 0);
     const isAllActive = (!_spreadLogsDate || _spreadLogsDate.toUpperCase() === "ALL");
 
     const allCard = `
@@ -2148,7 +2166,7 @@ function renderSpreadLogsDailyBar(data) {
                 <span class="badge badge-blue" style="font-size:9px; padding:1px 6px;">5D</span>
             </div>
             <div class="day-bucket-meta">
-                <span>${totalRetained.toLocaleString("en-US")} logs</span>
+                <span>${totalRetained.toLocaleString("en-US")} logs · <span style="color:${totalPos5d > 0 ? "#10b981" : "#64748b"};">${totalPos5d.toLocaleString("en-US")} +net</span></span>
                 <strong style="color:#fbbf24;">+${allPeak.toFixed(4)}%</strong>
             </div>
             <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('all')">⬇️ CSV (5D)</button>
@@ -2160,11 +2178,16 @@ function renderSpreadLogsDailyBar(data) {
         const cnt = Number(b.total_logs || 0);
         const cap = Number(b.max_logs || 86400);
         const pk = Number(b.peak_spread_pct || 0);
+        const posCnt = Number(b.positive_count || 0);
+        const bestPosNet = Number(b.best_positive_net_usdt || 0);
         const pkPair = String(b.peak_pair || "--").replace(/</g, "&lt;");
         const isActive = _spreadLogsDate === b.ist_date;
         const todayBadge = b.is_today ? '<span class="day-today-badge">TODAY</span>' : "";
+        const posLabel = posCnt > 0
+            ? `<span style="color:#10b981; font-weight:700;">${posCnt.toLocaleString("en-US")} +net (+$${bestPosNet.toFixed(4)})</span>`
+            : '<span style="color:#64748b;">0 +net</span>';
         return `
-            <div class="day-bucket-card${isActive ? " active" : ""}" onclick="selectSpreadLogsDate('${dStr}')" title="Filter table to ${dStr} (Peak pair: ${pkPair})">
+            <div class="day-bucket-card${isActive ? " active" : ""}" onclick="selectSpreadLogsDate('${dStr}')" title="Filter table to ${dStr} (Peak pair: ${pkPair}, Positive opportunities: ${posCnt})">
                 <div class="day-bucket-top">
                     <span class="day-bucket-date">${dStr}</span>
                     ${todayBadge}
@@ -2173,6 +2196,7 @@ function renderSpreadLogsDailyBar(data) {
                     <span>${cnt.toLocaleString("en-US")} / ${cap.toLocaleString("en-US")}</span>
                     <strong style="color:${pk >= 0.33 ? "#10b981" : "#fbbf24"};">+${pk.toFixed(4)}%</strong>
                 </div>
+                <div style="font-size:10px; font-family:var(--font-mono); margin-bottom:2px;">${posLabel}</div>
                 <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('${dStr}')">⬇️ Download CSV</button>
             </div>
         `;
@@ -2253,9 +2277,12 @@ function renderSpreadLogsSummaryAndRows(data) {
     if (chipRouteEl) chipRouteEl.innerText = peakRouteStr;
     if (chipTimeEl) chipTimeEl.innerText = peakTimeStr;
 
-    const logs = _spreadLogsPeaksOnly
+    let logs = _spreadLogsPeaksOnly
         ? rawLogs.filter((item, idx) => idx === bestLoadedIdx || isSpreadLogPeakOrThresholdRow(item))
         : rawLogs;
+    if (_spreadLogsPositiveOnly) {
+        logs = logs.filter(item => Number(item.est_net_usdt || 0) > 0);
+    }
 
     let displayPeakIdx = -1;
     let displayPeakSpread = -Infinity;
@@ -2267,20 +2294,28 @@ function renderSpreadLogsSummaryAndRows(data) {
         }
     });
 
-    const effectiveTotal = (_spreadLogsPeaksOnly && data.peaks_only !== true) ? logs.length : filteredCount;
+    const backendMatchedPeaks = (!_spreadLogsPeaksOnly || data.peaks_only === true);
+    const backendMatchedPositive = (!_spreadLogsPositiveOnly || data.positive_only === true);
+    const effectiveTotal = (backendMatchedPeaks && backendMatchedPositive) ? filteredCount : logs.length;
     const startIdx = logs.length > 0 ? (_spreadLogsOffset + 1) : 0;
     const endIdx = _spreadLogsOffset + logs.length;
     if (pageInfoEl) {
-        pageInfoEl.innerText = _spreadLogsPeaksOnly
-            ? `Showing ${startIdx}–${endIdx} of ${effectiveTotal.toLocaleString("en-US")} peak entries`
-            : `Showing ${startIdx}–${endIdx} of ${effectiveTotal.toLocaleString("en-US")} entries`;
+        const filterLabel = (_spreadLogsPositiveOnly && _spreadLogsPeaksOnly)
+            ? "profitable peak entries"
+            : (_spreadLogsPositiveOnly
+                ? "positive-net entries"
+                : (_spreadLogsPeaksOnly ? "peak entries" : "entries"));
+        pageInfoEl.innerText = `Showing ${startIdx}–${endIdx} of ${effectiveTotal.toLocaleString("en-US")} ${filterLabel}`;
     }
     if (prevBtn) prevBtn.disabled = (_spreadLogsOffset <= 0);
     if (nextBtn) nextBtn.disabled = ((_spreadLogsOffset + logs.length) >= effectiveTotal);
 
     if (!tbody) return;
     if (logs.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">No spread log snapshots recorded yet. Collector samples every 1 second.</td></tr>';
+        const emptyMsg = _spreadLogsPositiveOnly
+            ? "No positive-net ($0+) opportunities recorded for this selection yet."
+            : "No spread log snapshots recorded yet. Collector samples every 1 second.";
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">${emptyMsg}</td></tr>`;
         return;
     }
 
@@ -2331,7 +2366,7 @@ async function fetchSpreadLogs(force = false) {
     if (_isFetchingSpreadLogs && !force) return;
     _isFetchingSpreadLogs = true;
     try {
-        const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}&date=${encodeURIComponent(_spreadLogsDate)}&peaks_only=${_spreadLogsPeaksOnly ? "true" : "false"}`;
+        const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}&date=${encodeURIComponent(_spreadLogsDate)}&peaks_only=${_spreadLogsPeaksOnly ? "true" : "false"}&positive_only=${_spreadLogsPositiveOnly ? "true" : "false"}`;
         const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
         const data = await res.json();
         if (!res.ok || !data || !data.success) {

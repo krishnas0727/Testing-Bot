@@ -2099,6 +2099,13 @@ html, body {
     box-shadow: 0 0 12px rgba(245, 158, 11, 0.24);
 }
 
+.btn-positive-toggle.active {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.26) 0%, rgba(5, 150, 105, 0.22) 100%) !important;
+    border-color: rgba(16, 185, 129, 0.8) !important;
+    color: #6ee7b7 !important;
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.28);
+}
+
 /* --- 5-DAY RETENTION BAR & PER-DAY CSV DOWNLOADS --- */
 .retention-note {
     color: #94a3b8;

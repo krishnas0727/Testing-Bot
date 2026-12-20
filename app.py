@@ -5227,6 +5227,18 @@ def spread_logs_api():
         pair_filter = str(request.args.get("pair", "ALL") or "ALL").strip()
         date_filter = str(request.args.get("date") or request.args.get("ist_date") or "ALL").strip()
         peaks_only = str(request.args.get("peaks_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+        positive_only = str(request.args.get("positive_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+        raw_min_net = request.args.get("min_net")
+        min_net_val: Optional[float] = None
+        if raw_min_net is not None and str(raw_min_net).strip() != "":
+            try:
+                parsed_min_net = float(raw_min_net)
+                if math.isfinite(parsed_min_net):
+                    min_net_val = parsed_min_net
+                    if parsed_min_net >= 0.0:
+                        positive_only = True
+            except (TypeError, ValueError):
+                return jsonify({"success": False, "message": "Invalid min_net parameter; expected numeric value."}), 400
         if date_filter.lower() != "all" and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_filter):
             return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
         try:
@@ -5244,6 +5256,8 @@ def spread_logs_api():
             pair=pair_filter,
             peaks_only=peaks_only,
             ist_date=date_filter,
+            positive_only=positive_only,
+            min_net=min_net_val,
         )
         today_cnt = int(res.get("today_count", 0))
         return jsonify({
@@ -5264,12 +5278,31 @@ def spread_logs_export_csv_api():
     try:
         date_param = str(request.args.get("date") or request.args.get("ist_date") or "all").strip()
         pair_param = str(request.args.get("pair", "ALL") or "ALL").strip()
+        peaks_only = str(request.args.get("peaks_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+        positive_only = str(request.args.get("positive_only", "false") or "false").strip().lower() in ("1", "true", "yes", "on")
+        raw_min_net = request.args.get("min_net")
+        min_net_val: Optional[float] = None
+        if raw_min_net is not None and str(raw_min_net).strip() != "":
+            try:
+                parsed_min_net = float(raw_min_net)
+                if math.isfinite(parsed_min_net):
+                    min_net_val = parsed_min_net
+                    if parsed_min_net >= 0.0:
+                        positive_only = True
+            except (TypeError, ValueError):
+                return jsonify({"success": False, "message": "Invalid min_net parameter; expected numeric value."}), 400
         if not date_param:
             date_param = "all"
         if date_param.lower() != "all" and not re.match(r"^\d{4}-\d{2}-\d{2}$", date_param):
             return jsonify({"success": False, "message": "Invalid date format; expected YYYY-MM-DD or all."}), 400
 
-        rows = database.query_spread_logs_for_export(date_ist=date_param, pair=pair_param)
+        rows = database.query_spread_logs_for_export(
+            date_ist=date_param,
+            pair=pair_param,
+            positive_only=positive_only,
+            peaks_only=peaks_only,
+            min_net=min_net_val,
+        )
         peak_row = None
         peak_key = (0.0, -1)
         for r in rows:

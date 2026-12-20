@@ -811,6 +811,7 @@
                     </select>
                     <button type="button" class="btn btn-secondary" style="font-size:11px; padding:5px 12px;" onclick="fetchSpreadLogs(true)">🔄 Refresh</button>
                     <button type="button" id="btnTogglePeaksOnly" class="btn btn-secondary btn-peaks-toggle" style="font-size:11px; padding:5px 12px;" onclick="toggleSpreadLogsPeaksOnly()">🔥 Peaks Only</button>
+                    <button type="button" id="btnTogglePositiveNetOnly" class="btn btn-secondary btn-positive-toggle" style="font-size:11px; padding:5px 12px;" onclick="toggleSpreadLogsPositiveOnly()">💰 Positive Net Only</button>
                     <button type="button" id="btnDownloadSpreadLogsCsv" class="btn btn-primary" style="font-size:11px; padding:5px 12px;" onclick="downloadSpreadLogsCsv()">⬇️ Download CSV</button>
                 </div>
             </div>
@@ -1357,6 +1358,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.27"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.28"></script>
 </body>
 </html>
