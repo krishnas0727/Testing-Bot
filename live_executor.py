@@ -294,6 +294,56 @@ def _resolve_contract_address(
     return _to_checksum(str(config.CHAIN_REGISTRY.get(cid, {}).get("arbitrage_contract") or ""))
 
 
+def _extract_revert_reason(exc: Optional[Exception]) -> str:
+    """Extract a readable Solidity/RPC revert reason from a web3 exception."""
+    if exc is None:
+        return ""
+    msg = str(exc).strip()
+    data = getattr(exc, "data", None)
+    if data and str(data) not in msg:
+        msg = f"{msg} | data={data}"
+    return msg
+
+
+def _log_simulation_failure(
+    stage: str,
+    plan: Dict[str, Any],
+    meta: Dict[str, Any],
+    cid: int,
+    contract_addr: str,
+    *,
+    leg1_raw: Optional[int] = None,
+    leg2_raw: Optional[int] = None,
+    profitable: Optional[bool] = None,
+    exc: Optional[Exception] = None,
+) -> str:
+    """Log exact simulation inputs and decoded revert/diagnosis reason for SIMULATION_FAILED."""
+    pair_str = f"{meta.get('base_sym', '')}/{meta.get('quote_sym', '')}"
+    buy_dex = str(plan.get("buy_dex") or "")
+    sell_dex = str(plan.get("sell_dex") or "")
+    diag_hint = ""
+    if exc is not None:
+        diag_hint = f"revert={_extract_revert_reason(exc)}"
+    elif leg1_raw is not None and int(leg1_raw) == 0:
+        diag_hint = "reason=leg1Output=0 (leg1 Quoter staticcall failed; check buyFee tier / pool)"
+    elif leg1_raw is not None and leg2_raw is not None and int(leg1_raw) > 0 and int(leg2_raw) == 0:
+        diag_hint = "reason=leg2Output=0 (leg1 < minAmountOutLeg1 slippage guard or leg2 Quoter failed)"
+    else:
+        diag_hint = f"reason=profitable={profitable}, leg1_raw={leg1_raw}, leg2_raw={leg2_raw}"
+
+    detail = (
+        f"[SIMULATION_FAILED:{stage}] chain={cid} contract={contract_addr} "
+        f"pair={pair_str} route={buy_dex}->{sell_dex} "
+        f"amountIn={meta.get('amount_in_raw')} ({meta.get('amount_in_f')} {meta.get('quote_sym')}) "
+        f"minAmountOutLeg1={meta.get('min_amount_out_leg1')} minProfit={meta.get('min_profit_raw')} "
+        f"feeTiers=({meta.get('buy_fee')},{meta.get('sell_fee')}) "
+        f"routerTypes=({meta.get('buy_router_type')},{meta.get('sell_router_type')}) "
+        f"quoters=({meta.get('quoter_buy')},{meta.get('quoter_sell')}) | {diag_hint}"
+    )
+    print(detail, flush=True)
+    return detail
+
+
 def _check_contract_supports_v3(arb, is_v3_params: bool, buy_dex: str, sell_dex: str, cid: int) -> Optional[str]:
     """Fail closed if a native V3 route targets a legacy DexArbitrage deployment without supportsV3()."""
     if not is_v3_params:
@@ -499,14 +549,19 @@ def build_unsigned_arbitrage_tx(
             sim_res = sim_fn.call(call_tx)
             profitable, exp_profit_raw, leg1_raw, leg2_raw = sim_res
         except Exception as exc:
-            return _fail("SIMULATION_FAILED", f"On-chain simulateArbitrage failed: {exc}")
+            diag = _log_simulation_failure("unsigned_tx", plan, meta, cid, contract_addr, exc=exc)
+            return _fail("SIMULATION_FAILED", f"On-chain simulateArbitrage failed: {_extract_revert_reason(exc)} | {diag}")
 
         dec = meta["dec"]
         exp_profit_usd = max(0.0, float(exp_profit_raw) / (10 ** dec))
         if not profitable or int(exp_profit_raw) < int(meta["min_profit_raw"]):
+            diag = _log_simulation_failure(
+                "unsigned_tx", plan, meta, cid, contract_addr,
+                leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable),
+            )
             return _fail(
                 "SIMULATION_FAILED",
-                f"On-chain router simulation unprofitable: expected ${exp_profit_usd:.4f} < required ${meta['min_profit_raw'] / (10 ** dec):.4f}."
+                f"On-chain router simulation unprofitable: expected ${exp_profit_usd:.4f} < required ${meta['min_profit_raw'] / (10 ** dec):.4f}. | {diag}"
             )
 
         try:
@@ -838,7 +893,12 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
             # ---- parallel execution-time live re-quote (< 250ms), gas estimate, balances & missing cache items -------
             t1 = _now_ms()
-            f_quote = _pool.submit(lambda: arb.functions.simulateArbitrage(params).call({"from": acct.address}))
+            sim_fn = (
+                arb.functions.simulateArbitrageV3(params)
+                if (meta["is_v3_params"] and hasattr(arb.functions, "simulateArbitrageV3") and "Mock" not in type(arb.functions.simulateArbitrage).__name__)
+                else arb.functions.simulateArbitrage(params)
+            )
+            f_quote = _pool.submit(lambda: sim_fn.call({"from": acct.address}))
             f_gas = _pool.submit(lambda: arb.functions.executeArbitrage(params).estimate_gas({"from": acct.address}))
             f_nonce = None if use_cached_nonce else _pool.submit(lambda: w3.eth.get_transaction_count(acct.address, "pending"))
             f_block = None if use_cached_fee else _pool.submit(lambda: w3.eth.get_block("latest"))
@@ -878,15 +938,20 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             try:
                 profitable, exp_profit_raw, leg1_raw, leg2_raw = f_quote.result()
             except Exception as exc:
-                return _fail("SIMULATION_FAILED", f"On-chain quote failed (pool/router missing?): {exc}")
+                diag = _log_simulation_failure("live_exec", plan, meta, cid, contract_addr, exc=exc)
+                return _fail("SIMULATION_FAILED", f"On-chain quote failed ({_extract_revert_reason(exc)}). {diag}")
             t["requote"] = _now_ms() - t1
             t["quote_sim"] = t["requote"]
             quoted_profit = (leg2_raw - amount_in_raw) / 10 ** dec      # before gas; can be negative
             exp_profit = max(0.0, exp_profit_raw / 10 ** dec)
             if not force_execute and (not profitable or exp_profit_raw < min_profit_raw):
+                diag = _log_simulation_failure(
+                    "live_exec", plan, meta, cid, contract_addr,
+                    leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable),
+                )
                 return _fail("SIMULATION_FAILED",
                              f"On-chain router quote: {quoted_profit:+.4f} {quote_sym} before gas, need >= "
-                             f"{min_profit_raw / 10 ** dec:.4f} (gas + margin). Spread gone / too thin. Nothing sent, no gas spent.", t)
+                             f"{min_profit_raw / 10 ** dec:.4f} (gas + margin). Spread gone / too thin. Nothing sent, no gas spent. {diag}", t)
 
             # Unrealistic >5% spread cap right at execution re-quote
             from arbitrage import is_spread_capped_pair, get_max_realistic_spread_pct
