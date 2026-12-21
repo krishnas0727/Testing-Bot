@@ -1312,6 +1312,7 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual(d_all["filtered_count"], 3)
             self.assertEqual(d_all["peak_pair"], "ARB/USDC")
             self.assertAlmostEqual(d_all["peak_spread_pct"], 0.48, places=4)
+            self.assertAlmostEqual(d_all["peak_net_usdt"], 0.0115, places=4)
             self.assertEqual(d_all["peak_buy_dex"], "Camelot_V3")
             self.assertEqual(d_all["peak_sell_dex"], "PancakeSwap_V3")
             self.assertEqual(d_all["peak_timestamp_ist"], f"{today_str} 14:30:02 IST")
@@ -1369,7 +1370,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.31", index_html)
+        self.assertIn("app.js?v=4.32", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -1378,6 +1379,79 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("positive_only=", js_body)
         self.assertIn("peak-spread-row", js_body)
         self.assertIn('<span class="peak-badge">PEAK</span>', js_body)
+
+    def test_spread_logs_rank_and_highlight_by_highest_est_net_usdt(self):
+        """24/7 Spread Logs logs and highlights highest est_net_usdt rather than highest raw max_spread_pct."""
+        import app as app_mod
+        import database
+
+        picked = app_mod.update_latest_live_quotes(
+            [
+                {
+                    "pair": "PENDLE/USDC",
+                    "route": "Uniswap_V3 -> PancakeSwap_V3",
+                    "buy_dex": "Uniswap_V3",
+                    "sell_dex": "PancakeSwap_V3",
+                    "buy_price": 2.00,
+                    "sell_price": 2.016,
+                    "spread_pct": 0.80,
+                    "break_even_pct": 0.95,
+                    "net_profit_usdt": -0.0400,
+                },
+                {
+                    "pair": "ARB/USDC",
+                    "route": "Camelot_V3 -> Uniswap_V3",
+                    "buy_dex": "Camelot_V3",
+                    "sell_dex": "Uniswap_V3",
+                    "buy_price": 0.50,
+                    "sell_price": 0.50125,
+                    "spread_pct": 0.25,
+                    "break_even_pct": 0.20,
+                    "net_profit_usdt": 0.0150,
+                },
+            ],
+            chain_id=42161,
+            trade_amount=5.0,
+            low_fee_v3_only=True,
+        )
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked["pair"], "ARB/USDC")
+        self.assertAlmostEqual(float(picked["net_profit_usdt"]), 0.0150, places=4)
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "net_rank.db")):
+            database.create_database()
+            database.ensure_spread_logs_table()
+            base_ep = int(time.time())
+            today_str = database.format_ist_date(base_ep)
+            database.record_spread_log_24h({
+                "timestamp_ist": f"{today_str} 12:00:01 IST",
+                "epoch_sec": base_ep,
+                "pair": "PENDLE/USDC",
+                "buy_dex": "Uniswap_V3",
+                "sell_dex": "PancakeSwap_V3",
+                "buy_price": 2.00,
+                "sell_price": 2.016,
+                "max_spread_pct": 0.80,
+                "required_spread_pct": 0.95,
+                "est_net_usdt": -0.0400,
+            })
+            database.record_spread_log_24h({
+                "timestamp_ist": f"{today_str} 12:00:02 IST",
+                "epoch_sec": base_ep + 1,
+                "pair": "ARB/USDC",
+                "buy_dex": "Camelot_V3",
+                "sell_dex": "Uniswap_V3",
+                "buy_price": 0.50,
+                "sell_price": 0.50125,
+                "max_spread_pct": 0.25,
+                "required_spread_pct": 0.20,
+                "est_net_usdt": 0.0150,
+            })
+            res = database.get_spread_logs_24h(limit=50, offset=0, pair="ALL", ist_date=today_str)
+            self.assertEqual(res["peak_pair"], "ARB/USDC")
+            self.assertAlmostEqual(res["peak_net_usdt"], 0.0150, places=4)
+            self.assertEqual(res["daily_buckets"][0]["peak_pair"], "ARB/USDC")
 
     def test_five_day_ist_retention_per_day_86400_cap_and_csv_download(self):
         """Verify 86,400/day cap, 5-day IST auto-cleanup (day 6+ purged), daily_buckets summary, and per-day CSV download."""

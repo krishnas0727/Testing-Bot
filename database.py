@@ -1819,7 +1819,7 @@ def get_spread_log_days_summary(
                 SELECT pair
                 FROM spread_logs_24h
                 WHERE ist_date = ?
-                ORDER BY max_spread_pct DESC, id DESC
+                ORDER BY est_net_usdt DESC, max_spread_pct DESC, id DESC
                 LIMIT 1
                 """,
                 (d_str,),
@@ -1886,7 +1886,7 @@ def get_spread_logs_24h(
             SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
             FROM spread_logs_24h
             {peak_where}
-            ORDER BY max_spread_pct DESC, id DESC
+            ORDER BY est_net_usdt DESC, max_spread_pct DESC, id DESC
             LIMIT 1
             """,
             tuple(peak_params),
@@ -1980,6 +1980,7 @@ def get_spread_logs_24h(
             "offset": off,
             "pair": pair_norm if filter_pair else "ALL",
             "peak_spread_pct": round(float(peak_row["max_spread_pct"]), 4) if peak_row else 0.0,
+            "peak_net_usdt": round(float(peak_row["est_net_usdt"]), 4) if peak_row else 0.0,
             "peak_pair": str(peak_row["pair"]) if peak_row else "--",
             "peak_buy_dex": str(peak_row["buy_dex"]) if peak_row else "",
             "peak_sell_dex": str(peak_row["sell_dex"]) if peak_row else "",

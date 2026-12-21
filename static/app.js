@@ -2301,10 +2301,14 @@ function renderSpreadLogsSummaryAndRows(data) {
 
     const rawLogs = Array.isArray(data.logs) ? data.logs : [];
     let bestLoadedIdx = -1;
+    let bestLoadedNet = -Infinity;
     let bestLoadedSpread = -Infinity;
     rawLogs.forEach((item, idx) => {
+        if (!item || item.pair === "WARMING_UP") return;
+        const net = Number(item.est_net_usdt !== undefined ? item.est_net_usdt : -999);
         const sp = Number(item.max_spread_pct || 0);
-        if (sp > bestLoadedSpread) {
+        if (net > bestLoadedNet || (net === bestLoadedNet && sp > bestLoadedSpread)) {
+            bestLoadedNet = net;
             bestLoadedSpread = sp;
             bestLoadedIdx = idx;
         }
@@ -2341,10 +2345,14 @@ function renderSpreadLogsSummaryAndRows(data) {
     }
 
     let displayPeakIdx = -1;
+    let displayPeakNet = -Infinity;
     let displayPeakSpread = -Infinity;
     logs.forEach((item, idx) => {
+        if (!item || item.pair === "WARMING_UP") return;
+        const net = Number(item.est_net_usdt !== undefined ? item.est_net_usdt : -999);
         const sp = Number(item.max_spread_pct || 0);
-        if (sp > displayPeakSpread) {
+        if (net > displayPeakNet || (net === displayPeakNet && sp > displayPeakSpread)) {
+            displayPeakNet = net;
             displayPeakSpread = sp;
             displayPeakIdx = idx;
         }
@@ -2389,7 +2397,7 @@ function renderSpreadLogsSummaryAndRows(data) {
         const maxSp = Number(item.max_spread_pct || 0);
         const reqSp = Number(item.required_spread_pct || 0);
         const estNet = Number(item.est_net_usdt || 0);
-        const isHighestRow = (idx === displayPeakIdx && maxSp > 0);
+        const isHighestRow = (idx === displayPeakIdx && pairEsc !== "WARMING_UP");
         const isThresholdRow = isSpreadLogPeakOrThresholdRow(item);
         const isPeakHighlighted = isHighestRow || isThresholdRow;
         const rowClass = isHighestRow

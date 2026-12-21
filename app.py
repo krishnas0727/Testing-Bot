@@ -4887,13 +4887,26 @@ def _row_uses_v2_dex(r: Dict[str, Any], chain_id: int = 42161) -> bool:
     )
 
 
+def _pick_best_spread_log_row(rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Select the candidate row with the highest est_net_usdt (matching Dashboard AUTO-BEST)."""
+    if not rows:
+        return None
+    return max(
+        rows,
+        key=lambda r: (
+            float(r.get("net_profit_usdt") if r.get("net_profit_usdt") is not None else -999.0),
+            float(r.get("spread_pct") or 0.0),
+        ),
+    )
+
+
 def update_latest_live_quotes(
     rows: List[Dict[str, Any]],
     chain_id: int = 42161,
     trade_amount: float = 5.0,
     low_fee_v3_only: Optional[bool] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Update thread-safe LATEST_LIVE_QUOTES snapshot with max-spread eligible pair from latest async scan."""
+    """Update thread-safe LATEST_LIVE_QUOTES snapshot with highest-net-profit eligible pair from latest async scan."""
     cid = int(chain_id)
     v3_only = config.get_low_fee_v3_only() if low_fee_v3_only is None else bool(low_fee_v3_only)
     chain_has_v3 = len(config.CHAIN_REGISTRY.get(cid, {}).get("v3_protocols") or {}) >= 2
@@ -4911,17 +4924,7 @@ def update_latest_live_quotes(
     ]
     valid_rows = liquid_pool if liquid_pool else candidate_pool
 
-    max_row = (
-        max(
-            valid_rows,
-            key=lambda r: (
-                float(r.get("spread_pct") or 0.0),
-                float(r.get("net_profit_usdt") or -999.0),
-            ),
-        )
-        if valid_rows
-        else None
-    )
+    max_row = _pick_best_spread_log_row(valid_rows)
     with LATEST_LIVE_QUOTES_LOCK:
         LATEST_LIVE_QUOTES["chain_id"] = cid
         LATEST_LIVE_QUOTES["trade_amount"] = float(trade_amount)
@@ -5030,17 +5033,7 @@ def write_spread_log_tick_from_memory(tick_epoch: Optional[int] = None) -> Dict[
             and not r.get("is_illiquid")
             and str(r.get("status") or "").upper() != "ILLIQUID"
         ]
-        max_row = (
-            max(
-                v3_cands,
-                key=lambda r: (
-                    float(r.get("spread_pct") or 0.0),
-                    float(r.get("net_profit_usdt") or -999.0),
-                ),
-            )
-            if v3_cands
-            else None
-        )
+        max_row = _pick_best_spread_log_row(v3_cands)
 
     if max_row:
         entry = {
@@ -5354,12 +5347,14 @@ def spread_logs_export_csv_api():
             min_net=min_net_val,
         )
         peak_row = None
-        peak_key = (0.0, -1)
+        peak_key = None
         for r in rows:
+            net_val = float(r.get("est_net_usdt") if r.get("est_net_usdt") is not None else -999.0)
             sp_val = float(r.get("max_spread_pct") or 0.0)
             row_id = int(r.get("id") or 0)
-            if sp_val > 0.0 and (sp_val, row_id) > peak_key:
-                peak_key = (sp_val, row_id)
+            cand_key = (net_val, sp_val, row_id)
+            if peak_key is None or cand_key > peak_key:
+                peak_key = cand_key
                 peak_row = r
 
         peak_spread_str = f"{float(peak_row['max_spread_pct']):+.4f}%" if peak_row else "0.0000%"
