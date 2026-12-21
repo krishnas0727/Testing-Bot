@@ -845,7 +845,10 @@ SESSION_COOKIE_SECURE = IS_PRODUCTION
 TRUSTED_PROXIES = [p.strip() for p in os.getenv("TRUSTED_PROXIES", "").split(",") if p.strip()]
 
 # Explicit Allowed Origins Whitelist (Never uses request.host_url or Host headers)
-_raw_origins = os.getenv("ALLOWED_ORIGINS", "http://localhost:5000,http://127.0.0.1:5000").split(",")
+_raw_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "https://testingcryptobot.duckdns.org,http://testingcryptobot.duckdns.org,http://localhost:5000,http://127.0.0.1:5000",
+).split(",")
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in _raw_origins if o.strip()}
 
 AUTH_MAX_LOGIN_ATTEMPTS_PER_IP = int(os.getenv("AUTH_MAX_LOGIN_ATTEMPTS_PER_IP", "20"))

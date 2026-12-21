@@ -319,6 +319,9 @@ async function handleAuthSubmit(e) {
                 updateAuthHeaderUI();
                 closeAuthModal();
                 if (typeof showToast === "function") showToast("Welcome back, " + currentAuthUser.username, "success");
+                if (metamaskAccount && typeof _syncWalletConnectToBackend === "function") {
+                    await _syncWalletConnectToBackend(metamaskAccount, currentSelectedChainId);
+                }
                 if (typeof loadSettings === "function") await loadSettings();
                 if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
                 if (typeof fetchMarketData === "function") fetchMarketData();
@@ -2948,7 +2951,7 @@ function updateDashboardUI(payload) {
 
     if (isEmergency) {
         statusTitle = "HALTED (EMERGENCY STOP)";
-        statusSubtitle = "Kill switch active; execution blocked.";
+        statusSubtitle = "Kill Switch ON — Toggle OFF in header to unlock trading.";
     } else if (!isConnected && settings.trading_mode === "LIVE") {
         statusTitle = "DISCONNECTED";
         statusSubtitle = "Connect Web3 wallet for LIVE execution.";
@@ -2987,9 +2990,14 @@ function updateDashboardUI(payload) {
     // Header Auto-Trade Badge - never show fake ACTIVE status if engine is in STANDBY/BLOCKED
     const autoBadge = document.getElementById("headerAutoTradeBadge");
     if (autoBadge) {
-        if (isEmergency || statusTitle.includes("BLOCKED") || statusTitle.includes("HALTED")) {
+        if (isEmergency) {
+            autoBadge.innerText = "KILL SWITCH ON";
+            autoBadge.className = "badge badge-red";
+            autoBadge.title = "Kill Switch ON — Toggle OFF in header to unlock trading.";
+        } else if (statusTitle.includes("BLOCKED") || statusTitle.includes("HALTED")) {
             autoBadge.innerText = "BLOCKED";
             autoBadge.className = "badge badge-red";
+            autoBadge.title = statusSubtitle || "";
         } else if (!settings.auto_trade) {
             autoBadge.innerText = "STANDBY";
             autoBadge.className = "badge badge-red";
@@ -3006,8 +3014,9 @@ function updateDashboardUI(payload) {
     }
     updateAutoTradeHeaderReason(payload.auto_trade_status || {
         auto_trade_enabled: Boolean(settings.auto_trade),
-        status_code: statusTitle,
-        reason: payload.last_skip_reason || statusSubtitle || "",
+        emergency_stop: isEmergency,
+        status_code: isEmergency ? "EMERGENCY_STOP_ACTIVE" : statusTitle,
+        reason: isEmergency ? "Kill Switch ON — Toggle OFF to unlock" : (payload.last_skip_reason || statusSubtitle || ""),
         execution_status: engineStatusText,
     });
 
@@ -4355,7 +4364,11 @@ function updateAutoTradeHeaderReason(autoStatus) {
             ? autoStatus.min_profit_threshold
             : computeRequiredNetProfitUsdt(autoStatus.effective_trade_amount || selectedTradeAmount || 5.0)
     );
-    if (!autoStatus.auto_trade_enabled && (!code || code === "STANDBY")) {
+    const isEmergActive = Boolean(autoStatus.emergency_stop)
+        || code === "EMERGENCY_STOP_ACTIVE"
+        || String(code).includes("EMERGENCY STOP")
+        || String(code).includes("HALTED");
+    if (!isEmergActive && !autoStatus.auto_trade_enabled && (!code || code === "STANDBY")) {
         reasonEl.style.display = "none";
         reasonEl.innerText = "";
         reasonEl.title = "";
@@ -4368,8 +4381,12 @@ function updateAutoTradeHeaderReason(autoStatus) {
         } else if (code === "RPC_RETRY") {
             autoBadge.innerText = "SYNCING";
             autoBadge.className = "badge badge-yellow";
-        } else if (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE") {
-            autoBadge.innerText = code === "EMERGENCY_STOP_ACTIVE" ? "BLOCKED" : "NO FUNDS";
+        } else if (isEmergActive) {
+            autoBadge.innerText = "KILL SWITCH ON";
+            autoBadge.className = "badge badge-red";
+            autoBadge.title = "Kill Switch ON — Toggle OFF in header to unlock trading.";
+        } else if (code === "INSUFFICIENT_WALLET_BALANCE") {
+            autoBadge.innerText = "NO FUNDS";
             autoBadge.className = "badge badge-red";
         } else if (code === "BELOW_MIN_PROFIT_THRESHOLD" || code === "NO_PROFITABLE_SPREAD" || code === "NOT_ARMED" || code === "ILLIQUID_POOL" || code === "LOW_FEE_V3_ONLY_FILTER") {
             autoBadge.innerText = "STANDBY";
@@ -4384,14 +4401,20 @@ function updateAutoTradeHeaderReason(autoStatus) {
         || getActiveQuoteCurrency({ token_pair: autoStatus.symbol || currentSelectedSymbol })
     );
     const minTag = `Min Net: $${minThresh.toFixed(4)} ${hdrQuoteSym}`;
-    const formattedRawReason = formatStatusWithQuoteCurrency(rawReason, hdrQuoteSym);
+    const formattedRawReason = isEmergActive
+        ? "Kill Switch ON — Toggle OFF to unlock"
+        : formatStatusWithQuoteCurrency(rawReason, hdrQuoteSym);
     const baseTxt = formattedRawReason || code;
-    const displayTxt = baseTxt ? (baseTxt.includes("Min ") ? baseTxt : `${baseTxt} · ${minTag}`) : minTag;
+    const displayTxt = isEmergActive
+        ? formattedRawReason
+        : (baseTxt ? (baseTxt.includes("Min ") ? baseTxt : `${baseTxt} · ${minTag}`) : minTag);
     if (displayTxt) {
         reasonEl.innerText = displayTxt;
-        reasonEl.title = formattedRawReason ? `${code}: ${formattedRawReason} (${minTag})` : `${code} (${minTag})`;
+        reasonEl.title = isEmergActive
+            ? "New accounts start fail-closed with Kill Switch ON. Click STOP ACTIVE in the header to turn it OFF and unlock trading."
+            : (formattedRawReason ? `${code}: ${formattedRawReason} (${minTag})` : `${code} (${minTag})`);
         reasonEl.style.display = "inline-block";
-        reasonEl.style.color = (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE")
+        reasonEl.style.color = (code === "INSUFFICIENT_WALLET_BALANCE" || isEmergActive)
             ? "#f87171"
             : ((code === "EXECUTING" || code === "FILLED" || code === "ACTIVE") ? "#34d399" : "#fbbf24");
     } else {
@@ -4551,6 +4574,7 @@ function updateEmergencyStopUI(isActive) {
         btn.style.color = "#ffffff";
         btn.style.borderColor = "#dc2626";
         btn.style.boxShadow = "0 0 12px rgba(239, 68, 68, 0.6)";
+        btn.title = "Kill Switch ON — Click to turn OFF and unlock trading";
         if (icon) icon.innerText = "🛑";
         if (txt) txt.innerText = "STOP ACTIVE (Click to Resume)";
     } else {
@@ -4558,6 +4582,7 @@ function updateEmergencyStopUI(isActive) {
         btn.style.color = "var(--text-secondary)";
         btn.style.borderColor = "var(--border)";
         btn.style.boxShadow = "none";
+        btn.title = "Kill Switch OFF — Click to activate emergency stop";
         if (icon) icon.innerText = "🛡️";
         if (txt) txt.innerText = "Kill Switch (Normal)";
     }
@@ -4925,11 +4950,13 @@ async function saveSettings(event) {
     const priceImpactValRaw = parseFloat(document.getElementById("cfgPriceImpact")?.value ?? "");
     const tradeAmountValRaw = parseFloat(document.getElementById("cfgTradeAmount")?.value ?? "");
     const minProfitValRaw = parseFloat(document.getElementById("cfgMinProfit")?.value ?? "");
+    const cfgWalletAddrVal = (document.getElementById("cfgWalletAddress")?.value || "").trim();
+    const hasActiveWallet = Boolean(metamaskAccount || latestMarketData?.wallet?.wallet_address);
     const payload = {
         chain_id: parseInt(document.getElementById("cfgChainId")?.value || String(currentSelectedChainId || 42161), 10),
         trading_mode: document.getElementById("cfgTradingMode")?.value || "MOCK",
         rpc_url: document.getElementById("cfgRpcUrl")?.value || "",
-        wallet_address: document.getElementById("cfgWalletAddress")?.value || "",
+        ...(cfgWalletAddrVal || !hasActiveWallet ? { wallet_address: cfgWalletAddrVal } : {}),
         contract_address: document.getElementById("cfgContractAddress")?.value || "",
         uniswap_v3_adapter_address: (document.getElementById("cfgUniswapV3AdapterAddress")?.value || "").trim(),
         pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
@@ -6204,6 +6231,49 @@ function handleUnsupportedChain(chainId) {
     }
 }
 
+async function _syncWalletConnectToBackend(address, chainId) {
+    if (!address || !currentAuthUser) return false;
+    try {
+        const res = await fetch("/api/wallet/connect", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                address,
+                chain_id: Number(chainId || currentSelectedChainId || 42161)
+            })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.success) {
+            const errMsg = data?.message || `Wallet bind rejected (HTTP ${res.status}). Check login session or ALLOWED_ORIGINS.`;
+            console.warn("[MetaMask Sync Failed]:", res.status, errMsg);
+            if (typeof showToast === "function") {
+                showToast(errMsg, "error");
+            }
+            return false;
+        }
+        if (data.wallet) {
+            const bw = data.wallet;
+            if ((clientWalletBalances.eth || 0) === 0 && Number(bw.eth || 0) > 0) clientWalletBalances.eth = Number(bw.eth);
+            if ((clientWalletBalances.weth || 0) === 0 && Number(bw.weth || 0) > 0) clientWalletBalances.weth = Number(bw.weth);
+            if ((clientWalletBalances.usdt || 0) === 0 && Number(bw.usdt || 0) > 0) clientWalletBalances.usdt = Number(bw.usdt);
+            if ((clientWalletBalances.usdc || 0) === 0 && Number(bw.usdc || 0) > 0) clientWalletBalances.usdc = Number(bw.usdc);
+            if (typeof renderClientWalletBalances === "function") {
+                renderClientWalletBalances(bw.chain_id || chainId);
+            }
+        }
+        if (typeof fetchMarketData === "function") {
+            fetchMarketData();
+        }
+        return true;
+    } catch (err) {
+        console.warn("[MetaMask Sync Error]:", err);
+        if (typeof showToast === "function") {
+            showToast(`Wallet sync error: ${err?.message || err}`, "error");
+        }
+        return false;
+    }
+}
+
 async function handleAccountsChanged(accounts, notifyUser = true) {
     if (!accounts || accounts.length === 0) {
         disconnectMetaMask();
@@ -6254,9 +6324,7 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
     initContractInstance(false).catch(e => console.warn("[Contract init warn]:", e));
 
     // 4. Asynchronous backend synchronization ONLY when authenticated (no unauthenticated 401s while logged out)
-    if (!currentAuthUser) {
-        return;
-    }
+    if (!currentAuthUser) return;
 
     if (metamaskChainId && SUPPORTED_CHAINS[parseInt(metamaskChainId, 16)] && Number(currentSelectedChainId) !== Number(activeCid)) {
         fetch("/api/chain/switch", {
@@ -6266,30 +6334,7 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
         }).catch(err => console.warn("[MetaMask auto-switch error]:", err));
     }
 
-    fetch("/api/wallet/connect", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-            address: metamaskAccount,
-            chain_id: activeCid
-        })
-    }).then(res => res.json()).then(data => {
-        if (data.success) {
-            if (data.wallet) {
-                const bw = data.wallet;
-                if ((clientWalletBalances.eth || 0) === 0 && Number(bw.eth || 0) > 0) clientWalletBalances.eth = Number(bw.eth);
-                if ((clientWalletBalances.weth || 0) === 0 && Number(bw.weth || 0) > 0) clientWalletBalances.weth = Number(bw.weth);
-                if ((clientWalletBalances.usdt || 0) === 0 && Number(bw.usdt || 0) > 0) clientWalletBalances.usdt = Number(bw.usdt);
-                if ((clientWalletBalances.usdc || 0) === 0 && Number(bw.usdc || 0) > 0) clientWalletBalances.usdc = Number(bw.usdc);
-                if (typeof renderClientWalletBalances === "function") {
-                    renderClientWalletBalances(bw.chain_id || activeCid);
-                }
-            }
-            fetchMarketData();
-        }
-    }).catch(err => {
-        console.warn("[MetaMask Sync Error]:", err);
-    });
+    _syncWalletConnectToBackend(metamaskAccount, activeCid);
 }
 
 async function handleChainChanged(chainIdHex) {

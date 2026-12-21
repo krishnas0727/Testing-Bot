@@ -3764,7 +3764,9 @@ def settings_api():
                 save_bot_setting("rpc_url", str(data["rpc_url"]).strip(), user_id=uid)
 
             if "wallet_address" in data:
-                save_bot_setting("wallet_address", config.to_checksum_address(data["wallet_address"]), user_id=uid)
+                raw_wallet = str(data.get("wallet_address") or "").strip()
+                if raw_wallet:
+                    save_bot_setting("wallet_address", config.to_checksum_address(raw_wallet), user_id=uid)
 
             if "chain_id" in data:
                 try:

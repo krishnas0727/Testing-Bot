@@ -1369,7 +1369,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.30", index_html)
+        self.assertIn("app.js?v=4.31", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -2147,6 +2147,12 @@ class DEXApiTests(unittest.TestCase):
             saved_wallet = res.get_json()["settings"]["wallet_address"]
             self.assertEqual(saved_wallet, Web3.to_checksum_address(raw_lower_wallet))
             self.assertTrue(Web3.is_checksum_address(saved_wallet))
+
+            # Empty wallet_address in /api/settings must NOT wipe an active connected wallet
+            res_empty_w = self.client.post("/api/settings", json={"wallet_address": ""})
+            self.assertEqual(res_empty_w.status_code, 200)
+            self.assertEqual(res_empty_w.get_json()["settings"]["wallet_address"], saved_wallet)
+            self.assertIn("https://testingcryptobot.duckdns.org", config.ALLOWED_ORIGINS)
 
             # 3. _build_arb_params_tuple produces strict EIP-55 checksum addresses for Camelot_V3 + Uniswap_V3
             plan = {
