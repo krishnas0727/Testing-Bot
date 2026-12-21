@@ -2731,6 +2731,9 @@ async function fetchMarketData(force = false) {
             best_route: json.data?.best_route || null,
             _lastSuccessTs: Date.now()
         };
+        if (json.wallet && !json.wallet.rpc_error) {
+            _recordKnownFundedWallet(json.wallet.eth, json.wallet.total_stable_usdt);
+        }
         updateDashboardUI(json);
         const chartSym = json.data?.best_route?.token_pair || json.symbol || currentSelectedSymbol || "";
         updateChart(json.data.prices, chartSym);
@@ -4303,6 +4306,20 @@ function onLiveConfirmProceed() {
 // AUTO TRADE & EMERGENCY STOP
 // ============================================================
 
+let _lastKnownFundedWallet = { eth: 0, stable: 0, ts: 0 };
+
+function _recordKnownFundedWallet(ethVal, stableVal) {
+    const e = Number(ethVal || 0);
+    const s = Number(stableVal || 0);
+    if (e >= 0.0001 || s > 0) {
+        _lastKnownFundedWallet = {
+            eth: e > 0 ? e : _lastKnownFundedWallet.eth,
+            stable: s > 0 ? s : _lastKnownFundedWallet.stable,
+            ts: Date.now(),
+        };
+    }
+}
+
 function updateAutoTradeHeaderReason(autoStatus) {
     const reasonEl = document.getElementById("headerAutoTradeReason");
     const autoBadge = document.getElementById("headerAutoTradeBadge");
@@ -4312,8 +4329,24 @@ function updateAutoTradeHeaderReason(autoStatus) {
         reasonEl.innerText = "";
         return;
     }
-    const code = String(autoStatus.status_code || "").trim();
-    const rawReason = String(autoStatus.reason || autoStatus.last_skip_reason || "").trim();
+    let code = String(autoStatus.status_code || "").trim();
+    let rawReason = String(autoStatus.reason || autoStatus.last_skip_reason || "").trim();
+    if (autoStatus.wallet_eth_balance !== null || autoStatus.wallet_stable_balance !== null) {
+        if (Number(autoStatus.wallet_eth_balance || 0) >= 0.0001 && Number(autoStatus.wallet_stable_balance || 0) > 0) {
+            _recordKnownFundedWallet(autoStatus.wallet_eth_balance, autoStatus.wallet_stable_balance);
+        }
+    }
+    const mmHasKnownFunds = (clientWalletBalances && Number(clientWalletBalances.eth || 0) >= 0.0005 && (Date.now() - Number(clientWalletBalances.updated || 0) < 60000));
+    const recentKnownFunds = ((Date.now() - _lastKnownFundedWallet.ts) < 60000 && _lastKnownFundedWallet.eth >= 0.0005) || mmHasKnownFunds;
+    const isTransientZeroFlash = (
+        code === "INSUFFICIENT_WALLET_BALANCE"
+        && recentKnownFunds
+        && (Boolean(autoStatus.stale_balance) || Number(autoStatus.wallet_eth_balance || 0) <= 0 || rawReason.includes("0.000000"))
+    );
+    if (isTransientZeroFlash) {
+        code = "RPC_RETRY";
+        rawReason = "Refreshing wallet balance (cached gas funds active)";
+    }
     if (autoStatus.min_net_profit_pct !== undefined && Number.isFinite(Number(autoStatus.min_net_profit_pct))) {
         _userMinNetProfitPct = Number(autoStatus.min_net_profit_pct);
     }
@@ -4332,6 +4365,9 @@ function updateAutoTradeHeaderReason(autoStatus) {
         if (code === "EXECUTING") {
             autoBadge.innerText = "EXECUTING";
             autoBadge.className = "badge badge-green";
+        } else if (code === "RPC_RETRY") {
+            autoBadge.innerText = "SYNCING";
+            autoBadge.className = "badge badge-yellow";
         } else if (code === "INSUFFICIENT_WALLET_BALANCE" || code === "EMERGENCY_STOP_ACTIVE") {
             autoBadge.innerText = code === "EMERGENCY_STOP_ACTIVE" ? "BLOCKED" : "NO FUNDS";
             autoBadge.className = "badge badge-red";
@@ -5875,6 +5911,24 @@ let clientWalletBalances = {
     updated: 0
 };
 
+const _lastGoodClientWalletBalances = {};
+const _CLIENT_BAL_STALE_TTL_MS = 60000;
+
+async function _mmProviderRequestWithRetry(provider, reqArgs, retries = 1) {
+    let lastErr = null;
+    for (let i = 0; i <= retries; i++) {
+        try {
+            return await provider.request(reqArgs);
+        } catch (err) {
+            lastErr = err;
+            if (i < retries) {
+                await new Promise(r => setTimeout(r, 150));
+            }
+        }
+    }
+    throw lastErr;
+}
+
 async function fetchClientWalletBalances(account, chainIdNum) {
     const provider = getMetaMaskProvider();
     if (!provider || !account) return;
@@ -5889,7 +5943,7 @@ async function fetchClientWalletBalances(account, chainIdNum) {
 
     // If MetaMask is not on any supported chain, show disconnected
     if (!SUPPORTED_CHAINS[actualMmChainId]) {
-        clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, usdc_e: 0, updated: Date.now() };
+        clientWalletBalances = { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, usdc_e: 0, updated: Date.now(), stale: false };
         setText("balETH", "--");
         setText("balETHusd", "--");
         setText("balWETH", "--");
@@ -5900,30 +5954,33 @@ async function fetchClientWalletBalances(account, chainIdNum) {
         return;
     }
 
-    // Reset balances for this query
-    clientWalletBalances = {
-        eth: 0,
-        weth: 0,
-        usdt: 0,
-        usdc: 0,
-        usdbc: 0,
-        usdc_e: 0,
-        updated: Date.now()
-    };
+    const balCacheKey = `${String(account).toLowerCase()}_${actualMmChainId}`;
+    const prevGoodEntry = _lastGoodClientWalletBalances[balCacheKey];
+    const hasFreshStaleFallback = Boolean(prevGoodEntry && (Date.now() - prevGoodEntry.ts) <= _CLIENT_BAL_STALE_TTL_MS);
+    const nextBal = hasFreshStaleFallback
+        ? { ...prevGoodEntry.balances, updated: prevGoodEntry.ts, stale: false }
+        : { eth: 0, weth: 0, usdt: 0, usdc: 0, usdbc: 0, usdc_e: 0, updated: Date.now(), stale: false };
+    let anyLegFailed = false;
+    let anyLegSucceeded = false;
 
     try {
-        // 1. Native ETH / SepoliaETH / POL balance via eth_getBalance (direct from MetaMask)
-        const ethPromise = provider.request({
+        // 1. Native ETH / SepoliaETH / POL balance via eth_getBalance (with retry, preserving last-known-good on transient failure)
+        const ethPromise = _mmProviderRequestWithRetry(provider, {
             method: "eth_getBalance",
             params: [account, "latest"]
-        }).then(hexBal => {
+        }, 1).then(hexBal => {
             if (hexBal && hexBal !== "0x") {
-                clientWalletBalances.eth = parseInt(hexBal, 16) / 1e18;
-                renderClientWalletBalances(actualMmChainId);
+                nextBal.eth = parseInt(hexBal, 16) / 1e18;
+                anyLegSucceeded = true;
+            } else {
+                anyLegFailed = true;
             }
-        }).catch(e => console.warn("[ETH balance error]:", e));
+        }).catch(e => {
+            anyLegFailed = true;
+            console.warn("[ETH balance error — preserving last-known-good]:", e);
+        });
 
-        // 2. Token balances via ERC20 balanceOf eth_call (in parallel)
+        // 2. Token balances via ERC20 balanceOf eth_call (in parallel with retry)
         const tokens = CLIENT_TOKEN_ADDRESSES[actualMmChainId];
         let tokenPromises = [];
         if (tokens) {
@@ -5933,10 +5990,10 @@ async function fetchClientWalletBalances(account, chainIdNum) {
             tokenPromises = Object.entries(tokens).map(async ([sym, info]) => {
                 if (!info || !info.address) return;
                 try {
-                    const hexRes = await provider.request({
+                    const hexRes = await _mmProviderRequestWithRetry(provider, {
                         method: "eth_call",
                         params: [{ to: info.address, data: balanceOfData }, "latest"]
-                    });
+                    }, 1);
                     if (hexRes && hexRes !== "0x") {
                         const rawVal = BigInt(hexRes);
                         const dec = (typeof info.decimals === "number" && info.decimals >= 0 && info.decimals <= 36) ? info.decimals : 18;
@@ -5944,20 +6001,37 @@ async function fetchClientWalletBalances(account, chainIdNum) {
                         const whole = rawVal / divisor;
                         const rem = rawVal % divisor;
                         const val = Number(whole) + (Number(rem) / Number(divisor));
-                        if (sym === "USDC") clientWalletBalances.usdc = val;
-                        else if (sym === "USDbC") clientWalletBalances.usdbc = val;
-                        else if (sym === "USDC.e") clientWalletBalances.usdc_e = val;
-                        else if (sym === "USDT") clientWalletBalances.usdt = val;
-                        else if (sym === "WETH") clientWalletBalances.weth = val;
+                        if (sym === "USDC") nextBal.usdc = val;
+                        else if (sym === "USDbC") nextBal.usdbc = val;
+                        else if (sym === "USDC.e") nextBal.usdc_e = val;
+                        else if (sym === "USDT") nextBal.usdt = val;
+                        else if (sym === "WETH") nextBal.weth = val;
+                        anyLegSucceeded = true;
+                    } else {
+                        anyLegFailed = true;
                     }
                 } catch (tokErr) {
-                    console.warn(`[Balance fetch error for ${sym} on chain ${actualMmChainId}]:`, tokErr);
+                    anyLegFailed = true;
+                    console.warn(`[Balance fetch error for ${sym} on chain ${actualMmChainId} — preserving cached]:`, tokErr);
                 }
             });
         }
 
         await Promise.all([ethPromise, ...tokenPromises]);
-        clientWalletBalances.updated = Date.now();
+        if (anyLegSucceeded || !hasFreshStaleFallback) {
+            nextBal.stale = anyLegFailed;
+            nextBal.updated = Date.now();
+            clientWalletBalances = nextBal;
+            if (!anyLegFailed && anyLegSucceeded) {
+                _lastGoodClientWalletBalances[balCacheKey] = {
+                    ts: nextBal.updated,
+                    balances: { ...nextBal },
+                };
+            }
+            _recordKnownFundedWallet(nextBal.eth, Number(nextBal.usdc || 0) + Number(nextBal.usdt || 0) + Number(nextBal.usdbc || 0));
+        } else {
+            clientWalletBalances = { ...prevGoodEntry.balances, updated: prevGoodEntry.ts, stale: true };
+        }
         // Render final balances using MetaMask's actual chain labels
         renderClientWalletBalances(actualMmChainId);
         refreshWethAllowanceBadge(actualMmChainId);

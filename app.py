@@ -359,6 +359,7 @@ def _set_auto_trader_status(
         "wallet_eth_balance": float(wallet_eth_balance) if wallet_eth_balance is not None else None,
         "min_profit_threshold": float(min_profit_threshold) if min_profit_threshold is not None else None,
         "best_net_profit_usdt": float(best_net_profit_usdt) if best_net_profit_usdt is not None else None,
+        "stale_balance": bool(status_code == "RPC_RETRY"),
         "updated_at": utc_now_iso(),
     }
 
@@ -829,6 +830,7 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     wb_auto = _wm.get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=cid, user_id=uid)
                 wallet_stable_bal = float(wb_auto.get("total_stable_usdt", 0.0))
                 wallet_eth_bal = float(wb_auto.get("eth", 0.0))
+                wb_rpc_failed_cold = bool(wb_auto.get("rpc_error") and wb_auto.get("source") == "rpc-error")
                 if not wb_auto.get("is_connected") or not wb_auto.get("wallet_address"):
                     _set_auto_trader_status(
                         uid,
@@ -842,6 +844,18 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
                     continue
                 if wallet_stable_bal < min_trade_req:
+                    if wb_rpc_failed_cold and "usdt" in (wb_auto.get("failed_legs") or []) and "usdc" in (wb_auto.get("failed_legs") or []):
+                        _set_auto_trader_status(
+                            uid,
+                            "STANDBY - RPC BALANCE CHECK RETRYING",
+                            "RPC_RETRY",
+                            "Transient RPC balance timeout; retrying next cycle",
+                            effective_trade_amount=effective_amt,
+                            wallet_stable_balance=wallet_stable_bal,
+                            wallet_eth_balance=wallet_eth_bal,
+                        )
+                        skipped.append((uid, "RPC_BALANCE_RETRY"))
+                        continue
                     _set_auto_trader_status(
                         uid,
                         f"INSUFFICIENT BALANCE: Wallet has ${wallet_stable_bal:.4f} USDC/USDT",
@@ -854,6 +868,18 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     skipped.append((uid, "INSUFFICIENT_WALLET_BALANCE"))
                     continue
                 if wallet_eth_bal < 0.0001:
+                    if wb_rpc_failed_cold and "eth" in (wb_auto.get("failed_legs") or []):
+                        _set_auto_trader_status(
+                            uid,
+                            "STANDBY - RPC BALANCE CHECK RETRYING",
+                            "RPC_RETRY",
+                            "Transient RPC ETH gas check timeout; retrying next cycle",
+                            effective_trade_amount=effective_amt,
+                            wallet_stable_balance=wallet_stable_bal,
+                            wallet_eth_balance=wallet_eth_bal,
+                        )
+                        skipped.append((uid, "RPC_BALANCE_RETRY"))
+                        continue
                     _set_auto_trader_status(
                         uid,
                         f"INSUFFICIENT BALANCE: Wallet has {wallet_eth_bal:.6f} ETH for gas",

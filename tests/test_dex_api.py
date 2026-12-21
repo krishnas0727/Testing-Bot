@@ -1369,7 +1369,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.29", index_html)
+        self.assertIn("app.js?v=4.30", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -2583,6 +2583,110 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("multiPair:", js_body)
         self.assertIn("document.hidden", js_body)
         self.assertIn("_lastChartRenderSignature", js_body)
+
+    def test_wallet_balance_rpc_failover_and_stale_cache_resilience(self):
+        """Verify multi-RPC failover, 60s last-known-good stale balance preservation, and auto-trader NO FUNDS glitch guard."""
+        import app as app_mod
+        import arbitrage as arb_mod
+        import wallet_manager
+
+        addr = "0x36df00000000000000000000000000000000195c"
+        uid = 2
+        prev = database.load_all_bot_settings(user_id=uid)
+        with wallet_manager._BALANCE_CACHE_LOCK:
+            prev_bc = dict(wallet_manager._BALANCE_CACHE)
+            prev_lg = dict(wallet_manager._LAST_GOOD_BALANCE_CACHE)
+        try:
+            wallet_manager._BALANCE_CACHE.clear()
+            wallet_manager._LAST_GOOD_BALANCE_CACHE.clear()
+
+            # 1. Failover succeeds when primary RPC fails and fallback Arbitrum RPC succeeds
+            endpoints = wallet_manager._get_rpc_endpoints_for_chain(42161)
+            self.assertGreaterEqual(len(endpoints), 2)
+            primary_url = endpoints[0]
+            fallback_url = endpoints[1]
+
+            class _FakeResp:
+                def __init__(self, status_code, payload):
+                    self.status_code = status_code
+                    self._payload = payload
+
+                def json(self):
+                    return self._payload
+
+            def _fake_post(url, json=None, **_kw):
+                method = (json or {}).get("method")
+                if url == primary_url:
+                    raise TimeoutError("primary RPC timed out")
+                if url == fallback_url:
+                    if method == "eth_getBalance":
+                        return _FakeResp(200, {"jsonrpc": "2.0", "id": 1, "result": hex(int(0.0016 * 1e18))})
+                    # balanceOf -> USDC 11.215 * 1e6 = 11215000 (for all ERC20 in test -> only USDC matches 6 dec)
+                    to_a = ((json or {}).get("params") or [{}])[0].get("to", "").lower()
+                    usdc_a = config.CHAIN_REGISTRY[42161]["tokens"]["USDC"]["address"].lower()
+                    val = 11_215_000 if to_a == usdc_a else 0
+                    return _FakeResp(200, {"jsonrpc": "2.0", "id": 1, "result": "0x" + f"{val:064x}"})
+                return _FakeResp(503, {"error": "unavailable"})
+
+            with patch("dex_engine._rpc_session") as mock_sess, \
+                 patch("dex_engine._HAS_REQUESTS", True):
+                mock_sess.post.side_effect = _fake_post
+                bal = wallet_manager.get_wallet_balances(wallet_address=addr, chain_id=42161, force_refresh=True)
+
+            self.assertTrue(bal["is_connected"])
+            self.assertFalse(bal["stale"])
+            self.assertFalse(bal["rpc_error"])
+            self.assertAlmostEqual(bal["eth"], 0.0016, places=6)
+            self.assertAlmostEqual(bal["usdc"], 11.215, places=3)
+
+            # 2. When ALL RPCs transiently fail afterwards, 60s last-known-good balance is preserved with stale=True (NOT 0.0!)
+            with patch.object(wallet_manager, "_BALANCE_CACHE", {}), \
+                 patch("wallet_manager._rpc_call_with_failover", return_value=(False, None, None)):
+                stale_bal = wallet_manager.get_wallet_balances(wallet_address=addr, chain_id=42161, force_refresh=True)
+
+            self.assertTrue(stale_bal["stale"])
+            self.assertTrue(stale_bal["rpc_error"])
+            self.assertEqual(stale_bal["source"], "cached-stale-rpc")
+            self.assertAlmostEqual(stale_bal["eth"], 0.0016, places=6)
+            self.assertAlmostEqual(stale_bal["usdc"], 11.215, places=3)
+
+            # 3. Cold RPC failure (no prior cache) emits RPC_RETRY instead of false NO FUNDS (0.000000 ETH)
+            wallet_manager._BALANCE_CACHE.clear()
+            wallet_manager._LAST_GOOD_BALANCE_CACHE.clear()
+            database.save_bot_setting("chain_id", 42161, user_id=uid)
+            database.save_bot_setting("auto_trade", True, user_id=uid)
+            database.save_bot_setting("trading_mode", "LIVE", user_id=uid)
+            database.save_bot_setting("live_trading_armed", True, user_id=uid)
+            database.save_bot_setting("emergency_stop", False, user_id=uid)
+            database.save_bot_setting("wallet_address", addr, user_id=uid)
+            cold_rpc_err = {
+                "is_connected": True, "wallet_address": addr, "eth": 0.0, "total_stable_usdt": 0.0,
+                "stale": True, "rpc_error": True, "source": "rpc-error", "failed_legs": ["eth", "usdt", "usdc"],
+            }
+            with patch("app.get_auto_trade_enabled_users", return_value=[uid]), \
+                 patch("app.get_wallet_balances", return_value=cold_rpc_err), \
+                 patch("app.config.EMERGENCY_STOP", False):
+                cyc = app_mod.run_auto_trader_cycle()
+            self.assertEqual(cyc["skipped"], [(uid, "RPC_BALANCE_RETRY")])
+            st_det = app_mod.user_auto_trader_details.get(uid, {})
+            self.assertEqual(st_det.get("status_code"), "RPC_RETRY")
+
+            # 4. Frontend JS preserves last-known-good balances and avoids NO FUNDS 0.000000 flash
+            js_body = self.client.get("/static/app.js").get_data(as_text=True)
+            self.assertIn("_lastGoodClientWalletBalances", js_body)
+            self.assertIn("_mmProviderRequestWithRetry", js_body)
+            self.assertIn("_lastKnownFundedWallet", js_body)
+            self.assertIn("isTransientZeroFlash", js_body)
+        finally:
+            with wallet_manager._BALANCE_CACHE_LOCK:
+                wallet_manager._BALANCE_CACHE.clear()
+                wallet_manager._BALANCE_CACHE.update(prev_bc)
+                wallet_manager._LAST_GOOD_BALANCE_CACHE.clear()
+                wallet_manager._LAST_GOOD_BALANCE_CACHE.update(prev_lg)
+            arb_mod._MARKET_CACHE.clear()
+            for k in ("chain_id", "auto_trade", "trading_mode", "live_trading_armed", "emergency_stop", "wallet_address"):
+                if k in prev and prev[k] is not None:
+                    database.save_bot_setting(k, prev[k], user_id=uid)
 
 
 if __name__ == "__main__":
