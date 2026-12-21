@@ -284,6 +284,10 @@ def _resolve_contract_address(
                 return _to_checksum(resolved)
         except Exception:
             pass
+    if cid == 42161:
+        arb_cfg_addr = str(_cfg("ARBITRUM_ARBITRAGE_CONTRACT", "") or os.getenv("ARBITRUM_ARBITRAGE_CONTRACT", "") or "").strip()
+        if arb_cfg_addr and config.is_valid_ethereum_address(arb_cfg_addr):
+            return _to_checksum(arb_cfg_addr)
     cfg_addr = str(_cfg("ARBITRAGE_CONTRACT_ADDRESS", "") or "").strip()
     if cfg_addr:
         return _to_checksum(cfg_addr)
@@ -294,19 +298,21 @@ def _check_contract_supports_v3(arb, is_v3_params: bool, buy_dex: str, sell_dex:
     """Fail closed if a native V3 route targets a legacy DexArbitrage deployment without supportsV3()."""
     if not is_v3_params:
         return None
+    c_addr = str(getattr(arb, "address", "") or "").strip()
+    addr_tag = f" ({c_addr})" if c_addr else ""
     try:
         from unittest.mock import Mock, MagicMock
         fn = getattr(arb.functions, "supportsV3", None)
         if fn is None:
-            return f"{buy_dex}/{sell_dex} requires a V3-enabled DexArbitrage contract on chain {cid}."
+            return f"{buy_dex}/{sell_dex} requires a V3-enabled DexArbitrage contract{addr_tag} on chain {cid}."
         res = fn().call()
         if isinstance(res, (Mock, MagicMock)):
             return None
         if not bool(res):
-            return f"Configured DexArbitrage contract on chain {cid} lacks native V3 support (supportsV3() == false)."
+            return f"Configured DexArbitrage contract{addr_tag} on chain {cid} lacks native V3 support (supportsV3() == false)."
         return None
     except Exception as exc:
-        return f"Configured DexArbitrage contract on chain {cid} does not support native V3 swaps ({exc})."
+        return f"Configured DexArbitrage contract{addr_tag} on chain {cid} does not support native V3 swaps ({exc})."
 
 
 def _build_arb_params_tuple(
