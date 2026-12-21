@@ -1369,7 +1369,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.28", index_html)
+        self.assertIn("app.js?v=4.29", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -2505,6 +2505,84 @@ class DEXApiTests(unittest.TestCase):
             ):
                 if k in prev and prev[k] is not None:
                     database.save_bot_setting(k, prev[k], user_id=uid)
+
+    def test_dashboard_performance_cache_singleflight_wal_indexes_and_zero_flicker_js(self):
+        """Verify 2s /api/live-spreads cache + singleflight concurrency guard, WAL + indexes in DB, and zero-flicker/AbortController JS guards."""
+        import concurrent.futures
+        import app as app_mod
+        import database
+
+        self.assertGreaterEqual(app_mod._LIVE_SPREADS_CACHE_TTL_SEC, 1.5)
+        self.assertLessEqual(app_mod._LIVE_SPREADS_CACHE_TTL_SEC, 2.0)
+
+        # 1. Singleflight concurrency check on /api/live-spreads: two concurrent polls share 1 backend evaluation batch
+        app_mod._LIVE_SPREADS_CACHE.clear()
+        call_counter = {"n": 0}
+        cnt_lock = __import__("threading").Lock()
+
+        def _slow_sample(**kwargs):
+            sym = kwargs["symbol"]
+            with cnt_lock:
+                call_counter["n"] += 1
+            time.sleep(0.08)
+            return {
+                "token_pair": sym,
+                "best_route": {
+                    "token_pair": sym,
+                    "buy_dex": "Uniswap_V3",
+                    "sell_dex": "PancakeSwap_V3",
+                    "buy_price": 3000.0 if "WETH" in sym else 1.0,
+                    "sell_price": 3001.0 if "WETH" in sym else 1.0005,
+                    "spread_pct": 0.03,
+                    "net_profit_usdt": -0.008,
+                    "dex_fees_usdt": 0.001,
+                    "gas_cost_usdt": 0.009,
+                    "execution_status": "EXECUTABLE",
+                },
+            }
+
+        try:
+            with patch("arbitrage.analyze_market", side_effect=_slow_sample):
+                def _hit():
+                    with app_mod.app.test_client() as c:
+                        return c.get("/api/live-spreads").get_json()
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    r1, r2 = list(pool.map(lambda _: _hit(), range(2)))
+            self.assertTrue(r1["success"] and r2["success"])
+            self.assertEqual(call_counter["n"], 6)
+            self.assertTrue(r1["cached"] or r2["cached"])
+        finally:
+            app_mod._LIVE_SPREADS_CACHE.clear()
+
+        # 2. Database WAL mode and spread_logs_24h indexes check
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "wal_idx.db")):
+            database.create_database()
+            conn = database.get_connection()
+            try:
+                jm = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                self.assertEqual(str(jm).lower(), "wal")
+                idx_rows = conn.execute("PRAGMA index_list(spread_logs_24h)").fetchall()
+                idx_names = {str(r["name"]) for r in idx_rows}
+                for expected_idx in (
+                    "idx_spread_logs_24h_epoch_sec",
+                    "idx_spread_logs_24h_ist_date_id",
+                    "idx_spread_logs_24h_ist_date_spread",
+                    "idx_spread_logs_24h_ist_date_pair_id",
+                    "idx_spread_logs_24h_ist_date_net",
+                ):
+                    self.assertIn(expected_idx, idx_names)
+            finally:
+                conn.close()
+
+        # 3. Frontend JS AbortController + non-flicker DOM memoization + visibility throttling
+        js_body = self.client.get("/static/app.js").get_data(as_text=True)
+        self.assertIn("_setDomHtmlIfChanged", js_body)
+        self.assertIn("spreadLogs:", js_body)
+        self.assertIn("multiPair:", js_body)
+        self.assertIn("document.hidden", js_body)
+        self.assertIn("_lastChartRenderSignature", js_body)
 
 
 if __name__ == "__main__":

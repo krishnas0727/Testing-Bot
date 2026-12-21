@@ -11,6 +11,7 @@ import json
 import hashlib
 import hmac
 import secrets
+import threading
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
@@ -39,14 +40,36 @@ def _validate_user_id(user_id: Any) -> int:
     return user_id
 
 
+_DB_INIT_LOCK = threading.Lock()
+_WAL_INITIALIZED_PATHS: set = set()
+_SPREAD_LOGS_SCHEMA_VERIFIED_PATHS: set = set()
+
+
+def _resolve_db_path_key(target_db: str) -> str:
+    try:
+        return os.path.abspath(str(target_db or DATABASE_NAME))
+    except Exception:
+        return str(target_db or DATABASE_NAME)
+
+
 def get_connection():
     """Establish SQLite database connection with active foreign key enforcement and WAL mode."""
     target_db = getattr(config, "DATABASE_NAME", DATABASE_NAME)
+    db_key = _resolve_db_path_key(target_db)
     conn = sqlite3.connect(target_db, timeout=30.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout = 5000")
-    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 10000")
+    if db_key not in _WAL_INITIALIZED_PATHS:
+        with _DB_INIT_LOCK:
+            if db_key not in _WAL_INITIALIZED_PATHS:
+                try:
+                    mode_row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+                    if mode_row and str(mode_row[0]).lower() == "wal":
+                        _WAL_INITIALIZED_PATHS.add(db_key)
+                except Exception:
+                    pass
     conn.execute("PRAGMA synchronous = NORMAL")
+    conn.execute("PRAGMA cache_size = -8000")
     conn.execute("PRAGMA foreign_keys = ON")
     fk_status = conn.execute("PRAGMA foreign_keys").fetchone()[0]
     if fk_status != 1:
@@ -1493,6 +1516,19 @@ def format_ist_timestamp(epoch_sec: Optional[float] = None) -> str:
 
 def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
     """Idempotently ensure the persistent 24/7 max-spread logs table (IST schema) and indexes exist."""
+    db_key = ""
+    if conn is None:
+        db_key = _resolve_db_path_key(getattr(config, "DATABASE_NAME", DATABASE_NAME))
+    else:
+        try:
+            db_list = conn.execute("PRAGMA database_list").fetchall()
+            if db_list and db_list[0]["file"]:
+                db_key = _resolve_db_path_key(str(db_list[0]["file"]))
+        except Exception:
+            db_key = ""
+    if db_key and db_key in _SPREAD_LOGS_SCHEMA_VERIFIED_PATHS:
+        return
+
     own_conn = conn is None
     c = get_connection() if own_conn else conn
     try:
@@ -1576,8 +1612,14 @@ def ensure_spread_logs_table(conn: Optional[sqlite3.Connection] = None) -> None:
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_pair_id ON spread_logs_24h(pair, id DESC)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ts_ist ON spread_logs_24h(timestamp_ist)")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ist_date_id ON spread_logs_24h(ist_date, id DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ist_date_spread ON spread_logs_24h(ist_date, max_spread_pct DESC, id DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ist_date_pair_id ON spread_logs_24h(ist_date, pair, id DESC)")
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_spread_logs_24h_ist_date_net ON spread_logs_24h(ist_date, est_net_usdt, id DESC)")
         if own_conn:
             c.commit()
+        if db_key:
+            with _DB_INIT_LOCK:
+                _SPREAD_LOGS_SCHEMA_VERIFIED_PATHS.add(db_key)
     finally:
         if own_conn:
             c.close()

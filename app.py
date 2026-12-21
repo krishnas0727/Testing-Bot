@@ -4571,7 +4571,18 @@ _LIVE_SPREADS_PAIRS = (
 )
 _LIVE_SPREADS_CACHE: Dict[Tuple[int, float, int], Dict[str, Any]] = {}
 _LIVE_SPREADS_CACHE_LOCK = threading.Lock()
-_LIVE_SPREADS_CACHE_TTL_SEC = 4.0
+_LIVE_SPREADS_CACHE_TTL_SEC = 2.0
+_LIVE_SPREADS_INFLIGHT_LOCK = threading.Lock()
+_LIVE_SPREADS_INFLIGHT_KEYS: Dict[Tuple[int, float, int], threading.Lock] = {}
+
+
+def _get_live_spreads_inflight_lock(cache_key: Tuple[int, float, int]) -> threading.Lock:
+    with _LIVE_SPREADS_INFLIGHT_LOCK:
+        lk = _LIVE_SPREADS_INFLIGHT_KEYS.get(cache_key)
+        if lk is None:
+            lk = threading.Lock()
+            _LIVE_SPREADS_INFLIGHT_KEYS[cache_key] = lk
+        return lk
 
 
 def _compute_live_spread_rows(
@@ -5181,39 +5192,50 @@ def live_spreads_api():
                 payload["cached"] = True
                 return jsonify(payload)
 
-        rows, best_row, live_min_profit = _compute_live_spread_rows(
-            target_cid=target_cid,
-            scan_amt=scan_amt,
-            uid=uid,
-        )
-        best_pair_name = best_row["pair"] if best_row else _LIVE_SPREADS_PAIRS[0]
-        for r in rows:
-            r["is_best"] = (r["pair"] == best_pair_name)
+        # Singleflight lock ensures concurrent browser polls share one Multicall3 refresh
+        inflight_lk = _get_live_spreads_inflight_lock(cache_key)
+        with inflight_lk:
+            now_mono = time.monotonic()
+            with _LIVE_SPREADS_CACHE_LOCK:
+                cached_entry = _LIVE_SPREADS_CACHE.get(cache_key)
+                if cached_entry and (now_mono - float(cached_entry.get("stored_at", 0.0))) < _LIVE_SPREADS_CACHE_TTL_SEC:
+                    payload = dict(cached_entry["payload"])
+                    payload["cached"] = True
+                    return jsonify(payload)
 
-        now_ts_ms = time.time() * 1000.0
-        spread_u_cfg = load_all_bot_settings(user_id=uid) if uid else None
-        payload = {
-            "success": True,
-            "chain_id": target_cid,
-            "trade_amount": scan_amt,
-            "live_min_net_profit_usdt": live_min_profit,
-            "required_net_profit_usdt": round(live_min_profit, 6),
-            "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(spread_u_cfg),
-            "low_fee_v3_only": config.get_low_fee_v3_only(spread_u_cfg),
-            "best_pair": best_pair_name,
-            "best_route": best_row,
-            "cached": False,
-            "ttl_seconds": _LIVE_SPREADS_CACHE_TTL_SEC,
-            "updated_at": utc_now_iso(),
-            "timestamp": now_ts_ms,
-            "rows": rows,
-        }
-        with _LIVE_SPREADS_CACHE_LOCK:
-            _LIVE_SPREADS_CACHE[cache_key] = {
-                "stored_at": time.monotonic(),
-                "payload": payload,
+            rows, best_row, live_min_profit = _compute_live_spread_rows(
+                target_cid=target_cid,
+                scan_amt=scan_amt,
+                uid=uid,
+            )
+            best_pair_name = best_row["pair"] if best_row else _LIVE_SPREADS_PAIRS[0]
+            for r in rows:
+                r["is_best"] = (r["pair"] == best_pair_name)
+
+            now_ts_ms = time.time() * 1000.0
+            spread_u_cfg = load_all_bot_settings(user_id=uid) if uid else None
+            payload = {
+                "success": True,
+                "chain_id": target_cid,
+                "trade_amount": scan_amt,
+                "live_min_net_profit_usdt": live_min_profit,
+                "required_net_profit_usdt": round(live_min_profit, 6),
+                "min_pool_liquidity_usd": config.get_min_pool_liquidity_usd(spread_u_cfg),
+                "low_fee_v3_only": config.get_low_fee_v3_only(spread_u_cfg),
+                "best_pair": best_pair_name,
+                "best_route": best_row,
+                "cached": False,
+                "ttl_seconds": _LIVE_SPREADS_CACHE_TTL_SEC,
+                "updated_at": utc_now_iso(),
+                "timestamp": now_ts_ms,
+                "rows": rows,
             }
-        return jsonify(payload)
+            with _LIVE_SPREADS_CACHE_LOCK:
+                _LIVE_SPREADS_CACHE[cache_key] = {
+                    "stored_at": time.monotonic(),
+                    "payload": payload,
+                }
+            return jsonify(payload)
     except Exception as exc:
         return jsonify({"success": False, "message": str(exc)}), 500
 

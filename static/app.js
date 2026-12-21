@@ -694,10 +694,26 @@ let currentSettingsVersion = 0;
 const _pollAbortControllers = {
     market: null,
     liveSpreads: null,
+    spreadLogs: null,
+    multiPair: null,
     status: null,
     settings: null,
     unifiedQuote: null,
 };
+const _lastRenderedDomHtml = new WeakMap();
+let _lastChartRenderSignature = "";
+let _lastMarketPollAt = 0;
+
+function _setDomHtmlIfChanged(el, html) {
+    if (!el) return false;
+    const nextHtml = String(html == null ? "" : html);
+    if (_lastRenderedDomHtml.get(el) === nextHtml && el.innerHTML !== "") {
+        return false;
+    }
+    el.innerHTML = nextHtml;
+    _lastRenderedDomHtml.set(el, nextHtml);
+    return true;
+}
 
 function _abortPollController(key) {
     const prev = _pollAbortControllers[key];
@@ -1699,6 +1715,12 @@ function renderLiveSpreadChart() {
     syncActivePairIndicators();
     const thresholdPct = updateLiveSpreadChartThresholdLabel(pairKey);
     const pts = _liveSpreadHistoryByPair[pairKey] || [];
+    const lastPt = pts.length ? pts[pts.length - 1] : null;
+    const chartSig = `${pairKey}|${thresholdPct.toFixed(4)}|${pts.length}|${lastPt ? lastPt.time : ""}|${lastPt ? lastPt.spread_pct : ""}|${lastPt ? lastPt.break_even_pct : ""}`;
+    if (_lastChartRenderSignature === chartSig && liveChart.data && Array.isArray(liveChart.data.labels) && liveChart.data.labels.length === pts.length) {
+        return;
+    }
+    _lastChartRenderSignature = chartSig;
     const labels = pts.map(p => p.time);
     liveChart.data.labels = labels;
     liveChart.data.datasets[0].label = `${pairKey} Live Spread %`;
@@ -1753,7 +1775,7 @@ function renderLiveSpreadsTable() {
     if (!tbody) return;
     const rows = _latestLiveSpreadsRows || [];
     if (rows.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>';
+        _setDomHtmlIfChanged(tbody, '<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">No Arbitrum spread quotes available.</td></tr>');
         return;
     }
     const chkEl = document.getElementById("chkHideIlliquidPools");
@@ -1768,13 +1790,13 @@ function renderLiveSpreadsTable() {
         })
         : rows;
     if (visibleRows.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">All scanned pools are currently below the $${Number(_userMinPoolLiquidityUsd || 5000).toLocaleString("en-US")} liquidity minimum (uncheck "Hide Illiquid Pools" to inspect).</td></tr>`;
+        _setDomHtmlIfChanged(tbody, `<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">All scanned pools are currently below the $${Number(_userMinPoolLiquidityUsd || 5000).toLocaleString("en-US")} liquidity minimum (uncheck "Hide Illiquid Pools" to inspect).</td></tr>`);
         return;
     }
     const highlightedPair = (currentPairMode === "auto")
         ? (_latestLiveSpreadBestPair || currentSelectedSymbol)
         : currentSelectedSymbol;
-    tbody.innerHTML = visibleRows.map(row => {
+    const rowsHtml = visibleRows.map(row => {
         const pairEsc = String(row.pair || "").replace(/</g, "&lt;");
         const routeEsc = String(row.route || "N/A").replace(/</g, "&lt;");
         const buyP = Number(row.buy_price || 0);
@@ -1837,6 +1859,7 @@ function renderLiveSpreadsTable() {
             <td class="num"><span style="display:inline-block; padding:2px 8px; border-radius:4px; font-size:10px; font-weight:700; font-family:var(--font-mono); ${badgeStyle}">${displayStatus}</span></td>
         </tr>`;
     }).join("");
+    _setDomHtmlIfChanged(tbody, rowsHtml);
 }
 
 function selectBestPairByNetProfit(rows) {
@@ -1897,7 +1920,7 @@ async function fetchLiveSpreads(force = false) {
     const controller = _newPollController("liveSpreads");
     const renderErrorRow = (msg) => {
         const safeMsg = String(msg || "Unable to load live spreads").replace(/</g, "&lt;");
-        tbody.innerHTML = `<tr><td colspan="7" style="padding:12px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`;
+        _setDomHtmlIfChanged(tbody, `<tr><td colspan="7" style="padding:12px; text-align:center; color:#f59e0b; font-family:var(--font-mono); font-size:11px;">⚠️ ${safeMsg}</td></tr>`);
         const ageEl = document.getElementById("liveSpreadsUpdatedAgo");
         if (ageEl) ageEl.innerText = "Error (retrying...)";
     };
@@ -1972,10 +1995,18 @@ async function fetchLiveSpreads(force = false) {
 
         if (currentPairMode === "auto" && bestPair) {
             const bestRow = data.best_route || data.rows.find(r => r.pair === bestPair);
+            const routeChanged = Boolean(
+                bestRow && bestRow.buy_dex && bestRow.sell_dex && (
+                    !currentSelectedRoute ||
+                    currentSelectedRoute.token_pair !== bestPair ||
+                    currentSelectedRoute.buy_dex !== bestRow.buy_dex ||
+                    currentSelectedRoute.sell_dex !== bestRow.sell_dex
+                )
+            );
             const switched = (currentSelectedSymbol !== bestPair) || (prevBestPair && prevBestPair !== bestPair);
             currentSelectedSymbol = bestPair;
             safeStorage.setItem("userSelectedSymbol", bestPair);
-            if (bestRow && bestRow.buy_dex && bestRow.sell_dex) {
+            if (routeChanged) {
                 persistSelectedRouteToStorage({
                     token_pair: bestPair,
                     buy_dex: bestRow.buy_dex,
@@ -1983,15 +2014,17 @@ async function fetchLiveSpreads(force = false) {
                 });
                 populateDexSelectors(currentSelectedChainId, [], bestRow.buy_dex, bestRow.sell_dex);
             }
-            populatePairSelectors(currentSelectedChainId, bestPair, "auto");
+            if (switched || !prevBestPair) {
+                populatePairSelectors(currentSelectedChainId, bestPair, "auto");
+            }
             if (_liveSpreadChartMode === "AUTO") {
                 _selectedLiveSpreadChartPair = bestPair;
             }
-            if (switched && typeof fetchUnifiedArbitrageQuote === "function") {
-                fetchUnifiedArbitrageQuote(true);
+            if (switched && typeof fetchUnifiedArbitrageQuote === "function" && !isFetchingUnifiedQuote) {
+                fetchUnifiedArbitrageQuote(false);
             }
-            if (switched && currentAuthUser && typeof fetchMarketData === "function") {
-                fetchMarketData(true);
+            if (switched && currentAuthUser && typeof fetchMarketData === "function" && !isFetchingMarket) {
+                fetchMarketData(false);
             }
         }
 
@@ -2021,24 +2054,43 @@ function startPolling() {
     if (typeof fetchAutoTradeStatus === "function") fetchAutoTradeStatus();
     if (!_marketPollingTimer) {
         _marketPollingTimer = setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
             if (currentAuthUser && !isFetchingMarket) {
-                fetchMarketData();
+                const nowMs = Date.now();
+                const minGapMs = (currentTab === "dashboard" || currentTab === "spread-logs") ? 2200 : 750;
+                if (nowMs - _lastMarketPollAt >= minGapMs) {
+                    fetchMarketData();
+                }
             }
         }, MARKET_POLL_INTERVAL_MS);
     }
     if (!_multiPairPollingTimer) {
         _multiPairPollingTimer = setInterval(() => {
-            if (currentAuthUser && typeof fetchMultiPairData === "function") {
+            if (typeof document !== "undefined" && document.hidden) return;
+            if (currentAuthUser && !isFetchingMultiPair && typeof fetchMultiPairData === "function") {
                 fetchMultiPairData();
             }
         }, 5000);
     }
     if (!_liveSpreadsPollingTimer) {
         _liveSpreadsPollingTimer = setInterval(() => {
-            if (typeof fetchLiveSpreads === "function") {
+            if (typeof document !== "undefined" && document.hidden) return;
+            if (!isFetchingLiveSpreads && currentTab === "dashboard" && typeof fetchLiveSpreads === "function") {
                 fetchLiveSpreads();
             }
         }, LIVE_SPREADS_POLL_INTERVAL_MS);
+    }
+    if (!window._arbiPulseVisibilityBound && typeof document !== "undefined") {
+        window._arbiPulseVisibilityBound = true;
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden) {
+                if (currentTab === "dashboard" && typeof fetchLiveSpreads === "function" && !isFetchingLiveSpreads) {
+                    fetchLiveSpreads(false);
+                } else if (currentTab === "spread-logs" && typeof fetchSpreadLogs === "function" && !_isFetchingSpreadLogs) {
+                    fetchSpreadLogs(false);
+                }
+            }
+        });
     }
     if (!_liveSpreadsAgeTimer) {
         _liveSpreadsAgeTimer = setInterval(updateLiveSpreadsAgeLabel, 1000);
@@ -2063,7 +2115,8 @@ function startSpreadLogsPolling() {
     fetchSpreadLogs(true);
     if (!_spreadLogsPollingTimer) {
         _spreadLogsPollingTimer = setInterval(() => {
-            if (currentTab === "spread-logs") {
+            if (typeof document !== "undefined" && document.hidden) return;
+            if (currentTab === "spread-logs" && !_isFetchingSpreadLogs) {
                 fetchSpreadLogs(false);
             }
         }, 2000);
@@ -2202,7 +2255,7 @@ function renderSpreadLogsDailyBar(data) {
         `;
     }).join("");
 
-    bar.innerHTML = allCard + dayCards;
+    _setDomHtmlIfChanged(bar, allCard + dayCards);
 }
 
 function isSpreadLogPeakOrThresholdRow(item) {
@@ -2315,11 +2368,11 @@ function renderSpreadLogsSummaryAndRows(data) {
         const emptyMsg = _spreadLogsPositiveOnly
             ? "No positive-net ($0+) opportunities recorded for this selection yet."
             : "No spread log snapshots recorded yet. Collector samples every 1 second.";
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">${emptyMsg}</td></tr>`;
+        _setDomHtmlIfChanged(tbody, `<tr><td colspan="8" style="text-align:center; color:var(--text-muted); padding:20px;">${emptyMsg}</td></tr>`);
         return;
     }
 
-    tbody.innerHTML = logs.map((item, idx) => {
+    const logsHtml = logs.map((item, idx) => {
         const tsEsc = String(item.timestamp_ist || item.timestamp_utc || "--").replace(/</g, "&lt;");
         const pairEsc = String(item.pair || "--").replace(/</g, "&lt;");
         const buyDex = String(item.buy_dex || "").replace(/</g, "&lt;");
@@ -2358,6 +2411,7 @@ function renderSpreadLogsSummaryAndRows(data) {
             <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${netColor};">${netSign}$${Math.abs(estNet).toFixed(4)}</td>
         </tr>`;
     }).join("");
+    _setDomHtmlIfChanged(tbody, logsHtml);
 }
 
 async function fetchSpreadLogs(force = false) {
@@ -2365,21 +2419,30 @@ async function fetchSpreadLogs(force = false) {
     if (!tbody) return;
     if (_isFetchingSpreadLogs && !force) return;
     _isFetchingSpreadLogs = true;
+    const controller = _newPollController("spreadLogs");
     try {
         const url = `/api/spread-logs?limit=${_SPREAD_LOGS_PAGE_SIZE}&offset=${_spreadLogsOffset}&pair=${encodeURIComponent(_spreadLogsPair)}&date=${encodeURIComponent(_spreadLogsDate)}&peaks_only=${_spreadLogsPeaksOnly ? "true" : "false"}&positive_only=${_spreadLogsPositiveOnly ? "true" : "false"}`;
-        const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+        const res = await fetch(url, {
+            credentials: "same-origin",
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+        });
         const data = await res.json();
         if (!res.ok || !data || !data.success) {
             const msg = (data && data.message) ? String(data.message).replace(/</g, "&lt;") : `HTTP ${res.status}`;
-            tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`;
+            _setDomHtmlIfChanged(tbody, `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`);
             return;
         }
         renderSpreadLogsSummaryAndRows(data);
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         const msg = (err && err.message) ? String(err.message).replace(/</g, "&lt;") : "Request failed";
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`;
+        _setDomHtmlIfChanged(tbody, `<tr><td colspan="8" style="text-align:center; color:#f59e0b; padding:16px; font-family:var(--font-mono); font-size:11px;">⚠️ ${msg}</td></tr>`);
     } finally {
-        _isFetchingSpreadLogs = false;
+        if (_pollAbortControllers.spreadLogs === controller) {
+            _pollAbortControllers.spreadLogs = null;
+            _isFetchingSpreadLogs = false;
+        }
     }
 }
 
@@ -2573,6 +2636,7 @@ let isFetchingMarket = false;
 async function fetchMarketData(force = false) {
     if (isFetchingMarket && !force) return;
     isFetchingMarket = true;
+    _lastMarketPollAt = Date.now();
     const thisEpoch = currentChainEpoch;
     const thisPairEpoch = currentPairEpoch;
     const thisSettingsVersion = currentSettingsVersion;
@@ -3208,7 +3272,7 @@ function updateDashboardUI(payload) {
     setText("dexMatrixCount", `${activeOnlyDexes.length}/${orderedDexes.length} Active on ${sym} (${orderedDexes.length} Configured)`);
     const matrixBody = document.getElementById("dexComparisonTableBody");
     if (matrixBody && orderedDexes.length > 0) {
-        matrixBody.innerHTML = orderedDexes.map((d, idx) => {
+        const matrixHtml = orderedDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const isAlt = d.status === "ALT_PAIR";
             const isNoPool = d.status === "NO_POOL";
@@ -3244,6 +3308,7 @@ function updateDashboardUI(payload) {
                 </tr>
             `;
         }).join("");
+        _setDomHtmlIfChanged(matrixBody, matrixHtml);
     }
 
     // Live Multi-DEX Pool Depth Ratio Gauge (scoped to pools active on current sym)
@@ -4299,7 +4364,10 @@ function updateAutoTradeHeaderReason(autoStatus) {
     }
 }
 
-async function fetchAutoTradeStatus() {
+let isFetchingStatus = false;
+async function fetchAutoTradeStatus(force = false) {
+    if (isFetchingStatus && !force) return;
+    isFetchingStatus = true;
     const thisSettingsVersion = currentSettingsVersion;
     const controller = _newPollController("status");
     try {
@@ -4319,6 +4387,7 @@ async function fetchAutoTradeStatus() {
     } finally {
         if (_pollAbortControllers.status === controller) {
             _pollAbortControllers.status = null;
+            isFetchingStatus = false;
         }
     }
 }
@@ -5017,11 +5086,11 @@ async function loadTrades() {
                 : (currentTradeFilter === "SIMULATION"
                     ? "No simulation trades recorded. Click '🔬 Simulate' to test execution."
                     : "No trade history recorded yet.");
-            tbody.innerHTML = `<tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:30px;">${emptyMsg}</td></tr>`;
+            _setDomHtmlIfChanged(tbody, `<tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:30px;">${emptyMsg}</td></tr>`);
             return;
         }
 
-        tbody.innerHTML = trades.map(t => {
+        const tradesHtml = trades.map(t => {
             const shortHash = (t.tx_hash || "").slice(0, 10) + "...";
             const isLive = t.mode === "LIVE";
             const hashLink = isLive
@@ -5062,6 +5131,7 @@ async function loadTrades() {
                 </tr>
             `;
         }).join("");
+        _setDomHtmlIfChanged(tbody, tradesHtml);
 
         loadExecutionLogs();
     } catch (err) {
@@ -5080,11 +5150,11 @@ async function loadExecutionLogs() {
         const logs = json.logs || [];
 
         if (logs.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">No execution events logged yet.</td></tr>`;
+            _setDomHtmlIfChanged(tbody, `<tr><td colspan="7" style="text-align:center; color:var(--text-muted); padding:20px;">No execution events logged yet.</td></tr>`);
             return;
         }
 
-        tbody.innerHTML = logs.map(l => {
+        const execHtml = logs.map(l => {
             const isFilled = l.status === "FILLED";
             const isPending = l.status === "PENDING_SIGNATURE" || l.event_type === "PENDING_SIGNATURE";
             const isSkipped = l.status === "SKIPPED" || isPending;
@@ -5116,6 +5186,7 @@ async function loadExecutionLogs() {
                 </tr>
             `;
         }).join("");
+        _setDomHtmlIfChanged(tbody, execHtml);
     } catch (err) {
         console.warn("Execution logs load error:", err);
     }
@@ -6551,9 +6622,14 @@ async function fetchMultiPairData(force = false) {
     const thisEpoch = currentChainEpoch;
     const thisPairEpoch = currentPairEpoch;
     const thisChainId = currentSelectedChainId;
+    const controller = _newPollController("multiPair");
 
     try {
-        const res = await fetch(`/api/market/all-pairs?chain_id=${thisChainId}&trade_amount=${encodeURIComponent(selectedTradeAmount || 5.0)}`);
+        const res = await fetch(`/api/market/all-pairs?chain_id=${thisChainId}&trade_amount=${encodeURIComponent(selectedTradeAmount || 5.0)}`, {
+            credentials: "same-origin",
+            cache: "no-store",
+            signal: controller ? controller.signal : undefined,
+        });
         const data = await res.json();
 
         // Strict Race Condition & Epoch Guard:
@@ -6576,26 +6652,29 @@ async function fetchMultiPairData(force = false) {
         setText("heatmapChainLabel", `(${chainInfo.short})`);
 
         if (data.pairs.length === 0) {
-            grid.innerHTML = `<div id="multiPairPlaceholder" style="color:var(--text-muted); font-size:12px; padding:15px;">No active pools found for ${chainInfo.name}.</div>`;
+            _setDomHtmlIfChanged(grid, `<div id="multiPairPlaceholder" style="color:var(--text-muted); font-size:12px; padding:15px;">No active pools found for ${chainInfo.name}.</div>`);
             return;
         }
-
-        // Clean grid of any previous chain cards
-        grid.innerHTML = "";
 
         if (currentPairMode === "auto" && data.best_pair && data.best_pair.pair && data.best_pair.buy_dex && data.best_pair.sell_dex) {
             const liveWin = latestMarketData?.best_route;
             const winPair = (liveWin && liveWin.token_pair) ? liveWin.token_pair : data.best_pair.pair;
             const winBuy = (liveWin && liveWin.buy_dex) ? liveWin.buy_dex : data.best_pair.buy_dex;
             const winSell = (liveWin && liveWin.sell_dex) ? liveWin.sell_dex : data.best_pair.sell_dex;
+            const multiRouteChanged = (currentSelectedSymbol !== winPair) ||
+                !currentSelectedRoute ||
+                currentSelectedRoute.buy_dex !== winBuy ||
+                currentSelectedRoute.sell_dex !== winSell;
             currentSelectedSymbol = winPair;
             safeStorage.setItem("userSelectedSymbol", winPair);
-            persistSelectedRouteToStorage({ token_pair: winPair, buy_dex: winBuy, sell_dex: winSell });
-            populateDexSelectors(thisChainId, [], winBuy, winSell);
+            if (multiRouteChanged) {
+                persistSelectedRouteToStorage({ token_pair: winPair, buy_dex: winBuy, sell_dex: winSell });
+                populateDexSelectors(thisChainId, [], winBuy, winSell);
+            }
         }
 
         const autoWinningPair = latestMarketData?.best_route?.token_pair || data.best_pair?.pair || data.active_symbol || "";
-        data.pairs.forEach(p => {
+        const cardsHtml = data.pairs.map(p => {
             const cardId = "pair_card_" + p.pair.replace("/", "_");
             const isBest = currentPairMode === "auto"
                 ? (autoWinningPair ? p.pair === autoWinningPair : Boolean(data.best_pair && data.best_pair.pair === p.pair))
@@ -6610,15 +6689,6 @@ async function fetchMultiPairData(force = false) {
                 ? `<span class="badge badge-blue" style="position:absolute; top:8px; right:8px; font-size:10px;">${currentPairMode === "auto" ? "AUTO ACTIVE" : "ACTIVE PAIR"}</span>`
                 : (isBest ? '<span class="badge badge-green" style="position:absolute; top:8px; right:8px; font-size:10px;">TOP NET</span>' : '');
 
-            const card = document.createElement("div");
-            card.id = cardId;
-            card.className = "dex-wallet-item";
-            card.style.position = "relative";
-            card.style.cursor = "pointer";
-            card.style.minHeight = "146px";
-            card.style.borderColor = borderColor;
-            card.onclick = () => quickSwitchPair(p.pair, p.buy_dex || "", p.sell_dex || "");
-
             const hasNetP = p.net_profit_usdt !== undefined && p.net_profit_usdt !== null;
             const netPVal = Number(p.net_profit_usdt || 0);
             const netSign = netPVal >= 0 ? "+" : "";
@@ -6630,7 +6700,7 @@ async function fetchMultiPairData(force = false) {
                 ? `<div style="font-size:11px; color:${netPVal >= cardMinNet ? "var(--profit-color)" : "var(--text-secondary)"}; font-family:var(--font-mono); margin-bottom:4px;">Est. Net ($${Number(p.trade_amount || selectedTradeAmount || 5).toFixed(2)}): ${netSign}$${netPVal.toFixed(4)} ${feeTagStr ? `· ${feeTagStr}` : ""}</div>`
                 : "";
 
-            card.innerHTML = `
+            return `<div id="${cardId}" class="dex-wallet-item" onclick="quickSwitchPair('${p.pair}', '${p.buy_dex || ""}', '${p.sell_dex || ""}')" style="position:relative; cursor:pointer; min-height:146px; border-color:${borderColor};">
                 ${badgeHtml}
                 <div style="display:flex; align-items:center; gap:6px;">
                     <span class="token-name" style="font-size:14px; font-weight:700; color:var(--text-bright);">${p.pair}</span>
@@ -6652,14 +6722,17 @@ async function fetchMultiPairData(force = false) {
                         Plan ➔
                     </button>
                 </div>
-            `;
-
-            grid.appendChild(card);
-        });
+            </div>`;
+        }).join("");
+        _setDomHtmlIfChanged(grid, cardsHtml);
     } catch (err) {
+        if (err && err.name === "AbortError") return;
         console.warn("[Multi-Pair Fetch Error]:", err);
     } finally {
-        isFetchingMultiPair = false;
+        if (_pollAbortControllers.multiPair === controller) {
+            _pollAbortControllers.multiPair = null;
+            isFetchingMultiPair = false;
+        }
     }
 }
 
