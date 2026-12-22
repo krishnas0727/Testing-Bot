@@ -1916,8 +1916,8 @@ def _eth_call_multicall3_chunked(
     calls: List[Tuple[str, bool, str]],
     chain_id: Optional[int] = None,
     *,
-    max_chunk_size: int = 14,
-    max_workers: int = 3,
+    max_chunk_size: int = 80,
+    max_workers: int = 8,
 ) -> Optional[List[Tuple[bool, str]]]:
     """Execute Multicall3 aggregate3 calls in bounded chunks, bisecting reverting chunks automatically.
 
@@ -2077,7 +2077,7 @@ def fetch_all_quotes_multicall3(
     if missing_pair_queries:
         gp_calls = [(fq_factory, True, encode_get_pair(ba, qa)) for (_, _, fq_factory, _, ba, qa) in missing_pair_queries]
         try:
-            gp_res = _eth_call_multicall3_chunked(mc_addr, gp_calls, chain_id=chain_id, max_chunk_size=32)
+            gp_res = _eth_call_multicall3_chunked(mc_addr, gp_calls, chain_id=chain_id, max_chunk_size=80)
             if gp_res is None or len(gp_res) != len(missing_pair_queries):
                 return None
             for (pair_str, dex_name, _, cache_k, _, _), (ok, ret_hex) in zip(missing_pair_queries, gp_res):
@@ -2111,7 +2111,7 @@ def fetch_all_quotes_multicall3(
     if missing_t0 and include_v2:
         t0_calls = [(pa, True, "0x0dfe1681") for (pa, _) in missing_t0]
         try:
-            t0_res = _eth_call_multicall3_chunked(mc_addr, t0_calls, chain_id=chain_id, max_chunk_size=32)
+            t0_res = _eth_call_multicall3_chunked(mc_addr, t0_calls, chain_id=chain_id, max_chunk_size=80)
             if t0_res is None or len(t0_res) != len(missing_t0):
                 return None
             for (_, t0_k), (ok, ret_hex) in zip(missing_t0, t0_res):
@@ -2181,7 +2181,7 @@ def fetch_all_quotes_multicall3(
             mc_addr,
             batch_calls,
             chain_id=chain_id,
-            max_chunk_size=14 if has_v3_calls else 32,
+            max_chunk_size=80,
         )
         if mc_decoded is None or len(mc_decoded) != len(batch_calls):
             return None
@@ -2319,7 +2319,7 @@ def fetch_all_quotes_multicall3(
 
         if v3_fac_calls:
             try:
-                fac_dec = _eth_call_multicall3_chunked(mc_addr, v3_fac_calls, chain_id=chain_id, max_chunk_size=32)
+                fac_dec = _eth_call_multicall3_chunked(mc_addr, v3_fac_calls, chain_id=chain_id, max_chunk_size=80)
                 if fac_dec and len(fac_dec) == len(v3_fac_calls):
                     for ck, (ok_f, ret_f) in zip(v3_fac_keys, fac_dec):
                         if ok_f and ret_f and ret_f != "0x" and len(ret_f) >= 66:
@@ -2364,7 +2364,7 @@ def fetch_all_quotes_multicall3(
         pool_metrics: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
         if liq_calls:
             try:
-                liq_dec = _eth_call_multicall3_chunked(mc_addr, liq_calls, chain_id=chain_id, max_chunk_size=32)
+                liq_dec = _eth_call_multicall3_chunked(mc_addr, liq_calls, chain_id=chain_id, max_chunk_size=80)
                 if liq_dec and len(liq_dec) == len(liq_calls):
                     for ltag, (ok_l, ret_l) in zip(liq_tags, liq_dec):
                         kind_l = ltag[0]
@@ -2455,7 +2455,7 @@ def fetch_all_quotes_multicall3(
     rev_map: Dict[Tuple[str, str, int], Tuple[bool, Optional[Dict[str, Any]]]] = {}
     if v3_rev_calls:
         try:
-            rev_dec_mc = _eth_call_multicall3_chunked(mc_addr, v3_rev_calls, chain_id=chain_id, max_chunk_size=12)
+            rev_dec_mc = _eth_call_multicall3_chunked(mc_addr, v3_rev_calls, chain_id=chain_id, max_chunk_size=80)
             if rev_dec_mc and len(rev_dec_mc) == len(v3_rev_calls):
                 for (pair_str, dex_name, tier), (ok, rhex) in zip(v3_rev_tags, rev_dec_mc):
                     vm = v3_meta_map[(pair_str, dex_name)]
