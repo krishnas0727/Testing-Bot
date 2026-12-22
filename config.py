@@ -96,8 +96,8 @@ AUTO_TRADER_LOCK_PATH = os.getenv(
 # ============================================================
 
 SUPPORTED_DEXES = [
-    "Uniswap_V2",
-    "SushiSwap_V2",
+    # "Uniswap_V2",
+    # "SushiSwap_V2",
 ]
 
 
@@ -307,19 +307,19 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "https://arbitrum.drpc.org",
         ],
         "dexes": [
-            "Uniswap_V2",
-            "SushiSwap_V2",
-            "PancakeSwap_V2",
+            # "Uniswap_V2",
+            # "SushiSwap_V2",
+            # "PancakeSwap_V2",
             "PancakeSwap_V3",
             "Uniswap_V3",
             "Camelot_V3",
-            "Swapr_V2",
-            "ZyberSwap_V2",
-            "Arbswap_V2",
-            "ArbiDex_V2",
-            "Elk_V2",
-            "OreoSwap_V2",
-            "DeltaSwap_V2",
+            # "Swapr_V2",
+            # "ZyberSwap_V2",
+            # "Arbswap_V2",
+            # "ArbiDex_V2",
+            # "Elk_V2",
+            # "OreoSwap_V2",
+            # "DeltaSwap_V2",
         ],
         "routers": {
             "Uniswap_V2": "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24",
