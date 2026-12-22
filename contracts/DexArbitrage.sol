@@ -82,6 +82,26 @@ interface ICamelotV3SwapRouter {
     function exactInputSingle(ExactInputSingleParams calldata params) external payable returns (uint256 amountOut);
 }
 
+interface IQuoterV2 {
+    struct QuoteExactInputSingleParams {
+        address tokenIn;
+        address tokenOut;
+        uint256 amountIn;
+        uint24 fee;
+        uint160 sqrtPriceLimitX96;
+    }
+
+    // Selector: 0xc6a5026a
+    function quoteExactInputSingle(QuoteExactInputSingleParams calldata params)
+        external
+        returns (
+            uint256 amountOut,
+            uint160 sqrtPriceX96After,
+            uint32 initializedTicksCrossed,
+            uint256 gasEstimate
+        );
+}
+
 interface IUniswapV2Pair {
     function token0() external view returns (address);
     function token1() external view returns (address);
@@ -582,12 +602,27 @@ contract DexArbitrage {
         }
         bytes memory callData = (rtype == RouterType.CAMELOT_V3)
             ? abi.encodeWithSelector(_SELECTOR_ALGEBRA_QUOTER_SINGLE, tokenFrom, tokenTo, amountIn, uint160(0))
-            : abi.encodeWithSelector(_SELECTOR_QUOTER_V2_SINGLE, tokenFrom, tokenTo, amountIn, fee, uint160(0));
+            : abi.encodeCall(
+                IQuoterV2.quoteExactInputSingle,
+                (
+                    IQuoterV2.QuoteExactInputSingleParams({
+                        tokenIn: tokenFrom,
+                        tokenOut: tokenTo,
+                        amountIn: amountIn,
+                        fee: fee,
+                        sqrtPriceLimitX96: 0
+                    })
+                )
+            );
         (bool success, bytes memory ret) = quoter.staticcall(callData);
         if (!success || ret.length < 32) {
             return (false, 0);
         }
-        amountOut = abi.decode(ret, (uint256));
+        if (rtype != RouterType.CAMELOT_V3 && ret.length >= 128) {
+            (amountOut, , , ) = abi.decode(ret, (uint256, uint160, uint32, uint256));
+        } else {
+            amountOut = abi.decode(ret, (uint256));
+        }
         return (true, amountOut);
     }
 

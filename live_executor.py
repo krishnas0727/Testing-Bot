@@ -23,7 +23,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import config
 
@@ -305,6 +305,124 @@ def _extract_revert_reason(exc: Optional[Exception]) -> str:
     return msg
 
 
+def _quote_leg_direct_onchain(
+    w3,
+    router_type: int,
+    router_addr: str,
+    quoter_addr: str,
+    token_from: str,
+    token_to: str,
+    amount_in_raw: int,
+    fee_bps: int,
+) -> Tuple[int, str]:
+    """Query V3 QuoterV2 (0xc6a5026a), Algebra Quoter (0x2d9ebd1d), or V2 getAmountsOut directly."""
+    if amount_in_raw <= 0:
+        return 0, "amount_in_raw <= 0"
+    try:
+        if router_type == 0:
+            v2_abi = [{
+                "type": "function",
+                "name": "getAmountsOut",
+                "stateMutability": "view",
+                "inputs": [{"name": "amountIn", "type": "uint256"}, {"name": "path", "type": "address[]"}],
+                "outputs": [{"name": "amounts", "type": "uint256[]"}],
+            }]
+            r_c = w3.eth.contract(address=_to_checksum(router_addr), abi=v2_abi)
+            amts = r_c.functions.getAmountsOut(int(amount_in_raw), [_to_checksum(token_from), _to_checksum(token_to)]).call()
+            return int(amts[-1]), ""
+        if not quoter_addr or quoter_addr == "0x0000000000000000000000000000000000000000":
+            return 0, "missing quoter address"
+        if router_type == 3:
+            alg_abi = [{
+                "type": "function",
+                "name": "quoteExactInputSingle",
+                "stateMutability": "nonpayable",
+                "inputs": [
+                    {"name": "tokenIn", "type": "address"},
+                    {"name": "tokenOut", "type": "address"},
+                    {"name": "amountIn", "type": "uint256"},
+                    {"name": "limitSqrtPrice", "type": "uint160"},
+                ],
+                "outputs": [{"name": "amountOut", "type": "uint256"}, {"name": "fee", "type": "uint16"}],
+            }]
+            q_c = w3.eth.contract(address=_to_checksum(quoter_addr), abi=alg_abi)
+            out_res = q_c.functions.quoteExactInputSingle(
+                _to_checksum(token_from), _to_checksum(token_to), int(amount_in_raw), 0
+            ).call()
+            out_amt = int(out_res[0]) if isinstance(out_res, (list, tuple)) else int(out_res)
+            return out_amt, ("" if out_amt > 0 else "Algebra quoter returned 0")
+        qv2_abi = [{
+            "type": "function",
+            "name": "quoteExactInputSingle",
+            "stateMutability": "nonpayable",
+            "inputs": [{
+                "name": "params",
+                "type": "tuple",
+                "components": [
+                    {"name": "tokenIn", "type": "address"},
+                    {"name": "tokenOut", "type": "address"},
+                    {"name": "amountIn", "type": "uint256"},
+                    {"name": "fee", "type": "uint24"},
+                    {"name": "sqrtPriceLimitX96", "type": "uint160"},
+                ],
+            }],
+            "outputs": [
+                {"name": "amountOut", "type": "uint256"},
+                {"name": "sqrtPriceX96After", "type": "uint160"},
+                {"name": "initializedTicksCrossed", "type": "uint32"},
+                {"name": "gasEstimate", "type": "uint256"},
+            ],
+        }]
+        q_c = w3.eth.contract(address=_to_checksum(quoter_addr), abi=qv2_abi)
+        out_res = q_c.functions.quoteExactInputSingle((
+            _to_checksum(token_from),
+            _to_checksum(token_to),
+            int(amount_in_raw),
+            int(fee_bps),
+            0,
+        )).call()
+        out_amt = int(out_res[0]) if isinstance(out_res, (list, tuple)) else int(out_res)
+        return out_amt, ("" if out_amt > 0 else f"QuoterV2 returned 0 for fee={fee_bps}")
+    except Exception as exc:
+        return 0, _extract_revert_reason(exc)
+
+
+def _simulate_v3_via_direct_quoters(w3, meta: Dict[str, Any]) -> Tuple[bool, int, int, int, str]:
+    """Direct on-chain QuoterV2/Algebra fallback when deployed contract's _quoteLegView lacks 0xc6a5026a."""
+    leg1_out, err1 = _quote_leg_direct_onchain(
+        w3,
+        int(meta["buy_router_type"]),
+        meta["router_buy"],
+        meta["quoter_buy"],
+        meta["token_in"],
+        meta["token_out"],
+        int(meta["amount_in_raw"]),
+        int(meta["buy_fee"]),
+    )
+    if leg1_out <= 0:
+        return False, 0, 0, 0, f"leg1 Quoter reverted: {err1}"
+    min_leg1 = int(meta.get("min_amount_out_leg1") or 0)
+    if min_leg1 > 0 and leg1_out < min_leg1:
+        return False, 0, leg1_out, 0, f"leg1Out={leg1_out} < minAmountOutLeg1={min_leg1} (slippage)"
+    leg2_out, err2 = _quote_leg_direct_onchain(
+        w3,
+        int(meta["sell_router_type"]),
+        meta["router_sell"],
+        meta["quoter_sell"],
+        meta["token_out"],
+        meta["token_in"],
+        leg1_out,
+        int(meta["sell_fee"]),
+    )
+    if leg2_out <= 0:
+        return False, 0, leg1_out, 0, f"leg2 Quoter reverted: {err2}"
+    amt_in = int(meta["amount_in_raw"])
+    min_prof = int(meta["min_profit_raw"])
+    profitable = leg2_out > (amt_in + min_prof)
+    exp_profit = (leg2_out - amt_in) if profitable else 0
+    return profitable, exp_profit, leg1_out, leg2_out, ""
+
+
 def _log_simulation_failure(
     stage: str,
     plan: Dict[str, Any],
@@ -316,6 +434,7 @@ def _log_simulation_failure(
     leg2_raw: Optional[int] = None,
     profitable: Optional[bool] = None,
     exc: Optional[Exception] = None,
+    direct_err: str = "",
 ) -> str:
     """Log exact simulation inputs and decoded revert/diagnosis reason for SIMULATION_FAILED."""
     pair_str = f"{meta.get('base_sym', '')}/{meta.get('quote_sym', '')}"
@@ -324,6 +443,8 @@ def _log_simulation_failure(
     diag_hint = ""
     if exc is not None:
         diag_hint = f"revert={_extract_revert_reason(exc)}"
+    elif direct_err:
+        diag_hint = f"reason={direct_err}"
     elif leg1_raw is not None and int(leg1_raw) == 0:
         diag_hint = "reason=leg1Output=0 (leg1 Quoter staticcall failed; check buyFee tier / pool)"
     elif leg1_raw is not None and leg2_raw is not None and int(leg1_raw) > 0 and int(leg2_raw) == 0:
@@ -544,6 +665,7 @@ def build_unsigned_arbitrage_tx(
         if config.is_valid_ethereum_address(raw_sender):
             call_tx["from"] = _to_checksum(raw_sender)
 
+        direct_err = ""
         try:
             sim_fn = arb.functions.simulateArbitrageV3(params) if (meta["is_v3_params"] and hasattr(arb.functions, "simulateArbitrageV3") and "Mock" not in type(arb.functions.simulateArbitrage).__name__) else arb.functions.simulateArbitrage(params)
             sim_res = sim_fn.call(call_tx)
@@ -552,12 +674,15 @@ def build_unsigned_arbitrage_tx(
             diag = _log_simulation_failure("unsigned_tx", plan, meta, cid, contract_addr, exc=exc)
             return _fail("SIMULATION_FAILED", f"On-chain simulateArbitrage failed: {_extract_revert_reason(exc)} | {diag}")
 
+        if meta["is_v3_params"] and (int(leg1_raw) == 0 or int(leg2_raw) == 0) and "Mock" not in type(w3).__name__:
+            profitable, exp_profit_raw, leg1_raw, leg2_raw, direct_err = _simulate_v3_via_direct_quoters(w3, meta)
+
         dec = meta["dec"]
         exp_profit_usd = max(0.0, float(exp_profit_raw) / (10 ** dec))
         if not profitable or int(exp_profit_raw) < int(meta["min_profit_raw"]):
             diag = _log_simulation_failure(
                 "unsigned_tx", plan, meta, cid, contract_addr,
-                leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable),
+                leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable), direct_err=direct_err,
             )
             return _fail(
                 "SIMULATION_FAILED",
@@ -935,11 +1060,14 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 return _fail("TRADE_SIZE_EXCEEDED",
                              f"Requested amount ${amount_in_f:.4f} exceeds MAX_TRADE_AMOUNT (${max_trade_cap:.4f}).", t)
 
+            direct_err = ""
             try:
                 profitable, exp_profit_raw, leg1_raw, leg2_raw = f_quote.result()
             except Exception as exc:
                 diag = _log_simulation_failure("live_exec", plan, meta, cid, contract_addr, exc=exc)
                 return _fail("SIMULATION_FAILED", f"On-chain quote failed ({_extract_revert_reason(exc)}). {diag}")
+            if meta["is_v3_params"] and (int(leg1_raw) == 0 or int(leg2_raw) == 0) and "Mock" not in type(w3).__name__:
+                profitable, exp_profit_raw, leg1_raw, leg2_raw, direct_err = _simulate_v3_via_direct_quoters(w3, meta)
             t["requote"] = _now_ms() - t1
             t["quote_sim"] = t["requote"]
             quoted_profit = (leg2_raw - amount_in_raw) / 10 ** dec      # before gas; can be negative
@@ -947,7 +1075,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
             if not force_execute and (not profitable or exp_profit_raw < min_profit_raw):
                 diag = _log_simulation_failure(
                     "live_exec", plan, meta, cid, contract_addr,
-                    leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable),
+                    leg1_raw=int(leg1_raw), leg2_raw=int(leg2_raw), profitable=bool(profitable), direct_err=direct_err,
                 )
                 return _fail("SIMULATION_FAILED",
                              f"On-chain router quote: {quoted_profit:+.4f} {quote_sym} before gas, need >= "
