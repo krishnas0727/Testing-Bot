@@ -313,7 +313,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
             "PancakeSwap_V3",
             "Uniswap_V3",
             "Camelot_V3",
-            "SushiSwap_V3",
+            # "SushiSwap_V3",
             # "Swapr_V2",
             # "ZyberSwap_V2",
             # "Arbswap_V2",
