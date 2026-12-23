@@ -423,6 +423,96 @@ def _simulate_v3_via_direct_quoters(w3, meta: Dict[str, Any]) -> Tuple[bool, int
     return profitable, exp_profit, leg1_out, leg2_out, ""
 
 
+_ONCHAIN_2LEG_QUOTE_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+_ONCHAIN_2LEG_QUOTE_CACHE_LOCK = threading.Lock()
+_ONCHAIN_2LEG_QUOTE_TTL = 2.0
+
+
+def quote_two_leg_onchain_exact(
+    chain_id: int,
+    buy_dex: str,
+    sell_dex: str,
+    base_sym: str,
+    quote_sym: str,
+    amount_in: float,
+    buy_fee_bps: int,
+    sell_fee_bps: int,
+    *,
+    buy_router_type: Optional[int] = None,
+    sell_router_type: Optional[int] = None,
+    w3=None,
+) -> Dict[str, Any]:
+    """Run exact two-leg chained on-chain QuoterV2/Algebra/V2 simulation (leg1_raw -> leg2_raw)."""
+    if not _HAS_WEB3 or float(amount_in or 0.0) <= 0.0:
+        return {"ok": False, "error": "web3 unavailable or amount_in <= 0"}
+    cid = int(chain_id)
+    chain_info = config.CHAIN_REGISTRY.get(cid, {})
+    tokens = chain_info.get("tokens") or getattr(config, "TOKEN_REGISTRY", {})
+    base_tok = tokens.get(base_sym) or tokens.get(str(base_sym).upper())
+    quote_tok = tokens.get(quote_sym) or tokens.get(str(quote_sym).upper())
+    if not base_tok or not quote_tok:
+        return {"ok": False, "error": f"missing token metadata for {base_sym}/{quote_sym}"}
+
+    quote_dec = int(quote_tok.get("decimals", 6))
+    base_dec = int(base_tok.get("decimals", 18))
+    from dex_engine import to_raw_units
+    amount_in_raw = to_raw_units(float(amount_in), quote_dec)
+    if amount_in_raw <= 0:
+        return {"ok": False, "error": "amount_in rounds to zero"}
+
+    b_rtype = int(buy_router_type if buy_router_type is not None else config.get_dex_router_type(buy_dex, chain_id=cid, ignore_adapter=True))
+    s_rtype = int(sell_router_type if sell_router_type is not None else config.get_dex_router_type(sell_dex, chain_id=cid, ignore_adapter=True))
+    b_fee = int(buy_fee_bps or (500 if b_rtype in (1, 2) else 0))
+    s_fee = int(sell_fee_bps or (500 if s_rtype in (1, 2) else 0))
+
+    cache_k = (cid, buy_dex, sell_dex, base_sym.upper(), quote_sym.upper(), amount_in_raw, b_rtype, s_rtype, b_fee, s_fee)
+    now = time.time()
+    with _ONCHAIN_2LEG_QUOTE_CACHE_LOCK:
+        cached = _ONCHAIN_2LEG_QUOTE_CACHE.get(cache_k)
+        if cached and (now - cached[0]) < _ONCHAIN_2LEG_QUOTE_TTL:
+            return dict(cached[1])
+
+    try:
+        w3_inst = w3 or get_w3(chain_id=cid)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+    routers_map = chain_info.get("routers") or getattr(config, "DEX_ROUTERS", {})
+    router_buy = config.resolve_v3_execution_router(buy_dex, chain_id=cid, ignore_adapter=True) if config.is_v3_dex(buy_dex, chain_id=cid) else str(routers_map.get(buy_dex) or "")
+    router_sell = config.resolve_v3_execution_router(sell_dex, chain_id=cid, ignore_adapter=True) if config.is_v3_dex(sell_dex, chain_id=cid) else str(routers_map.get(sell_dex) or "")
+    zero_addr = "0x0000000000000000000000000000000000000000"
+    quoter_buy = str((config.get_v3_protocol_config(buy_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr) if b_rtype != 0 else zero_addr
+    quoter_sell = str((config.get_v3_protocol_config(sell_dex, chain_id=cid) or {}).get("quoter_v2") or zero_addr) if s_rtype != 0 else zero_addr
+    tok_in = str(quote_tok["address"])
+    tok_out = str(base_tok["address"])
+
+    leg1_raw, err1 = _quote_leg_direct_onchain(w3_inst, b_rtype, router_buy, quoter_buy, tok_in, tok_out, amount_in_raw, b_fee)
+    if leg1_raw <= 0:
+        return {"ok": False, "leg1_raw": 0, "leg2_raw": 0, "error": err1 or "leg1 returned 0"}
+    leg2_raw, err2 = _quote_leg_direct_onchain(w3_inst, s_rtype, router_sell, quoter_sell, tok_out, tok_in, leg1_raw, s_fee)
+    if leg2_raw <= 0:
+        return {"ok": False, "leg1_raw": leg1_raw, "leg2_raw": 0, "error": err2 or "leg2 returned 0"}
+
+    gross_return_usdt = float(leg2_raw) / float(10 ** quote_dec)
+    gross_profit_usdt = float(leg2_raw - amount_in_raw) / float(10 ** quote_dec)
+    spread_pct = ((float(leg2_raw) - float(amount_in_raw)) / float(amount_in_raw)) * 100.0
+    res = {
+        "ok": True,
+        "leg1_raw": int(leg1_raw),
+        "leg2_raw": int(leg2_raw),
+        "amount_in_raw": int(amount_in_raw),
+        "quote_decimals": quote_dec,
+        "base_decimals": base_dec,
+        "gross_return_usdt": gross_return_usdt,
+        "gross_profit_usdt": gross_profit_usdt,
+        "spread_pct": spread_pct,
+        "error": "",
+    }
+    with _ONCHAIN_2LEG_QUOTE_CACHE_LOCK:
+        _ONCHAIN_2LEG_QUOTE_CACHE[cache_k] = (now, dict(res))
+    return res
+
+
 def _log_simulation_failure(
     stage: str,
     plan: Dict[str, Any],

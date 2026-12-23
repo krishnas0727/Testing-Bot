@@ -1064,7 +1064,86 @@ def _evaluate_single_pair(
                 "timestamp_utc": utc_now_iso(),
             })
 
+    def _verify_live_v3_opp_onchain(opp: Dict[str, Any]) -> None:
+        if (
+            mode != "LIVE"
+            or "Mock" in type(get_all_dex_quotes).__name__
+            or opp.get("source") != "on-chain-rpc"
+            or not opp.get("is_v3_route")
+            or opp.get("is_illiquid")
+            or opp.get("unrealistic_spread_guard")
+            or opp.get("profitability_status") == "NO_V3_ROUTE"
+        ):
+            return
+        try:
+            import live_executor as _le_mod
+            q_res = _le_mod.quote_two_leg_onchain_exact(
+                chain_id=chain_id_val,
+                buy_dex=str(opp.get("buy_dex") or ""),
+                sell_dex=str(opp.get("sell_dex") or ""),
+                base_sym=base_sym,
+                quote_sym=quote_sym,
+                amount_in=float(opp.get("amount_in") or trade_amount),
+                buy_fee_bps=int(opp.get("buy_fee_tier_bps") or 500),
+                sell_fee_bps=int(opp.get("sell_fee_tier_bps") or 500),
+                buy_router_type=config.get_dex_router_type(str(opp.get("buy_dex") or ""), chain_id=chain_id_val, ignore_adapter=True),
+                sell_router_type=config.get_dex_router_type(str(opp.get("sell_dex") or ""), chain_id=chain_id_val, ignore_adapter=True),
+            )
+        except Exception:
+            q_res = {"ok": False}
+
+        if not q_res.get("ok"):
+            if float(opp.get("net_profit_usdt") or 0.0) > 0.0:
+                opp["onchain_quoter_verified"] = False
+                opp["is_profitable"] = False
+                opp["profitability_status"] = "UNVERIFIED_QUOTER_FAIL"
+            return
+
+        amt_in_f = float(opp.get("amount_in") or trade_amount or 1.0)
+        g_ret = float(q_res["gross_return_usdt"])
+        g_prof = float(q_res["gross_profit_usdt"])
+        gas_u = float(opp.get("gas_cost_usdt") or gas_cost_usdt or 0.0)
+        n_prof = g_prof - gas_u
+        n_pct = (n_prof / amt_in_f) * 100.0 if amt_in_f > 0 else 0.0
+        sp_pct = float(q_res["spread_pct"])
+        base_dec = int(q_res.get("base_decimals") or 18)
+        weth_exact = float(q_res["leg1_raw"]) / float(10 ** base_dec)
+
+        gas_safety_mult = float(getattr(config, "LIVE_GAS_SAFETY_MULT", 1.5))
+        req_margin = float(config.compute_required_net_profit_usdt(amt_in_f, user_settings=user_settings, trading_mode=mode))
+        meets_live_gate = bool(
+            n_prof > 0.0
+            and g_prof >= (gas_u * gas_safety_mult + req_margin)
+            and not opp.get("is_illiquid")
+            and not opp.get("unrealistic_spread_guard")
+            and opp.get("is_gas_acceptable", True)
+        )
+        opp["weth_amount"] = round(weth_exact, 6)
+        opp["leg1_output_raw"] = int(q_res["leg1_raw"])
+        opp["leg2_output_raw"] = int(q_res["leg2_raw"])
+        opp["gross_return_usdt"] = round(g_ret, 4)
+        opp["gross_profit_usdt"] = round(g_prof, 4)
+        opp["net_profit_usdt"] = round(n_prof, 4)
+        opp["net_profit_percent"] = round(n_pct, 2)
+        opp["roi_pct"] = round(n_pct, 2)
+        opp["spread_pct"] = round(sp_pct, 4)
+        opp["onchain_quoter_verified"] = True
+        opp["is_estimate"] = False
+        opp["is_profitable"] = meets_live_gate
+        opp["profitability_status"] = (
+            "PROFITABLE"
+            if meets_live_gate
+            else ("UNPROFITABLE_NEGATIVE_NET" if n_prof <= 0.0 else "BELOW_MIN_PROFIT")
+        )
+
     opportunities.sort(key=opp_net_profit_rank_key, reverse=True)
+    if mode == "LIVE" and opportunities:
+        verified_top = False
+        for cand in opportunities:
+            if float(cand.get("net_profit_usdt") or 0.0) > 0.0 or not verified_top:
+                _verify_live_v3_opp_onchain(cand)
+                verified_top = True
+        opportunities.sort(key=opp_net_profit_rank_key, reverse=True)
     best = select_best_opportunity(opportunities)
     return {
         "best_route": best,

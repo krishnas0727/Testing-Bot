@@ -4767,6 +4767,10 @@ def _compute_live_spread_rows(
             or (spread_pct >= break_even_pct and net_profit_usdt <= 0.0)
         )
 
+        onchain_verified = bool(br.get("onchain_quoter_verified", False))
+        if use_prefetched_mc3 and net_profit_usdt > 0.0 and not onchain_verified:
+            net_profit_usdt = min(net_profit_usdt, 0.0)
+
         is_v2_excl = bool(
             low_fee_v3_only
             and chain_has_v3
@@ -4777,7 +4781,7 @@ def _compute_live_spread_rows(
             row_status = "ILLIQUID"
         elif is_v2_excl:
             row_status = "WAITING"
-        elif not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit:
+        elif not is_guarded and exec_status == "EXECUTABLE" and spread_pct >= break_even_pct and net_profit_usdt >= live_min_profit and (not use_prefetched_mc3 or onchain_verified):
             row_status = "EXECUTE READY"
         elif not is_guarded and net_profit_usdt > -0.05 and (spread_gap_pct >= -0.10 or spread_pct >= 0.20):
             row_status = "NEAR"
