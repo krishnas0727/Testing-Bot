@@ -926,7 +926,7 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     symbol=pair_sel["active_symbol"],
                 )
             best = (market or {}).get("best_route") or {}
-            if user_mode == "LIVE" and (best.get("profitability_status") == "UNREALISTIC_SPREAD_GUARD" or best.get("unrealistic_spread_guard")):
+            if best.get("profitability_status") == "UNREALISTIC_SPREAD_GUARD" or best.get("unrealistic_spread_guard"):
                 _set_auto_trader_status(
                     uid,
                     f"BLOCKED - UNREALISTIC_SPREAD_GUARD ({float(best.get('spread_pct', 0.0)):.2f}%)",
@@ -2065,8 +2065,8 @@ def verify_profit_api():
                 "skip_reason": f"QUOTE_ONLY: {req_buy_dex}/{req_sell_dex} requires a configured V3-enabled DexArbitrage contract or V3ToV2RouterAdapter on chain {active_chain_id}.",
             })
 
-        max_spread_cap = get_max_realistic_spread_pct()
-        check_unrealistic = bool(vp_mode == "LIVE" and is_spread_capped_pair(symbol_str))
+        max_spread_cap = get_max_realistic_spread_pct(mode=vp_mode)
+        check_unrealistic = bool(is_spread_capped_pair(symbol_str))
         unrealistic_skip_reason = ""
 
         for buy_dex, buy_q in quotes.items():

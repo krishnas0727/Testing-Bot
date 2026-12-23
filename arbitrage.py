@@ -62,9 +62,12 @@ def is_spread_capped_pair(symbol: str) -> bool:
     return len(parts) >= 2 and all(tok in _SPREAD_CAPPED_TOKENS for tok in parts)
 
 
-def get_max_realistic_spread_pct() -> float:
-    """Return configured maximum realistic DEX spread % on blue-chip pairs in LIVE mode."""
-    return float(getattr(config, "MAX_REALISTIC_SPREAD_PCT", 5.0))
+def get_max_realistic_spread_pct(mode: Optional[str] = None) -> float:
+    """Return configured maximum realistic DEX spread % (LIVE uses MAX_REALISTIC_SPREAD_PCT; MOCK uses MOCK_MAX_REALISTIC_SPREAD_PCT)."""
+    live_cap = float(getattr(config, "MAX_REALISTIC_SPREAD_PCT", 5.0))
+    if str(mode or "").strip().upper() == "MOCK":
+        return max(live_cap, float(getattr(config, "MOCK_MAX_REALISTIC_SPREAD_PCT", 10.0)))
+    return live_cap
 
 
 def _effective_gas_cost_usd(raw_gas_usd: float, trade_amount: float, chain_id: Optional[int] = None, includes_l1: bool = False, trading_mode: Optional[str] = None) -> float:
@@ -710,10 +713,14 @@ def _evaluate_single_pair(
     }
     route_quotes = v3_route_quotes if enforce_v3_only else quotes
 
+    has_any_onchain = any(q.get("source") == "on-chain-rpc" for q in route_quotes.values())
     opportunities = []
     for buy_dex, buy_q in route_quotes.items():
         for sell_dex, sell_q in route_quotes.items():
             if buy_dex == sell_dex:
+                continue
+            # Never mix a live on-chain quote with a simulated-pool fallback on the same route
+            if has_any_onchain and buy_q.get("source") != sell_q.get("source"):
                 continue
 
             buy_spot = buy_q["spot_price"]
@@ -800,10 +807,9 @@ def _evaluate_single_pair(
             if config.is_chain_testnet(chain_id_val) or mode == "MOCK":
                 limit_impact = max(limit_impact, 3.0)
 
-            max_spread_cap = get_max_realistic_spread_pct()
+            max_spread_cap = get_max_realistic_spread_pct(mode=mode)
             is_unrealistic_spread = bool(
-                mode == "LIVE"
-                and is_spread_capped_pair(active_symbol)
+                is_spread_capped_pair(active_symbol)
                 and spread_pct > max_spread_cap
             )
 
@@ -1213,10 +1219,9 @@ def compute_triangular_opportunities(
             )
             else "EXECUTABLE"
         )
-        max_spread_cap = get_max_realistic_spread_pct()
+        max_spread_cap = get_max_realistic_spread_pct(mode=mode)
         is_unrealistic_tri = bool(
-            mode == "LIVE"
-            and is_spread_capped_pair(token_pair)
+            is_spread_capped_pair(token_pair)
             and spot_spread_pct > max_spread_cap
         )
         funding_tok = path.split("->")[0].strip() if "->" in path else ("USDC" if "/USDC" in token_pair else "USDT")
@@ -2197,8 +2202,8 @@ def execute_real_trade(
             f"HIGH_FEE_V2_SKIPPED: {buy_dex}->{sell_dex} spread ({fresh_spread_pct:.2f}%) "
             f"does not exceed {min_v2_sp:.2f}% required to overcome 0.30%/leg V2 fees."
         )
-    max_spread_cap = get_max_realistic_spread_pct()
-    if mode == "LIVE" and is_spread_capped_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
+    max_spread_cap = get_max_realistic_spread_pct(mode=mode)
+    if is_spread_capped_pair(symbol_str) and fresh_spread_pct > max_spread_cap:
         return _skip(
             f"UNREALISTIC_SPREAD_GUARD: Spread {fresh_spread_pct:.2f}% exceeds {max_spread_cap:.1f}% sanity cap on {symbol_str}."
         )

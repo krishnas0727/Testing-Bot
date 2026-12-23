@@ -770,7 +770,7 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
 
     if not onchain_success:
         is_stable_pair = base_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC") and quote_sym.upper() in ("USDC", "USDC.E", "USDT", "DAI", "USDBC")
-        volatile_spots = {"ARB": 0.85, "GMX": 28.0, "PENDLE": 3.5}
+        volatile_spots = _DEFAULT_VOLATILE_SPOTS
         if base_sym.upper() in volatile_spots:
             v_spot = volatile_spots[base_sym.upper()]
             fallback_default = {"reserve_weth": 2_000_000.0 / v_spot, "reserve_usdt": 2_000_000.0}
@@ -1535,13 +1535,54 @@ def _build_v3_quote_payload(
     return payload
 
 
+_DEFAULT_VOLATILE_SPOTS: Dict[str, float] = {"ARB": 0.25, "GMX": 7.0, "PENDLE": 2.0}
+
+
+def _reconcile_mock_quote_sources(quotes: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Prevent MOCK mode from mixing live on-chain quotes with stale simulated-pool prices.
+
+    - If >= 2 DEXes returned real on-chain-rpc quotes, drop simulated-pool fallback quotes.
+    - If exactly 1 DEX returned on-chain-rpc, re-anchor any simulated-pool quote around that live spot price.
+    """
+    if not quotes or len(quotes) < 2:
+        return quotes
+    rpc_entries = [
+        (name, q) for name, q in quotes.items()
+        if q.get("source") == "on-chain-rpc" and float(q.get("spot_price") or 0.0) > 0
+    ]
+    if len(rpc_entries) >= 2:
+        return {name: q for name, q in quotes.items() if q.get("source") == "on-chain-rpc"}
+    if len(rpc_entries) == 1:
+        live_spot = float(rpc_entries[0][1]["spot_price"])
+        reconciled: Dict[str, Dict[str, Any]] = {}
+        for name, q in quotes.items():
+            if q.get("source") == "simulated-pool":
+                nq = dict(q)
+                shift = 0.0028 if "camelot" in name.lower() else (0.0018 if "pancake" in name.lower() else -0.0012)
+                adj_spot = round(live_spot * (1.0 + shift), 6 if live_spot < 10.0 else 4)
+                fee_frac = float(nq.get("fee_pct") or 0.05) / 100.0
+                nq["spot_price"] = adj_spot
+                nq["buy_price"] = adj_spot / max(1e-9, 1.0 - fee_frac)
+                nq["sell_price"] = adj_spot * max(1e-9, 1.0 - fee_frac)
+                q_res = float(nq.get("quote_reserve") or 2_000_000.0)
+                if adj_spot > 0:
+                    nq["base_reserve"] = q_res / adj_spot
+                reconciled[name] = nq
+            else:
+                reconciled[name] = q
+        return reconciled
+    return quotes
+
+
 def _filter_sane_live_pair_quotes(
     quotes: Dict[str, Dict[str, Any]],
     trading_mode: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Drop obvious live-mode DEX quote outliers that deviate beyond MAX_REALISTIC_SPREAD_PCT from reference DEXs."""
-    if _is_mock_mode(trading_mode) or not quotes or len(quotes) < 2:
+    """Drop obvious DEX quote outliers and prevent mixing live on-chain quotes with simulated fallbacks."""
+    if not quotes or len(quotes) < 2:
         return quotes
+    if _is_mock_mode(trading_mode):
+        return _reconcile_mock_quote_sources(quotes)
     rpc_prices = [
         (name, q) for name, q in quotes.items()
         if q.get("source") == "on-chain-rpc" and float(q.get("spot_price") or 0.0) > 0
@@ -1757,7 +1798,7 @@ def fetch_v3_quote(
         best_fee = 100 if is_stable_pair else (300 if "camelot" in dex_name.lower() else 500)
         fee_pct = round(best_fee / 10_000.0, 4)
         fee_fraction = best_fee / 1_000_000.0
-        volatile_spots = {"ARB": 0.85, "GMX": 28.0, "PENDLE": 3.5}
+        volatile_spots = _DEFAULT_VOLATILE_SPOTS
         ref_uni = _last_uniswap_spot_by_chain.get(cid, _last_uniswap_spot)
         if not (500.0 <= ref_uni <= 20_000.0):
             ref_uni = 3000.0

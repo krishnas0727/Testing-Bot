@@ -622,6 +622,7 @@ DEX_PROTOCOL_FEE_FRACTION = 0.003
 # Maximum slippage tolerance (0.50%)
 SLIPPAGE_ENABLED = True
 SLIPPAGE_PCT = float(os.getenv("SLIPPAGE_PCT", "0.50"))
+MOCK_MAX_REALISTIC_SPREAD_PCT = float(os.getenv("MOCK_MAX_REALISTIC_SPREAD_PCT", "10.0"))
 
 # Maximum allowable price impact against pool reserves (1.00%)
 MAX_PRICE_IMPACT_PCT = float(os.getenv("MAX_PRICE_IMPACT_PCT", "1.00"))
