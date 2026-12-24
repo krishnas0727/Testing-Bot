@@ -1133,8 +1133,19 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
                 _allowance_cache[alw_k] = (now_cache_ts, int(allowance))
 
             if shortfall > wallet_bal:
+                alt_sym = "USDC" if str(quote_sym).upper() == "USDT" else "USDT"
+                alt_tok = chain_tokens.get(alt_sym) if isinstance(chain_tokens, dict) else None
+                alt_bal_f = 0.0
+                if alt_tok and alt_tok.get("address"):
+                    try:
+                        alt_erc = w3.eth.contract(address=Web3.to_checksum_address(alt_tok["address"]), abi=ERC20_ABI)
+                        alt_dec = int(alt_tok.get("decimals", 6))
+                        alt_bal_f = alt_erc.functions.balanceOf(acct.address).call() / (10 ** alt_dec)
+                    except Exception:
+                        alt_bal_f = 0.0
+                alt_note = f"; wallet holds {alt_bal_f:.4f} {alt_sym} (use a {alt_sym}-quoted pair)" if alt_bal_f > 0 else ""
                 return _fail("INSUFFICIENT_TOKEN_BALANCE",
-                             f"Need {amount_in_f} {quote_sym}; wallet has {wallet_bal / 10 ** dec:.4f} and contract holds {contract_bal / 10 ** dec:.4f}.")
+                             f"Need {amount_in_f} {quote_sym}; wallet has {wallet_bal / 10 ** dec:.4f} and contract holds {contract_bal / 10 ** dec:.4f}{alt_note}.")
             if shortfall > 0 and allowance < shortfall:
                 return _fail("TOKEN_ALLOWANCE_REQUIRED",
                              f"Approve the contract to spend {quote_sym} in the Dashboard Wallet Card, or transfer {quote_sym} to the contract.")

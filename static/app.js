@@ -7338,14 +7338,46 @@ async function executeMetaMaskOnChainTrade(options = {}) {
         let availStable = 0;
         let tokenSymbol = "USDT";
 
+        const usdcBalMm = Number(clientWalletBalances.usdc || 0);
+        const usdtBalMm = Number(clientWalletBalances.usdt || 0);
         if (routeQuoteSym && tokens[routeQuoteSym]) {
             tokenInMeta = tokens[routeQuoteSym];
             tokenSymbol = routeQuoteSym;
-            if (routeQuoteSym === "USDC") availStable = Number(clientWalletBalances.usdc || 0);
-            else if (routeQuoteSym === "USDbC") availStable = Number(clientWalletBalances.usdbc || 0);
-            else if (routeQuoteSym === "USDC.e") availStable = Number(clientWalletBalances.usdc_e || 0);
-            else if (routeQuoteSym === "USDT") availStable = Number(clientWalletBalances.usdt || 0);
-            else availStable = Number(clientWalletBalances[routeQuoteSym.toLowerCase()] || 0);
+            if (routeQuoteSym === "USDC") {
+                if (usdcBalMm <= 0 && usdtBalMm > 0 && tokens.USDT) {
+                    tokenInMeta = tokens.USDT;
+                    tokenSymbol = "USDT";
+                    availStable = usdtBalMm;
+                } else {
+                    availStable = usdcBalMm;
+                }
+            } else if (routeQuoteSym === "USDbC") {
+                availStable = Number(clientWalletBalances.usdbc || 0);
+            } else if (routeQuoteSym === "USDC.e") {
+                availStable = Number(clientWalletBalances.usdc_e || 0);
+            } else if (routeQuoteSym === "USDT") {
+                if (usdtBalMm <= 0 && usdcBalMm > 0 && tokens.USDC) {
+                    tokenInMeta = tokens.USDC;
+                    tokenSymbol = "USDC";
+                    availStable = usdcBalMm;
+                } else {
+                    availStable = usdtBalMm;
+                }
+            } else if (routeQuoteSym === "WETH" && (tokens.USDC || tokens.USDT)) {
+                if (usdcBalMm >= usdtBalMm && usdcBalMm > 0 && tokens.USDC) {
+                    tokenInMeta = tokens.USDC;
+                    tokenSymbol = "USDC";
+                    availStable = usdcBalMm;
+                } else if (usdtBalMm > 0 && tokens.USDT) {
+                    tokenInMeta = tokens.USDT;
+                    tokenSymbol = "USDT";
+                    availStable = usdtBalMm;
+                } else {
+                    availStable = usdcBalMm + usdtBalMm;
+                }
+            } else {
+                availStable = Number(clientWalletBalances[routeQuoteSym.toLowerCase()] || 0);
+            }
         } else if (targetChainId === 8453 || targetChainId === 84532) {
             if ((clientWalletBalances.usdc || 0) > 0 && tokens.USDC) {
                 tokenInMeta = tokens.USDC;
@@ -7424,11 +7456,11 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             tradeAmt = Math.max(0.0001, Math.floor(availStable * 0.95 * 10000) / 10000);
         }
 
-        if (availStable <= 0 || tradeAmt <= 0) {
+        if ((usdcBalMm <= 0 && usdtBalMm <= 0) || availStable <= 0 || tradeAmt <= 0) {
             renderExecutionResult({
                 success: false,
                 status: "INSUFFICIENT_BALANCE",
-                message: `Connected wallet ${metamaskAccount.slice(0, 6)}...${metamaskAccount.slice(-4)} has $${availStable.toFixed(4)} ${tokenSymbol} on ${targetChainInfo.name}. Fund your wallet with USDC or USDT to execute on-chain swaps (0 WETH required).`
+                message: `Connected wallet ${metamaskAccount.slice(0, 6)}...${metamaskAccount.slice(-4)} has $${usdcBalMm.toFixed(4)} USDC and $${usdtBalMm.toFixed(4)} USDT on ${targetChainInfo.name}. Fund your wallet with USDC or USDT to execute on-chain swaps (0 WETH required).`
             });
             return;
         }
