@@ -508,17 +508,6 @@
                 </div>
             </div>
 
-            <!-- PROMINENT LIVE TRADING WARNING BANNER (DASHBOARD) -->
-            <div id="dashLiveWarningBanner" class="dash-live-banner" style="display:none; margin-bottom:14px; padding:12px 14px; background:rgba(239,68,68,0.12); border:1px solid #ef4444; border-radius:8px;">
-                <div style="display:flex; align-items:flex-start; gap:10px;">
-                    <span style="font-size:18px; line-height:1;">⚠️</span>
-                    <div style="font-size:11.5px; line-height:1.45;">
-                        <strong style="color:#ef4444; text-transform:uppercase; letter-spacing:0.5px; font-size:12px;">⚠️ LIVE TRADING — REAL FUNDS</strong>
-                        <p style="margin:3px 0 0 0; color:#cbd5e1;">This transaction will use your connected wallet and real blockchain funds. Verify the network, tokens, amount, slippage, gas ceiling, and contract before confirming.</p>
-                    </div>
-                </div>
-            </div>
-
             <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
                 <div class="action-btn-group" style="display:flex; flex-wrap:wrap; gap:10px; flex:1; min-width:260px;">
                     <button class="btn btn-secondary" style="flex:1; min-width:110px; padding:10px 12px; font-size:12px;" onclick="simulateCurrentTrade()">🔬 Simulate</button>
@@ -690,17 +679,6 @@
                             <div class="plan-item-row highlight">
                                 <span style="color:var(--text-bright); font-weight:700;">Net Profit:<span id="arbMinNetLabel" style="font-size:11px; font-weight:500; color:var(--text-muted); margin-left:6px;">(Min Net: $0.0050)</span></span>
                                 <strong id="arbNetProfit" style="color:var(--text-muted); font-size:16px;">--</strong>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- PROMINENT LIVE TRADING WARNING BANNER (ARBITRAGE TAB) -->
-                    <div id="arbLiveWarningBanner" class="dash-live-banner" style="display:none; margin-top:14px; padding:12px 14px; background:rgba(239,68,68,0.12); border:1px solid #ef4444; border-radius:8px;">
-                        <div style="display:flex; align-items:flex-start; gap:10px;">
-                            <span style="font-size:18px; line-height:1;">⚠️</span>
-                            <div style="font-size:11.5px; line-height:1.45;">
-                                <strong style="color:#ef4444; text-transform:uppercase; letter-spacing:0.5px; font-size:12px;">⚠️ LIVE TRADING — REAL FUNDS</strong>
-                                <p style="margin:3px 0 0 0; color:#cbd5e1;">This transaction will use your connected wallet and real blockchain funds. Verify the network, tokens, amount, slippage, price impact, gas fee, and recipient before confirming.</p>
                             </div>
                         </div>
                     </div>
@@ -1025,12 +1003,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                         <h3 class="settings-section-title">Execution &amp; Profit Gates</h3>
 
                         <div class="form-group">
-                            <label>Default Trade Notional (USDT)</label>
+                            <label>Default Trade Notional (USD)</label>
                             <input type="number" id="cfgTradeAmount" class="form-control" step="0.0001" min="0.0001">
                         </div>
 
                         <div class="form-group">
-                            <label>Minimum Net Profit Floor (USDT)</label>
+                            <label>Minimum Net Profit Floor (USD)</label>
                             <input type="number" id="cfgMinProfit" class="form-control" step="0.0001" min="0.0001" placeholder="0.0003">
                         </div>
 
@@ -1065,12 +1043,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
                         </div>
 
                         <div class="form-group">
-                            <label>Max Trade Amount (USDT)</label>
+                            <label>Max Trade Amount (USD)</label>
                             <input type="number" id="cfgMaxTradeAmount" class="form-control" step="0.01" min="0.0001">
                         </div>
 
                         <div class="form-group">
-                            <label>Max Daily Loss Limit (USDT)</label>
+                            <label>Max Daily Loss Limit (USD)</label>
                             <input type="number" id="cfgMaxDailyLoss" class="form-control" step="0.01" min="0.01">
                         </div>
                     </div>
@@ -1091,24 +1069,8 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 <div id="liveTradeConfirmModalOverlay" style="display:none; position:fixed; inset:0; background:rgba(4,9,20,0.88); backdrop-filter:blur(8px); z-index:999999; align-items:center; justify-content:center;">
     <div class="live-confirm-modal" style="background:#111a2b; border:2px solid #ef4444; border-radius:16px; width:520px; max-width:92%; padding:26px; box-shadow:0 0 35px rgba(239,68,68,0.35);">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-                <span style="font-size:22px;">⚠️</span>
-                <h3 style="margin:0; font-size:18px; color:#f8fafc; font-weight:800; letter-spacing:0.3px;">Live Trade Pre-Execution Review</h3>
-            </div>
+            <h3 style="margin:0; font-size:18px; color:#f8fafc; font-weight:800; letter-spacing:0.3px;">Live Trade Pre-Execution Review</h3>
             <button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:12px; border-radius:4px; min-width:auto;" onclick="closeLiveConfirmModal()">✕</button>
-        </div>
-
-        <!-- Prominent Live Warning Banner -->
-        <div class="live-warning-banner" style="background:rgba(239,68,68,0.14); border:1px solid #ef4444; border-radius:10px; padding:14px 16px; margin-bottom:16px;">
-            <div style="display:flex; align-items:flex-start; gap:12px;">
-                <span style="font-size:24px; line-height:1;">⚠️</span>
-                <div>
-                    <h4 style="margin:0 0 6px 0; color:#ef4444; font-size:13.5px; font-weight:800; letter-spacing:0.5px; text-transform:uppercase;">LIVE TRADING — REAL FUNDS</h4>
-                    <p style="margin:0; font-size:12px; line-height:1.5; color:#e2e8f0;">
-                        This transaction will use your connected wallet and real blockchain funds. Verify the network, tokens, amount, slippage, price impact, gas fee, and recipient before confirming.
-                    </p>
-                </div>
-            </div>
         </div>
 
         <!-- Verification Parameters Table -->
@@ -1146,7 +1108,7 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
         <!-- Explicit Confirmation Checkbox -->
         <label style="display:flex; align-items:flex-start; gap:10px; margin-bottom:18px; cursor:pointer; font-size:12px; color:#cbd5e1; line-height:1.45;">
             <input type="checkbox" id="liveConfirmCheckbox" onchange="onLiveCheckboxToggle(this)" style="margin-top:2px; width:16px; height:16px; cursor:pointer; accent-color:#ef4444;">
-            <span>I acknowledge this transaction uses <strong>real blockchain funds</strong> from my connected wallet. I will review and confirm the final transaction in MetaMask.</span>
+            <span>I confirm the live trade parameters above for MetaMask review.</span>
         </label>
 
         <!-- Actions -->
@@ -1358,6 +1320,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.37"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.39"></script>
 </body>
 </html>

@@ -126,14 +126,13 @@ class ProductionVerificationTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.data.decode("utf-8")
 
-        # 1. Exact required warning text
-        self.assertIn("LIVE TRADING — REAL FUNDS", html)
-        self.assertIn("This transaction will use your connected wallet and real blockchain funds.", html)
-        self.assertIn("Verify the network, tokens, amount, slippage, price impact, gas fee, and recipient before confirming.", html)
+        # 1. Redundant warning banners removed
+        self.assertNotIn("LIVE TRADING — REAL FUNDS", html)
+        self.assertNotIn("This transaction will use your connected wallet and real blockchain funds.", html)
+        self.assertNotIn('id="dashLiveWarningBanner"', html)
+        self.assertNotIn('id="arbLiveWarningBanner"', html)
 
-        # 2. Key UI elements
-        self.assertIn('id="dashLiveWarningBanner"', html)
-        self.assertIn('id="arbLiveWarningBanner"', html)
+        # 2. Key confirmation modal remains intact
         self.assertIn('id="liveTradeConfirmModalOverlay"', html)
 
         # 3. Parameter fields in confirmation modal

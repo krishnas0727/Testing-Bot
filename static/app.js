@@ -2516,7 +2516,7 @@ async function maybeAutoExecute(marketPayload) {
 
     // --- All guards passed — opportunity detected! ---
     console.log(
-        `[AUTO-EXEC] Profitable opportunity detected: net=$${latestNet.toFixed(6)} USDT ` +
+        `[AUTO-EXEC] Profitable opportunity detected: net=$${latestNet.toFixed(6)} ${getActiveQuoteCurrency(best)} ` +
         `(${best.buy_dex} → ${best.sell_dex}). Triggering immediate execution...`
     );
 
@@ -2623,13 +2623,13 @@ async function executeAutoOpportunity(bestRoute) {
     // Step 3: Recheck — still profitable after fresh quote?
     if (!freshCheck.is_profitable || Number(freshCheck.net_profit_usdt || 0) <= 0) {
         console.log(`[AUTO-EXEC] SKIPPED after recheck: ${freshCheck.skip_reason || "INSUFFICIENT_PROFIT"}`);
-        showToast(`⚠️ Auto-Exec skipped: ${freshCheck.skip_reason || "Opportunity disappeared before execution"}`, "warning");
+        showToast(`Auto-Exec skipped: ${freshCheck.skip_reason || "Opportunity disappeared before execution"}`, "warning");
         return;
     }
 
     const freshNet = Number(freshCheck.net_profit_usdt);
     window._latestPendingSignatureRoute = buildRouteFromPendingPayload(freshCheck);
-    console.log(`[AUTO-EXEC] Fresh profit confirmed: net=$${freshNet.toFixed(6)} USDT. Signing via MetaMask...`);
+    console.log(`[AUTO-EXEC] Fresh profit confirmed: net=$${freshNet.toFixed(6)} ${getActiveQuoteCurrency()}. Signing via MetaMask...`);
 
     showToast(
         `🦊 Ready to Sign: ${freshCheck.buy_dex?.replace("_", " ")} → ${freshCheck.sell_dex?.replace("_", " ")} | Net +$${freshNet.toFixed(4)}`,
@@ -2934,12 +2934,6 @@ function updateDashboardUI(payload) {
         modeBadge.innerText = `${settings.trading_mode} ${settings.trading_mode === "MOCK" ? "(SAFE)" : ""}`;
         modeBadge.className = "badge " + (settings.trading_mode === "LIVE" ? "badge-red" : "badge-green");
     }
-
-    const isLiveModeActive = (settings.trading_mode === "LIVE");
-    const dashLiveBanner = document.getElementById("dashLiveWarningBanner");
-    if (dashLiveBanner) dashLiveBanner.style.display = isLiveModeActive ? "block" : "none";
-    const arbLiveBanner = document.getElementById("arbLiveWarningBanner");
-    if (arbLiveBanner) arbLiveBanner.style.display = isLiveModeActive ? "block" : "none";
 
     const autoToggle = document.getElementById("headerAutoTradeToggle");
     if (autoToggle) autoToggle.checked = Boolean(settings.auto_trade);
@@ -3886,13 +3880,14 @@ async function simulateCurrentTrade() {
         const json = await res.json();
         const body = document.getElementById("execModalBody");
         if (body) {
+            const simQ = String(json.funding_token || json.quote_symbol || getActiveQuoteCurrency() || "USD").trim();
             body.innerHTML = `
                 <div style="color:${json.success ? "var(--profit-color)" : "var(--loss-color)"}; font-weight:700; margin-bottom:10px;">
                     ${json.status}: ${json.message}
                 </div>
                 <div>Simulated Gas Units: ${json.simulated_gas_used || 250000}</div>
-                <div>Gross Return: $${(json.gross_return || 0).toFixed(4)} USDT</div>
-                <div>Expected Net Profit: $${(json.expected_net_profit || 0).toFixed(4)} USDT</div>
+                <div>Gross Return: $${(json.gross_return || 0).toFixed(4)} ${simQ}</div>
+                <div>Expected Net Profit: $${(json.expected_net_profit || 0).toFixed(4)} ${simQ}</div>
                 <div style="margin-top:8px; color:var(--text-muted); font-size:11px;">
                     Verification status: Guaranteed atomic revert on-chain if return is below threshold.
                 </div>
@@ -3996,9 +3991,11 @@ async function executeCurrentTrade() {
             : "Current market spread does not cover DEX fees and gas. Enable \"Bypass Profit Guard (Test Live Execution)\" only for intentional live test swaps.";
 
         showExecModal("Execution Guard: Capital Protected", "Verifying profitability against on-chain pool depth...");
+        const qSymEval = getActiveQuoteCurrency(bestRoute);
         renderExecutionResult({
             success: false,
             status: "TRADE SKIPPED",
+            quote_symbol: qSymEval,
             route: evalRouteStr,
             buy_dex: evalBuyDex,
             sell_dex: evalSellDex,
@@ -4008,10 +4005,10 @@ async function executeCurrentTrade() {
             slippage_buffer_usdt: evalSlipBuffer,
             slippage_pct: slippagePct,
             net_profit_usdt: evalNetProfit,
-            message: `Trade aborted before transaction submission: Expected net profit is -$${netLoss.toFixed(4)} USDT after gas and DEX fees. Capital was protected from loss.`,
-            skip_reason: `Negative Net Profit (-$${netLoss.toFixed(4)} USDT). ${advice}`
+            message: `Trade aborted: Expected net profit is -$${netLoss.toFixed(4)} ${qSymEval} after gas and DEX fees.`,
+            skip_reason: `Negative Net Profit (-$${netLoss.toFixed(4)} ${qSymEval}). ${advice}`
         });
-        showToast(`Cannot execute trade: Expected net profit is -$${netLoss.toFixed(4)} USDT. Must be > 0.`, "warning");
+        showToast(`Cannot execute trade: Expected net profit is -$${netLoss.toFixed(4)} ${qSymEval}. Must be > 0.`, "warning");
         return;
     }
 
@@ -4040,7 +4037,7 @@ async function executeCurrentTrade() {
         const estGasNative = (estGasUnits * gasPriceGwei * 1e-9);
         const estGasUsd = evalGasCost > 0 ? evalGasCost : (estGasNative * ethPrice);
         const nativeSym = targetChainInfo.short || "ETH";
-        const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? estGasUsd.toFixed(4) : estGasUsd.toFixed(3)} USDT)`;
+        const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? estGasUsd.toFixed(4) : estGasUsd.toFixed(3)} ${getActiveQuoteCurrency(selectedOrBestRoute)})`;
         const priceImpactVal = parseFloat(bestRoute?.max_price_impact_pct || bestRoute?.price_impact_pct || 0.05);
 
         try {
@@ -4177,7 +4174,9 @@ function renderExecutionResult(json) {
                 <strong>${isInsufficient ? "Balance Guard:" : "Diagnostic / Skip Reason:"}</strong> ${cleanMsg}
             </div>
         ` : ""}
-        ${(json.gross_return_usdt !== undefined || json.gas_cost_usdt !== undefined || json.slippage_buffer_usdt !== undefined || json.route) ? `
+        ${(json.gross_return_usdt !== undefined || json.gas_cost_usdt !== undefined || json.slippage_buffer_usdt !== undefined || json.route) ? (() => {
+            const resQuoteSym = String(json.funding_token || json.quote_symbol || getActiveQuoteCurrency(json) || "USD").trim();
+            return `
             <div style="margin-top:8px; margin-bottom:10px; padding:10px 12px; background:rgba(30,41,59,0.55); border-radius:6px; border:1px solid rgba(148,163,184,0.18); font-size:11.5px;">
                 <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px;">Profit Breakdown</div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
@@ -4186,22 +4185,23 @@ function renderExecutionResult(json) {
                 </div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
                     <span style="color:var(--text-muted);">Gross Output</span>
-                    <span style="font-family:var(--font-mono); font-weight:600; color:#f8fafc;">$${Number(json.gross_return_usdt ?? json.amount_in ?? 0).toFixed(4)} USDT</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#f8fafc;">$${Number(json.gross_return_usdt ?? json.amount_in ?? 0).toFixed(4)} ${resQuoteSym}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
                     <span style="color:var(--text-muted);">Estimated Gas</span>
-                    <span style="font-family:var(--font-mono); font-weight:600; color:#f59e0b;">-$${Math.abs(Number(json.gas_cost_usdt || 0)).toFixed(4)} USDT</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#f59e0b;">-$${Math.abs(Number(json.gas_cost_usdt || 0)).toFixed(4)} ${resQuoteSym}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; margin-bottom:3px;">
                     <span style="color:var(--text-muted);">Slippage Buffer (${Number(json.slippage_pct ?? 0.5).toFixed(2)}% max)</span>
-                    <span style="font-family:var(--font-mono); font-weight:600; color:#94a3b8;">$${Number(json.slippage_buffer_usdt ?? 0).toFixed(4)} USDT</span>
+                    <span style="font-family:var(--font-mono); font-weight:600; color:#94a3b8;">$${Number(json.slippage_buffer_usdt ?? 0).toFixed(4)} ${resQuoteSym}</span>
                 </div>
                 <div style="display:flex; justify-content:space-between; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15);">
                     <span style="color:var(--text-muted); font-weight:700;">Net Profit</span>
-                    <span style="font-family:var(--font-mono); font-weight:700; color:${Number(json.net_profit_usdt || 0) > 0 ? "var(--profit-color)" : "var(--loss-color)"};">${Number(json.net_profit_usdt || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(json.net_profit_usdt || 0)).toFixed(4)} USDT</span>
+                    <span style="font-family:var(--font-mono); font-weight:700; color:${Number(json.net_profit_usdt || 0) > 0 ? "var(--profit-color)" : "var(--loss-color)"};">${Number(json.net_profit_usdt || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(json.net_profit_usdt || 0)).toFixed(4)} ${resQuoteSym}</span>
                 </div>
             </div>
-        ` : ""}
+        `;
+        })() : ""}
         ${json.tx_hash ? `
             <div style="background:rgba(15,23,42,0.8); border:1px solid rgba(56,189,248,0.25); border-radius:6px; padding:10px; margin-top:8px; font-size:11px;">
                 <div style="color:var(--text-muted); margin-bottom:4px; font-weight:700;">${chainShort} TRANSACTION RECEIPT</div>
@@ -4228,7 +4228,7 @@ function renderExecutionResult(json) {
                 </div>
                 <div style="display:flex; justify-content:space-between;">
                     <span style="color:var(--text-muted);">Verified Net PnL</span>
-                    <span style="font-family:var(--font-mono); font-weight:700; color:var(--profit-color);">+$${Number(json.trade.net_profit || 0).toFixed(4)} USDT</span>
+                    <span style="font-family:var(--font-mono); font-weight:700; color:var(--profit-color);">+$${Number(json.trade.net_profit || 0).toFixed(4)} ${String(json.funding_token || json.quote_symbol || getActiveQuoteCurrency(json) || "USD").trim()}</span>
                 </div>
             </div>
         ` : ""}
@@ -4583,11 +4583,6 @@ async function quickSwitchMode(newMode) {
         if (json.success) {
             const isLive = (newMode === "LIVE");
             const isTestnet = (newMode === "TESTNET");
-            const dashLiveBanner = document.getElementById("dashLiveWarningBanner");
-            if (dashLiveBanner) dashLiveBanner.style.display = isLive ? "block" : "none";
-            const arbLiveBanner = document.getElementById("arbLiveWarningBanner");
-            if (arbLiveBanner) arbLiveBanner.style.display = isLive ? "block" : "none";
-
             // If switching to TESTNET and currently on a Mainnet chain, align chain to Sepolia
             if (isTestnet) {
                 const currentChain = SUPPORTED_CHAINS[currentSelectedChainId];
@@ -4800,7 +4795,7 @@ function updateLiveArmedUI(isArmed, mode, emergencyStop) {
 
     if (statusText) {
         if (isArmed) {
-            statusText.innerHTML = '<span style="color:#ef4444; font-weight:700;">⚠️ ARMED: Live transactions with real funds are enabled.</span>';
+            statusText.innerHTML = '<span style="color:#ef4444; font-weight:700;">ARMED: Live trading enabled.</span>';
         } else {
             statusText.innerHTML = '<span style="color:#94a3b8;">DISARMED: Live trades are blocked until explicitly armed with confirmation.</span>';
         }
@@ -6266,7 +6261,7 @@ async function connectMetaMask() {
 function handleUnsupportedChain(chainId) {
     console.warn(`[Unsupported Network]: Connected to chain ID ${chainId}`);
     const supportedList = Object.entries(SUPPORTED_CHAINS).map(([id, info]) => `${info.short} (${id})`).join(", ");
-    showToast(`⚠️ Unsupported Network (Chain ID: ${chainId}). Supported networks: ${supportedList}`, "error");
+    showToast(`Unsupported Network (Chain ID: ${chainId}). Supported networks: ${supportedList}`, "error");
 
     // Clear network cards active highlight since current connected network is not supported
     document.querySelectorAll(".network-card, .dropdown-net-card").forEach(el => el.classList.remove("active"));
@@ -7511,11 +7506,13 @@ async function executeMetaMaskOnChainTrade(options = {}) {
 
         if (!forceExecMm && (!verifyProfitData || !verifyProfitData.is_profitable || Number(verifyProfitData.net_profit_usdt || 0) <= 0)) {
             const netVal = Number(verifyProfitData?.net_profit_usdt || 0);
-            const lossStr = netVal <= 0 ? `-$${Math.abs(netVal).toFixed(4)} USDT` : `$${netVal.toFixed(4)} USDT`;
-            const reason = verifyProfitData?.skip_reason || `Expected net profit is negative (${lossStr}) after ${Number(verifyProfitData?.gas_cost_usdt || 0).toFixed(4)} USDT gas and fees.`;
+            const vpQuote = String(verifyProfitData?.funding_token || verifyProfitData?.quote_symbol || tokenSymbol || "USD").trim();
+            const lossStr = netVal <= 0 ? `-$${Math.abs(netVal).toFixed(4)} ${vpQuote}` : `$${netVal.toFixed(4)} ${vpQuote}`;
+            const reason = verifyProfitData?.skip_reason || `Expected net profit is negative (${lossStr}) after ${Number(verifyProfitData?.gas_cost_usdt || 0).toFixed(4)} ${vpQuote} gas and fees.`;
             renderExecutionResult({
                 success: false,
                 status: "INSUFFICIENT_PROFIT",
+                quote_symbol: vpQuote,
                 route: verifyProfitData?.route || `${activeRoutePair || ""} • ${route.buy_dex || ""} ➔ ${route.sell_dex || ""}`,
                 amount_in: tradeAmt,
                 gross_return_usdt: Number(verifyProfitData?.gross_return_usdt ?? (tradeAmt + Number(verifyProfitData?.gross_profit_usdt || 0))),
@@ -7523,7 +7520,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
                 slippage_buffer_usdt: Number(verifyProfitData?.slippage_buffer_usdt || 0),
                 slippage_pct: Number(verifyProfitData?.slippage_pct ?? activeSlipMm),
                 net_profit_usdt: netVal,
-                message: `Trade aborted before transaction submission: ${reason} Capital protected.`
+                message: `Trade aborted: ${reason}`
             });
             showToast(`Trade aborted: Net profit <= 0 (${reason})`, "warning");
             return;
@@ -7553,7 +7550,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             const estGasUnits = 250000;
             const estGasNative = (estGasUnits * gasPriceGwei * 1e-9);
             const estGasUsd = estGasNative * ethPrice;
-            const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? '<0.01' : estGasUsd.toFixed(3)} USDT)`;
+            const gasStr = `~${estGasNative.toFixed(6)} ${nativeSym} (~$${estGasUsd < 0.01 ? '<0.01' : estGasUsd.toFixed(3)} ${tokenSymbol || "USD"})`;
 
             let estOutStr = "--";
             const buyPrice = Number(route.buy_price || 0);
@@ -7769,7 +7766,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             renderExecutionResult({
                 success: false,
                 status: "SIMULATION_FAILED",
-                message: `Atomic arbitrage pre-flight simulation failed: ${errMsg}. Capital was protected and no transaction was broadcasted.`
+                message: `Atomic arbitrage pre-flight simulation failed: ${errMsg}`
             });
             showToast(`Simulation failed: ${errMsg}`, "error");
             return;
@@ -7822,7 +7819,8 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             renderExecutionResult({
                 success: true,
                 status: "TRANSACTION_CONFIRMED",
-                message: `Trade verified on-chain! Net PnL: +$${Number(confirmData.trade.net_profit || 0).toFixed(4)} USDT`,
+                quote_symbol: tokenSymbol,
+                message: `Trade verified on-chain! Net PnL: +$${Number(confirmData.trade.net_profit || 0).toFixed(4)} ${tokenSymbol}`,
                 tx_hash: txResponse.hash,
                 trade: confirmData.trade
             });
@@ -8108,7 +8106,7 @@ async function executeTreasuryWithdraw() {
     }
 
     if (amount > treasuryWithdrawableAmount && treasuryWithdrawableAmount > 0) {
-        showToast(`Amount exceeds withdrawable profit ($${treasuryWithdrawableAmount.toFixed(4)} USDT).`, "warning");
+        showToast(`Amount exceeds withdrawable profit ($${treasuryWithdrawableAmount.toFixed(4)} USD).`, "warning");
         return;
     }
 
