@@ -1870,6 +1870,8 @@ def _calculate_net_profit(
     slippage_pct: Optional[float] = None,
     user_settings: Optional[Dict[str, Any]] = None,
     min_net_profit_pct: Optional[float] = None,
+    quote_sym: Optional[str] = None,
+    symbol: Optional[str] = None,
 ) -> dict:
     """Calculate complete net profit for a proposed arbitrage trade.
 
@@ -1998,8 +2000,14 @@ def _calculate_net_profit(
         "is_gas_acceptable": is_gas_ok,
         "is_impact_acceptable": is_impact_ok,
         "skip_reason": "" if is_profitable else (
-            f"INSUFFICIENT_PROFIT: Net ${net_profit_usdt:.6f} USDT is below threshold (${min_profit_threshold:.6f} USDT) "
-            f"(Gross ${gross_profit_usdt:.6f} - Gas ${gas_cost_usdt:.6f})"
+            (lambda q_lbl: (
+                f"INSUFFICIENT_PROFIT: Net ${net_profit_usdt:.6f} {q_lbl} is below threshold (${min_profit_threshold:.6f} {q_lbl}) "
+                f"(Gross ${gross_profit_usdt:.6f} - Gas ${gas_cost_usdt:.6f})"
+            ))(
+                str(quote_sym).strip().upper()
+                if quote_sym
+                else (str(symbol).split("/")[1].strip().upper() if symbol and "/" in str(symbol) else "USD")
+            )
             if is_gas_ok and is_impact_ok
             else (f"Gas too high ({gas_price_gwei:.2f} Gwei)" if not is_gas_ok
                   else f"Price impact too high ({max_impact:.2f}%)")

@@ -308,8 +308,8 @@ PENDING_SIGNATURE_LOG_COOLDOWN_SEC = 60.0
 _pending_signature_log_cache: Dict[Tuple[int, int, str, str, str], float] = {}
 
 
-def _resolve_active_quote_token(pair_str: Optional[str], fallback: str = "USDT") -> str:
-    """Return the quote currency symbol (e.g. 'USDC', 'USDT') for a pair string."""
+def _resolve_active_quote_token(pair_str: Optional[str], fallback: str = "USD") -> str:
+    """Return the quote currency symbol (e.g. 'USDC', 'USDT') for a pair string, falling back to 'USD' if unknown."""
     s = str(pair_str or "").strip()
     if "/" in s:
         quote = s.split("/", 1)[1].strip()
@@ -441,6 +441,12 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
         thread_alive = bool(_auto_trader_thread is not None and _auto_trader_thread.is_alive())
 
     active_sym_val = str(user_settings.get("symbol") or getattr(config, "SYMBOL", "WETH/USDC")) if has_user else str(getattr(config, "SYMBOL", "WETH/USDC"))
+    resolved_quote = _resolve_active_quote_token(active_sym_val, fallback="USD")
+    if reason:
+        for tok in ("USDC", "USDT", "USD"):
+            if f" {tok}" in reason:
+                resolved_quote = tok
+                break
     return {
         "auto_trade_enabled": auto_enabled,
         "auto_trader_running": thread_alive,
@@ -449,7 +455,7 @@ def build_user_auto_trader_status(user_id: Optional[int], chain_id: Optional[int
         "emergency_stop": is_emerg,
         "chain_id": active_cid,
         "symbol": active_sym_val,
-        "quote_symbol": _resolve_active_quote_token(active_sym_val),
+        "quote_symbol": resolved_quote,
         "status_code": status_code,
         "reason": reason,
         "last_skip_reason": reason if status_code != "FILLED" else "",

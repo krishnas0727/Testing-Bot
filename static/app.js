@@ -323,7 +323,7 @@ async function handleAuthSubmit(e) {
                     await _syncWalletConnectToBackend(metamaskAccount, currentSelectedChainId);
                 }
                 if (typeof loadSettings === "function") await loadSettings();
-                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
+                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession(true);
                 if (typeof fetchMarketData === "function") fetchMarketData();
                 startPolling();
                 if (typeof loadTrades === "function") loadTrades();
@@ -1346,7 +1346,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     _urlSyncPendingSwitch = null;
                 }
                 if (typeof loadSettings === "function") await loadSettings();
-                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession();
+                if (typeof restoreMetaMaskSession === "function") restoreMetaMaskSession(true);
                 if (typeof fetchMarketData === "function") fetchMarketData(true);
                 if (typeof fetchMultiPairData === "function") fetchMultiPairData(true);
                 if (typeof fetchLiveSpreads === "function") fetchLiveSpreads(true);
@@ -3390,19 +3390,20 @@ function getActiveQuoteCurrency(routeObj) {
         || (currentPairMode === "manual" ? currentSelectedSymbol : "")
         || latestMarketData?.symbol
         || getSelectedChain()?.defaultPair
-        || (currentSelectedChainId === 8453 || currentSelectedChainId === 84532 ? "WETH/USDC" : "WETH/USDT")
+        || ""
     );
-    return pairStr.includes("/") ? pairStr.split("/")[1].trim() : "USDT";
+    return pairStr.includes("/") ? (pairStr.split("/")[1].trim() || "USD") : "USD";
 }
 
 function formatStatusWithQuoteCurrency(text, quoteSym) {
     const raw = String(text || "");
     const q = String(quoteSym || "").trim();
-    if (!raw || !q || q === "USDT") return raw;
+    if (!raw || !q) return raw;
     return raw
-        .replace(/(\bNet:\s*[-+]?\$[0-9.]+\s*)USDT\b/gi, `$1${q}`)
-        .replace(/(\bbelow minimum\s*\(\s*\$[0-9.]+\s*)USDT(\s*\))/gi, `$1${q}$2`)
-        .replace(/(\bNet\s*[-+]?\$[0-9.]+\s*<\s*Min\s*\$[0-9.]+\s*)USDT\b/gi, `$1${q}`);
+        .replace(/(\bNet:\s*[-+]?\$[0-9.]+\s*)(?:USDT|USDC|USD)\b/gi, `$1${q}`)
+        .replace(/(\bbelow minimum\s*\(\s*\$[0-9.]+\s*)(?:USDT|USDC|USD)(\s*\))/gi, `$1${q}$2`)
+        .replace(/(\bNet\s*[-+]?\$[0-9.]+\s*<\s*Min\s*\$[0-9.]+\s*)(?:USDT|USDC|USD)\b/gi, `$1${q}`)
+        .replace(/(\bNet\s*[-+]?\$[0-9.]+\s*)(?:USDT|USDC|USD)(\s+is below threshold\s*\(\s*\$[0-9.]+\s*)(?:USDT|USDC|USD)(\s*\))/gi, `$1${q}$2${q}$3`);
 }
 
 function formatDexProtocolFeesLabel(buyFeePct, sellFeePct, isV3Route = false) {
@@ -3537,7 +3538,8 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
     const reqMinNet = Number(bestRoute.required_net_profit_usdt || marketMeta?.required_net_profit_usdt || computeRequiredNetProfitUsdt(amt));
     const minNetLblEl = document.getElementById("arbMinNetLabel");
     if (minNetLblEl) {
-        minNetLblEl.innerText = `(Min Net: $${reqMinNet.toFixed(4)})`;
+        const planQuoteSym = getActiveQuoteCurrency(bestRoute);
+        minNetLblEl.innerText = `(Min Net: $${reqMinNet.toFixed(4)} ${planQuoteSym})`;
     }
     const planBadge = document.getElementById("arbPlanBadge");
     if (planBadge) {
@@ -4405,8 +4407,10 @@ function updateAutoTradeHeaderReason(autoStatus) {
         }
     }
     const hdrQuoteSym = String(
-        autoStatus.quote_symbol
-        || getActiveQuoteCurrency({ token_pair: autoStatus.symbol || currentSelectedSymbol })
+        (autoStatus.symbol && String(autoStatus.symbol).includes("/") ? getActiveQuoteCurrency({ token_pair: autoStatus.symbol }) : "")
+        || autoStatus.quote_symbol
+        || getActiveQuoteCurrency({ token_pair: currentSelectedSymbol })
+        || "USD"
     );
     const minTag = `Min Net: $${minThresh.toFixed(4)} ${hdrQuoteSym}`;
     const formattedRawReason = isEmergActive
@@ -6147,12 +6151,21 @@ function initMetaMask() {
         }
     }
 
-    // Silent session restoration if previously connected
-    restoreMetaMaskSession();
+    // Silent session restoration via eth_accounts (never calls eth_requestAccounts)
+    restoreMetaMaskSession(true);
+    if (!window._mmFocusSyncAttached) {
+        window._mmFocusSyncAttached = true;
+        const _syncOnFocus = () => {
+            if (document.visibilityState !== "hidden") {
+                restoreMetaMaskSession(true);
+            }
+        };
+        window.addEventListener("focus", _syncOnFocus);
+        document.addEventListener("visibilitychange", _syncOnFocus);
+    }
 }
 
 async function restoreMetaMaskSession(forceCheck = false) {
-    if (!currentAuthUser) return;
     const provider = getMetaMaskProvider();
     if (!provider) return;
     const wasConnected = safeStorage.getItem("metamask_connected") === "true";
@@ -6161,7 +6174,13 @@ async function restoreMetaMaskSession(forceCheck = false) {
     try {
         const accounts = await provider.request({ method: "eth_accounts" });
         if (accounts && accounts.length > 0) {
-            await handleAccountsChanged(accounts, false);
+            if (!metamaskAccount || metamaskAccount.toLowerCase() !== accounts[0].toLowerCase()) {
+                await handleAccountsChanged(accounts, false);
+            } else {
+                const chainHex = await provider.request({ method: "eth_chainId" }).catch(() => metamaskChainId);
+                if (chainHex) metamaskChainId = chainHex;
+                updateWalletUIConnected(metamaskAccount, metamaskChainId);
+            }
         } else if (wasConnected) {
             safeStorage.removeItem("metamask_connected");
         }
@@ -6319,7 +6338,11 @@ async function handleAccountsChanged(accounts, notifyUser = true) {
     if (notifyUser) {
         const short = metamaskAccount.slice(0, 6) + "..." + metamaskAccount.slice(-4);
         const chainName = SUPPORTED_CHAINS[activeCid]?.short || `Chain ${activeCid}`;
-        showToast(`MetaMask Connected: ${short} on ${chainName}`, "success");
+        if (activeCid && activeCid !== 42161) {
+            showToast(`MetaMask Connected: ${short} on ${chainName} — switch to Arbitrum One (42161) for live trading.`, "warning");
+        } else {
+            showToast(`MetaMask Connected: ${short} on ${chainName}`, "success");
+        }
     }
 
     // 2. Direct, parallel client balance fetch immediately from MetaMask
@@ -6373,6 +6396,9 @@ async function handleChainChanged(chainIdHex) {
             console.warn("[Chain sync to backend error]:", e);
         }
         await initContractInstance(true);
+        if (newChainId !== 42161) {
+            showToast(`Connected to ${SUPPORTED_CHAINS[newChainId].short} (Chain ${newChainId}) — switch to Arbitrum One (42161) for live Arbitrum trading.`, "warning");
+        }
         if (metamaskAccount && typeof fetchClientWalletBalances === "function") {
             fetchClientWalletBalances(metamaskAccount, newChainId);
         }
@@ -6383,8 +6409,23 @@ async function handleChainChanged(chainIdHex) {
     }
 }
 
-function handleMetaMaskDisconnect(error) {
-    console.log("[MetaMask]: Disconnected:", error);
+async function handleMetaMaskDisconnect(error) {
+    console.log("[MetaMask]: Provider disconnect event:", error);
+    const provider = getMetaMaskProvider();
+    if (provider) {
+        try {
+            const accounts = await provider.request({ method: "eth_accounts" });
+            if (accounts && accounts.length > 0) {
+                console.log("[MetaMask]: Ignoring transient disconnect while account remains authorized:", accounts[0]);
+                const chainHex = await provider.request({ method: "eth_chainId" }).catch(() => metamaskChainId);
+                if (chainHex) metamaskChainId = chainHex;
+                updateWalletUIConnected(accounts[0], metamaskChainId);
+                return;
+            }
+        } catch (e) {
+            // Fall through only if provider confirms no accounts or is unavailable
+        }
+    }
     disconnectMetaMask();
 }
 
