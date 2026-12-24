@@ -5172,8 +5172,47 @@ def start_background_spread_collector(with_quote_refresh: bool = True) -> bool:
         _spread_collector_thread = t
         t.start()
 
+_ws_listener_lock = threading.Lock()
+
+
+def start_background_ws_listener() -> bool:
+    """Start the singleton Arbitrum V3 WebSocket Swap event listener safely (1-worker Gunicorn)."""
+    ws_url = config.resolve_arbitrum_ws_rpc_url() if hasattr(config, "resolve_arbitrum_ws_rpc_url") else ""
+    if not ws_url:
+        return False
+    with _ws_listener_lock:
+        try:
+            existing = _dex_engine_mod.get_arbitrum_swap_listener()
+            if existing is not None and existing._thread is not None and existing._thread.is_alive():
+                return True
+
+            def _on_ws_swap(ev: Dict[str, Any]) -> None:
+                with _LIVE_SPREADS_CACHE_LOCK:
+                    _LIVE_SPREADS_CACHE.clear()
+                try:
+                    arbitrage.trigger_event_driven_arbitrage_check(ev, auto_execute=False)
+                except Exception:
+                    pass
+
+            _dex_engine_mod.start_arbitrum_swap_listener(chain_id=42161, on_swap=_on_ws_swap)
+            return True
+        except Exception as exc:
+            print(f"[WS Listener] Failed to start Arbitrum Swap stream: {exc}", flush=True)
+            return False
+
+
+def stop_background_ws_listener(timeout: float = 2.0) -> None:
+    """Stop the singleton Arbitrum V3 WebSocket Swap event listener."""
+    with _ws_listener_lock:
+        try:
+            _dex_engine_mod.stop_arbitrum_swap_listener(timeout=timeout)
+        except Exception:
+            pass
+
+
     if with_quote_refresh:
         start_background_quote_refresher()
+        start_background_ws_listener()
     return True
 
 
@@ -5186,6 +5225,7 @@ def stop_background_spread_collector(timeout: float = 2.0) -> bool:
     if t is not None and t.is_alive():
         t.join(timeout=timeout)
     stop_background_quote_refresher(timeout=timeout)
+    stop_background_ws_listener(timeout=timeout)
     with _spread_collector_lock:
         _spread_collector_thread = None
     return True

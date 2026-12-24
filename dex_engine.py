@@ -948,7 +948,7 @@ def estimate_optimal_trade_amount(
     buy_fee = float(buy_q.get("fee_pct")) if (fee_pct is None and buy_q.get("fee_pct") is not None) else eff_fee
     sell_fee = float(sell_q.get("fee_pct")) if (fee_pct is None and sell_q.get("fee_pct") is not None) else eff_fee
     eff_min = float(min_trade_amount if min_trade_amount is not None else getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
-    cap_amt = max(eff_min, float(max_trade_amount or getattr(config, "MAX_TRADE_AMOUNT", 20.0)))
+    cap_amt = max(eff_min, float(max_trade_amount or getattr(config, "MAX_TRADE_SIZE_USD", getattr(config, "MAX_TRADE_AMOUNT", 500.0))))
     buy_base_res = float(buy_q.get("base_reserve", 0.0))
     buy_quote_res = float(buy_q.get("quote_reserve", 0.0))
     sell_base_res = float(sell_q.get("base_reserve", 0.0))
@@ -2631,6 +2631,9 @@ ARBITRUM_EVENT_PAIRS: Tuple[str, ...] = (
     "USDC/USDT",
     "GMX/USDC",
     "PENDLE/USDC",
+    "GMX/WETH",
+    "PENDLE/WETH",
+    "MAGIC/WETH",
 )
 
 _live_swap_lock = threading.Lock()

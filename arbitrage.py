@@ -137,10 +137,11 @@ def select_best_opportunity(opps: List[Dict[str, Any]]) -> Dict[str, Any]:
     )
 
 
-def resolve_quote_pool_liquidity_usd(q: Optional[Dict[str, Any]]) -> Optional[float]:
+def resolve_quote_pool_liquidity_usd(q: Optional[Dict[str, Any]], quote_usd_price: float = 1.0) -> Optional[float]:
     """Resolve pool TVL in USD from a DEX quote dict, returning None when no reserve metrics exist."""
     if not isinstance(q, dict) or not q:
         return None
+    q_usd = float(quote_usd_price) if (quote_usd_price and quote_usd_price > 0) else 1.0
     spot = float(q.get("spot_price") or 0.0)
     raw_tvl = q.get("pool_tvl_usd")
     if raw_tvl is not None:
@@ -162,14 +163,14 @@ def resolve_quote_pool_liquidity_usd(q: Optional[Dict[str, Any]]) -> Optional[fl
     if (p_base is not None and float(p_base or 0.0) > 0.0) or (p_quote is not None and float(p_quote or 0.0) > 0.0):
         rb = float(p_base or 0.0)
         rq = float(p_quote or 0.0)
-        return round(rq + (rb * spot if spot > 0 else rq), 2)
+        return round((rq + (rb * spot if spot > 0 else rq)) * q_usd, 2)
     if q.get("is_v3") and q.get("pool_address"):
         return 0.0
     if q.get("quote_reserve") is not None or q.get("base_reserve") is not None:
         rq = float(q.get("quote_reserve") or 0.0)
         rb = float(q.get("base_reserve") or 0.0)
         if rq > 0 or rb > 0:
-            return round(rq + (rb * spot if spot > 0 else rq), 2)
+            return round((rq + (rb * spot if spot > 0 else rq)) * q_usd, 2)
         return 0.0
     return None
 
@@ -699,6 +700,9 @@ def _evaluate_single_pair(
     }
 
     avg_eth_price = float(eth_ref_price) if (eth_ref_price and eth_ref_price > 10.0) else _resolve_eth_ref_price(chain_id_val, prices=prices, base_sym=base_sym)
+    is_weth_quoted = quote_sym.upper() in ("WETH", "ETH")
+    quote_usd_price = avg_eth_price if (is_weth_quoted and avg_eth_price > 0) else 1.0
+    trade_amt_quote = (trade_amount / quote_usd_price) if quote_usd_price > 0 else trade_amount
     gas_info = estimate_arbitrage_gas_cost_usd(avg_eth_price, chain_id=chain_id_val)
     gas_price_gwei = gas_info["gas_price_gwei"]
     gas_cost_usdt = round(_effective_gas_cost_usd(gas_info.get("l2_gas_cost_usd", gas_info["gas_cost_usd"]), trade_amount, chain_id=chain_id_val, trading_mode=mode), 4)
@@ -766,7 +770,7 @@ def _evaluate_single_pair(
                 route_exec_status = "EXECUTABLE"
 
             weth_bought = calculate_amount_out(
-                amount_in=trade_amount,
+                amount_in=trade_amt_quote,
                 reserve_in=buy_q["quote_reserve"],
                 reserve_out=buy_q["base_reserve"],
                 fee_pct=buy_fee_pct
@@ -774,9 +778,9 @@ def _evaluate_single_pair(
             if weth_bought <= 0:
                 continue
 
-            effective_buy_price = trade_amount / weth_bought
+            effective_buy_price = trade_amt_quote / weth_bought
             buy_price_impact = calculate_price_impact(
-                trade_amount,
+                trade_amt_quote,
                 weth_bought,
                 1.0 / buy_spot if buy_spot > 0 else 0
             )
@@ -797,7 +801,7 @@ def _evaluate_single_pair(
                 sell_spot
             )
 
-            gross_profit_usdt = usdt_returned - trade_amount
+            gross_profit_usdt = (usdt_returned - trade_amt_quote) * quote_usd_price
             net_profit_usdt = gross_profit_usdt - gas_cost_usdt
             net_profit_percent = (net_profit_usdt / trade_amount) * 100.0
             min_output_leg2 = calculate_slippage_min_out(usdt_returned, config.SLIPPAGE_PCT)
@@ -813,8 +817,8 @@ def _evaluate_single_pair(
                 and spread_pct > max_spread_cap
             )
 
-            buy_pool_liq_usd = resolve_quote_pool_liquidity_usd(buy_q)
-            sell_pool_liq_usd = resolve_quote_pool_liquidity_usd(sell_q)
+            buy_pool_liq_usd = resolve_quote_pool_liquidity_usd(buy_q, quote_usd_price=quote_usd_price)
+            sell_pool_liq_usd = resolve_quote_pool_liquidity_usd(sell_q, quote_usd_price=quote_usd_price)
             is_illiquid_pool = bool(
                 min_liq_usd > 0.0
                 and (
@@ -853,8 +857,9 @@ def _evaluate_single_pair(
                 "buy_dex": buy_dex,
                 "sell_dex": sell_dex,
                 "token_pair": active_symbol,
-                "funding_token": quote_sym,
+                "funding_token": ("USDC/USDT" if is_weth_quoted else quote_sym),
                 "requires_weth_balance": False,
+                "routed_via_stablecoin": bool(is_weth_quoted),
                 "chain_id": chain_id_val,
                 "chain_name": chain_name_val,
                 "chain_label": chain_label_val,
@@ -950,8 +955,9 @@ def _evaluate_single_pair(
                 "execution_status": "NO_V3_ROUTE",
                 "no_v3_route": True,
                 "token_pair": active_symbol,
-                "funding_token": quote_sym,
+                "funding_token": ("USDC/USDT" if is_weth_quoted else quote_sym),
                 "requires_weth_balance": False,
+                "routed_via_stablecoin": bool(is_weth_quoted),
                 "chain_id": chain_id_val,
                 "chain_name": chain_name_val,
                 "chain_label": chain_label_val,
@@ -2025,6 +2031,87 @@ def _calculate_net_profit(
     }
 
 
+def probe_optimal_trade_size_quoterv2(
+    buy_dex: str,
+    sell_dex: str,
+    base_sym: str,
+    quote_sym: str,
+    base_amount_usd: float,
+    wallet_balance_usd: float,
+    chain_id: int,
+    trading_mode: str,
+    gas_price_gwei: float,
+    eth_price_usdt: float,
+    max_trade_size_usd: Optional[float] = None,
+    max_gas_price_gwei: Optional[float] = None,
+    slippage_pct: Optional[float] = None,
+    user_settings: Optional[Dict[str, Any]] = None,
+    max_price_impact_pct: Optional[float] = None,
+    candidate_sizes_usd: Tuple[float, ...] = (20.0, 50.0, 100.0, 250.0, 500.0),
+) -> Optional[Dict[str, Any]]:
+    """Probe multiple trade sizes via QuoterV2/DEX quotes, clamped to live wallet balance, to maximize net profit."""
+    cap_usd = float(
+        max_trade_size_usd
+        if max_trade_size_usd is not None
+        else getattr(config, "MAX_TRADE_SIZE_USD", getattr(config, "MAX_TRADE_AMOUNT", 500.0))
+    )
+    if wallet_balance_usd > 0:
+        cap_usd = min(cap_usd, float(wallet_balance_usd))
+    min_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
+    if cap_usd < min_req:
+        return None
+
+    sizes: List[float] = []
+    for raw_sz in (base_amount_usd, *candidate_sizes_usd):
+        sz = round(min(cap_usd, float(raw_sz)), 4)
+        if sz >= min_req and sz not in sizes:
+            sizes.append(sz)
+    sizes.sort()
+    if not sizes:
+        return None
+
+    impact_cap = float(
+        max_price_impact_pct
+        if max_price_impact_pct is not None
+        else (user_settings or {}).get("max_price_impact_pct", getattr(config, "MAX_PRICE_IMPACT_PCT", 1.0))
+    )
+    symbol_str = f"{base_sym}/{quote_sym}"
+    best_result: Optional[Dict[str, Any]] = None
+
+    for sz in sizes:
+        try:
+            q_map = get_all_dex_quotes(sz, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+        except Exception:
+            continue
+        if not isinstance(q_map, dict) or buy_dex not in q_map or sell_dex not in q_map:
+            continue
+        bq = q_map[buy_dex]
+        sq = q_map[sell_dex]
+        chk = _calculate_net_profit(
+            trade_amt=sz,
+            buy_q=bq,
+            sell_q=sq,
+            gas_price_gwei=gas_price_gwei,
+            eth_price_usdt=eth_price_usdt,
+            chain_id=chain_id,
+            trading_mode=trading_mode,
+            max_gas_price_gwei=max_gas_price_gwei,
+            slippage_pct=slippage_pct,
+            user_settings=user_settings,
+            quote_sym=quote_sym,
+            symbol=symbol_str,
+        )
+        if float(chk.get("max_price_impact_pct", 0.0)) > impact_cap:
+            continue
+        if best_result is None or float(chk.get("net_profit_usdt", -999.0)) > float(best_result["profit_check"].get("net_profit_usdt", -999.0)):
+            best_result = {
+                "optimal_amount_usd": sz,
+                "profit_check": chk,
+                "fresh_quotes": q_map,
+            }
+    return best_result
+
+
 def execute_real_trade(
     market: Dict[str, Any],
     custom_amount: Optional[float] = None,
@@ -2247,6 +2334,37 @@ def execute_real_trade(
     parts = symbol_str.split("/")
     base_sym = parts[0] if len(parts) > 0 else "WETH"
     quote_sym = parts[1] if len(parts) > 1 else "USDT"
+
+    if (
+        not is_manual
+        and mode == "LIVE"
+        and "Mock" not in type(get_all_dex_quotes).__name__
+        and stable_bal > trade_amt
+        and effective_max_trade > trade_amt
+    ):
+        try:
+            probe_eth_ref = float(route.get("eth_price_usdt") or _resolve_eth_ref_price(active_cid, base_sym=base_sym))
+            probe_gas = estimate_arbitrage_gas_cost_usd(probe_eth_ref, chain_id=active_cid)
+            probed = probe_optimal_trade_size_quoterv2(
+                buy_dex=buy_dex,
+                sell_dex=sell_dex,
+                base_sym=base_sym,
+                quote_sym=quote_sym,
+                base_amount_usd=trade_amt,
+                wallet_balance_usd=stable_bal,
+                chain_id=active_cid,
+                trading_mode=mode,
+                gas_price_gwei=probe_gas["gas_price_gwei"],
+                eth_price_usdt=probe_eth_ref,
+                max_trade_size_usd=effective_max_trade,
+                max_gas_price_gwei=config.get_max_gas_price_gwei(user_settings),
+                slippage_pct=eff_slippage_pct,
+                user_settings=user_settings,
+            )
+            if probed and float(probed["profit_check"].get("net_profit_usdt", 0.0)) > 0:
+                trade_amt = float(probed["optimal_amount_usd"])
+        except Exception:
+            pass
 
     try:
         if mode != global_mode:

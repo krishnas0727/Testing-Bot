@@ -209,6 +209,7 @@ TOKENS: Dict[str, Dict[str, Any]] = {
     "ARB": {"address": "0x912CE59144191C1204E64559FE8253a0e49E6548", "decimals": 18, "symbol": "ARB"},
     "GMX": {"address": "0xfc5A1A6EB076a2C7aD06eD22C90d7E710E35ad0a", "decimals": 18, "symbol": "GMX"},
     "PENDLE": {"address": "0x0c880f6761F1af8d9Aa9C466984b80DAb9a8c9e8", "decimals": 18, "symbol": "PENDLE"},
+    "MAGIC": {"address": "0x539bdE0d7Dbd336b79148AA742883198BBF60342", "decimals": 18, "symbol": "MAGIC"},
 }
 
 PAIRS: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
@@ -218,6 +219,9 @@ PAIRS: Dict[str, Tuple[Dict[str, Any], Dict[str, Any]]] = {
     "ARB/USDC": (TOKENS["ARB"], TOKENS["USDC"]),
     "GMX/USDC": (TOKENS["GMX"], TOKENS["USDC"]),
     "PENDLE/USDC": (TOKENS["PENDLE"], TOKENS["USDC"]),
+    "GMX/WETH": (TOKENS["GMX"], TOKENS["WETH"]),
+    "PENDLE/WETH": (TOKENS["PENDLE"], TOKENS["WETH"]),
+    "MAGIC/WETH": (TOKENS["MAGIC"], TOKENS["WETH"]),
 }
 
 CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
@@ -588,7 +592,8 @@ EMERGENCY_STOP = os.getenv("EMERGENCY_STOP", "true").lower() != "false"
 
 DEFAULT_TRADE_AMOUNT = float(os.getenv("DEFAULT_TRADE_AMOUNT", "5.0"))
 MIN_TRADE_AMOUNT = float(os.getenv("MIN_TRADE_AMOUNT", "0.0001"))
-MAX_TRADE_AMOUNT = float(os.getenv("MAX_TRADE_AMOUNT", "20.0"))   # FIXED: was 5000
+MAX_TRADE_SIZE_USD = float(os.getenv("MAX_TRADE_SIZE_USD", os.getenv("MAX_TRADE_AMOUNT", "500.0")))
+MAX_TRADE_AMOUNT = MAX_TRADE_SIZE_USD
 
 
 # ============================================================
@@ -1060,7 +1065,7 @@ ROUTER_TYPE_UNISWAP_V3 = 1
 ROUTER_TYPE_PANCAKESWAP_V3 = 2
 ROUTER_TYPE_CAMELOT_V3 = 3
 
-TRIANGULAR_BRIDGE_PAIRS_42161 = ("ARB/WETH", "GMX/WETH", "PENDLE/WETH")
+TRIANGULAR_BRIDGE_PAIRS_42161 = ("ARB/WETH", "GMX/WETH", "PENDLE/WETH", "MAGIC/WETH")
 
 
 def get_dex_router_type(
