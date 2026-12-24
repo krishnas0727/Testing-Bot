@@ -10,7 +10,7 @@ import threading
 from typing import Dict, Any, List, Optional, Tuple
 
 _MARKET_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_MARKET_CACHE_TTL = 0.55
+_MARKET_CACHE_TTL = 2.5
 _IN_MEMORY_PAIR_QUOTES: Dict[Tuple[int, str], Dict[str, Dict[str, Any]]] = {}
 _EVENT_QUOTE_LOCK = threading.Lock()
 _EVENT_EXEC_LOCK = threading.Lock()

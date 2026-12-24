@@ -21,7 +21,7 @@ from dex_contract import (
 )
 
 _BALANCE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_BALANCE_CACHE_TTL = 3.0  # 3 seconds fresh cache TTL to prevent RPC congestion
+_BALANCE_CACHE_TTL = 15.0  # 15 seconds fresh cache TTL to prevent RPC congestion
 _LAST_GOOD_BALANCE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _STALE_BALANCE_TTL = 60.0  # 60 seconds stale fallback TTL on transient RPC errors/timeouts
 _BALANCE_CACHE_LOCK = threading.Lock()

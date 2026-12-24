@@ -683,7 +683,7 @@ let selectedTradeAmount = !isNaN(savedCustomAmt) && savedCustomAmt > 0 ? savedCu
 let latestMarketData = null;
 let liveChart = null;
 const MAX_SPREAD_HISTORY = 60;
-const LIVE_SPREADS_POLL_INTERVAL_MS = 1000;
+const LIVE_SPREADS_POLL_INTERVAL_MS = 3000;
 let _liveSpreadChartMode = "AUTO";
 let _selectedLiveSpreadChartPair = "ARB/USDC";
 let _latestLiveSpreadBestPair = "";
@@ -1758,7 +1758,7 @@ let isFetchingLiveSpreads = false;
 let _pendingForcedLiveSpreadsRefresh = false;
 let _hideIlliquidPools = true;
 let _userMinPoolLiquidityUsd = 5000.0;
-const MARKET_POLL_INTERVAL_MS = 750;
+const MARKET_POLL_INTERVAL_MS = 3000;
 function updateEstNetColumnHeaders(tradeAmt) {
     const numAmt = Number(tradeAmt);
     const amtLabel = (Number.isFinite(numAmt) && numAmt > 0)

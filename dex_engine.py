@@ -326,23 +326,31 @@ def _mask_url_credentials(url: str) -> str:
         return "[REDACTED_URL]"
 
 
-def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Optional[int] = None) -> Any:
+def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Optional[int] = None, prefer_public: bool = False) -> Any:
     """Execute a raw JSON-RPC call against primary or fallback RPC endpoints with HTTP keepalive."""
     cid, chain_info = _resolve_chain_context(chain_id)
     endpoints = []
+    chain_fallbacks = config.PUBLIC_RPC_FALLBACKS.get(cid, [])
+    if prefer_public:
+        for fb in chain_fallbacks:
+            if fb and fb not in endpoints:
+                endpoints.append(fb)
+        for fb in chain_info.get("fallbacks", []) or []:
+            if fb and fb not in endpoints:
+                endpoints.append(fb)
+
     if chain_id is None or cid == getattr(config, "CHAIN_ID", None):
-        if getattr(config, "RPC_URL", ""):
+        if getattr(config, "RPC_URL", "") and config.RPC_URL not in endpoints:
             endpoints.append(config.RPC_URL)
-        elif chain_info.get("rpc_url"):
+        elif chain_info.get("rpc_url") and chain_info["rpc_url"] not in endpoints:
             endpoints.append(chain_info["rpc_url"])
     else:
-        if chain_info.get("rpc_url"):
+        if chain_info.get("rpc_url") and chain_info["rpc_url"] not in endpoints:
             endpoints.append(chain_info["rpc_url"])
         for fb in chain_info.get("fallbacks", []) or []:
             if fb and fb not in endpoints:
                 endpoints.append(fb)
 
-    chain_fallbacks = config.PUBLIC_RPC_FALLBACKS.get(cid, [])
     for fb in chain_fallbacks:
         if fb and fb not in endpoints:
             endpoints.append(fb)
@@ -490,13 +498,18 @@ def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
     return (fallback_wei, gwei)
 
 
-def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Optional[int] = None, timeout_sec: Optional[float] = None) -> str:
-    """Perform a read-only EVM call (eth_call)."""
+def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Optional[int] = None, timeout_sec: Optional[float] = None, prefer_public: bool = True) -> str:
+    """Perform a read-only EVM call (eth_call), preferring public RPCs for read scans with primary fallback."""
     tx = {"to": to_address, "data": calldata}
     try:
-        if timeout_sec is not None:
-            return rpc_call("eth_call", [tx, block], timeout_sec=timeout_sec, chain_id=chain_id) or "0x"
-        return rpc_call("eth_call", [tx, block], chain_id=chain_id) or "0x"
+        try:
+            if timeout_sec is not None:
+                return rpc_call("eth_call", [tx, block], timeout_sec=timeout_sec, chain_id=chain_id, prefer_public=prefer_public) or "0x"
+            return rpc_call("eth_call", [tx, block], chain_id=chain_id, prefer_public=prefer_public) or "0x"
+        except TypeError:
+            if timeout_sec is not None:
+                return rpc_call("eth_call", [tx, block], timeout_sec=timeout_sec, chain_id=chain_id) or "0x"
+            return rpc_call("eth_call", [tx, block], chain_id=chain_id) or "0x"
     except Exception:
         return "0x"
 
@@ -2900,7 +2913,7 @@ class ArbitrumSwapStreamListener:
         pool_map: Optional[Dict[str, Dict[str, Any]]] = None,
         base_backoff_sec: float = 0.5,
         max_backoff_sec: float = 30.0,
-        http_poll_interval_sec: float = 0.5,
+        http_poll_interval_sec: float = 3.0,
         http_fallback_fetch_fn: Optional[Callable[[int, List[str]], List[Dict[str, Any]]]] = None,
         on_http_fallback_poll: Optional[Callable[[], Any]] = None,
         ws_connect_fn: Optional[Callable[..., Any]] = None,

@@ -4606,7 +4606,7 @@ _LIVE_SPREADS_PAIRS = (
 )
 _LIVE_SPREADS_CACHE: Dict[Tuple[int, float, int], Dict[str, Any]] = {}
 _LIVE_SPREADS_CACHE_LOCK = threading.Lock()
-_LIVE_SPREADS_CACHE_TTL_SEC = 0.9
+_LIVE_SPREADS_CACHE_TTL_SEC = 3.0
 _LIVE_SPREADS_INFLIGHT_LOCK = threading.Lock()
 _LIVE_SPREADS_INFLIGHT_KEYS: Dict[Tuple[int, float, int], threading.Lock] = {}
 
@@ -5103,7 +5103,7 @@ _stop_spread_collector_event = threading.Event()
 def start_background_quote_refresher(
     chain_id: int = 42161,
     trade_amount: float = 5.0,
-    interval_sec: float = 2.0,
+    interval_sec: float = 4.0,
 ) -> bool:
     """Run RPC/Multicall3 quote fetching asynchronously so it never blocks the 1-second SQLite logger."""
     global _quote_refresh_thread
@@ -5187,8 +5187,7 @@ def start_background_ws_listener() -> bool:
                 return True
 
             def _on_ws_swap(ev: Dict[str, Any]) -> None:
-                with _LIVE_SPREADS_CACHE_LOCK:
-                    _LIVE_SPREADS_CACHE.clear()
+                _wake_auto_trader_event.set()
                 try:
                     arbitrage.trigger_event_driven_arbitrage_check(ev, auto_execute=False)
                 except Exception:
