@@ -1055,8 +1055,49 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 best = exec_cand
                 np = float(best.get("net_profit_usdt", 0.0))
 
+            if user_mode in ("LIVE", "TESTNET") and wb_auto and wb_auto.get("is_connected"):
+                from arbitrage import get_quote_token_balance
+                best_q_tok = _resolve_active_quote_token(best.get("token_pair") or symbol_str)
+                if get_quote_token_balance(wb_auto, best_q_tok) < min_trade_req:
+                    funded_cand = next(
+                        (
+                            opp for opp in (market.get("opportunities") or [])
+                            if opp.get("is_profitable")
+                            and not opp.get("is_illiquid")
+                            and opp.get("execution_status") != "QUOTE_ONLY"
+                            and get_quote_token_balance(wb_auto, _resolve_active_quote_token(opp.get("token_pair") or "")) >= min_trade_req
+                        ),
+                        None,
+                    )
+                    if not funded_cand:
+                        _set_auto_trader_status(
+                            uid,
+                            f"AUTO-TRADING - SCANNING POOLS (NO PROFITABLE FUNDED SPREAD)",
+                            "BELOW_MIN_PROFIT_THRESHOLD",
+                            f"Waiting for funded {('USDT' if float(wb_auto.get('usdt', 0.0)) >= min_trade_req else 'stable')} spread (0 {best_q_tok} in wallet)",
+                            effective_trade_amount=effective_amt,
+                            wallet_stable_balance=wallet_stable_bal,
+                            wallet_eth_balance=wallet_eth_bal,
+                            min_profit_threshold=min_prof_req,
+                            best_net_profit_usdt=0.0,
+                        )
+                        skipped.append((uid, "UNFUNDED_QUOTE_TOKEN_STANDBY"))
+                        continue
+                    market = {**market, "best_route": funded_cand, **{k: funded_cand[k] for k in ("buy_dex", "sell_dex", "token_pair", "net_profit_usdt", "amount_in") if k in funded_cand}}
+                    best = funded_cand
+                    np = float(best.get("net_profit_usdt", 0.0))
+
             route_name = f"{best.get('buy_dex', 'Uniswap_V2')} -> {best.get('sell_dex', 'SushiSwap_V2')}"
             amt = float(effective_amt or best.get("amount_in", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0)))
+            if user_mode in ("LIVE", "TESTNET") and wb_auto and wb_auto.get("is_connected"):
+                from arbitrage import get_quote_token_balance
+                q_tok_bal = get_quote_token_balance(wb_auto, _resolve_active_quote_token(best.get("token_pair") or symbol_str))
+                if q_tok_bal >= min_trade_req:
+                    amt = calculate_dynamic_trade_amount(
+                        q_tok_bal,
+                        requested_amount=req_amt_f,
+                        max_trade_amount=max_cap,
+                    )
             min_prof_req = compute_required_net_profit_usdt(
                 amt,
                 user_settings=user_settings,

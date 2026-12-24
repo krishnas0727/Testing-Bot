@@ -588,7 +588,7 @@ EMERGENCY_STOP = os.getenv("EMERGENCY_STOP", "true").lower() != "false"
 
 DEFAULT_TRADE_AMOUNT = float(os.getenv("DEFAULT_TRADE_AMOUNT", "5.0"))
 MIN_TRADE_AMOUNT = float(os.getenv("MIN_TRADE_AMOUNT", "0.0001"))
-MAX_TRADE_AMOUNT = float(os.getenv("MAX_TRADE_AMOUNT", "20.0"))   # FIXED: was 5000
+MAX_TRADE_AMOUNT = float(os.getenv("MAX_TRADE_AMOUNT", "50.0"))
 
 
 # ============================================================
