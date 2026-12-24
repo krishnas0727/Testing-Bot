@@ -466,24 +466,39 @@ def check_stablecoin_wallet_readiness(
         return {"ok": False, "reason": "WETH wallet funding is disabled; use USDC or USDT."}
     bal = get_wallet_balances(wallet_address=owner or None, chain_id=active_cid, force_refresh=False)
     eth_bal = float(bal.get("eth", 0.0))
-    stable_bal = float(bal.get("usdc", 0.0) if str(quote_sym).upper() == "USDC" else bal.get("usdt", 0.0))
-    allowance = check_token_allowance(owner, spender, token_sym=str(quote_sym).upper(), chain_id=active_cid) if (owner and spender) else 0.0
+    usdc_bal = float(bal.get("native_usdc") if bal.get("native_usdc") is not None else bal.get("usdc", 0.0) or 0.0)
+    usdt_bal = float(bal.get("usdt", 0.0) or 0.0)
+    req_sym = str(quote_sym).upper()
+    if req_sym == "USDC" and usdc_bal >= max(0.0, float(required_amount)):
+        active_sym, stable_bal = "USDC", usdc_bal
+    elif req_sym == "USDT" and usdt_bal >= max(0.0, float(required_amount)):
+        active_sym, stable_bal = "USDT", usdt_bal
+    elif usdc_bal >= usdt_bal and usdc_bal > 0.0:
+        active_sym, stable_bal = "USDC", usdc_bal
+    elif usdt_bal > 0.0:
+        active_sym, stable_bal = "USDT", usdt_bal
+    else:
+        active_sym = req_sym if req_sym in ("USDC", "USDT") else "USDC"
+        stable_bal = usdc_bal if active_sym == "USDC" else usdt_bal
+    allowance = check_token_allowance(owner, spender, token_sym=active_sym, chain_id=active_cid) if (owner and spender) else 0.0
 
     problems: List[str] = []
     if eth_bal < min_gas_eth:
         problems.append(f"Native ETH gas balance {eth_bal:.6f} is below required {min_gas_eth:.4f} ETH.")
-    if stable_bal < max(0.0, float(required_amount)):
-        problems.append(f"Insufficient {quote_sym}: has {stable_bal:.4f}, need {float(required_amount):.4f}.")
+    if usdc_bal < max(0.0, float(required_amount)) and usdt_bal < max(0.0, float(required_amount)):
+        problems.append(f"Insufficient USDC ({usdc_bal:.4f}) or USDT ({usdt_bal:.4f}); need {float(required_amount):.4f}.")
     if spender and allowance <= 0.0:
-        problems.append(f"{quote_sym} allowance to contract/router is 0.")
+        problems.append(f"{active_sym} allowance to contract/router is 0.")
 
     return {
         "ok": len(problems) == 0,
         "problems": problems,
         "eth_balance": eth_bal,
         "min_gas_eth": min_gas_eth,
-        "quote_symbol": str(quote_sym).upper(),
+        "quote_symbol": active_sym,
         "quote_balance": stable_bal,
+        "usdc_balance": usdc_bal,
+        "usdt_balance": usdt_bal,
         "quote_allowance": allowance,
         "weth_balance": float(bal.get("weth", 0.0)),
         "requires_weth_balance": False,

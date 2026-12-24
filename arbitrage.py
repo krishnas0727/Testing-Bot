@@ -2031,6 +2031,27 @@ def _calculate_net_profit(
     }
 
 
+def resolve_funded_stablecoin_balance(
+    wb: Optional[Dict[str, Any]],
+    preferred_quote_sym: str = "USDC",
+) -> Tuple[str, float, float, float]:
+    """Inspect both native USDC and USDT balances and return (funded_sym, funded_bal, usdc_bal, usdt_bal)."""
+    data = wb if isinstance(wb, dict) else {}
+    usdc_bal = float(data.get("native_usdc") if data.get("native_usdc") is not None else data.get("usdc", 0.0) or 0.0)
+    usdt_bal = float(data.get("usdt", 0.0) or 0.0)
+    pref = str(preferred_quote_sym or "USDC").strip().upper()
+    if pref == "USDC" and usdc_bal > 0.0:
+        return ("USDC", usdc_bal, usdc_bal, usdt_bal)
+    if pref == "USDT" and usdt_bal > 0.0:
+        return ("USDT", usdt_bal, usdc_bal, usdt_bal)
+    if usdc_bal >= usdt_bal and usdc_bal > 0.0:
+        return ("USDC", usdc_bal, usdc_bal, usdt_bal)
+    if usdt_bal > 0.0:
+        return ("USDT", usdt_bal, usdc_bal, usdt_bal)
+    fallback_total = float(data.get("total_stable_usdt", 0.0) or 0.0)
+    return (pref if pref in ("USDC", "USDT") else "USDC", fallback_total, usdc_bal, usdt_bal)
+
+
 def probe_optimal_trade_size_quoterv2(
     buy_dex: str,
     sell_dex: str,
@@ -2253,7 +2274,10 @@ def execute_real_trade(
         from wallet_manager import get_wallet_balances
         user_wallet_addr = str(user_settings.get("wallet_address") or "").strip()
         wb = get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=active_cid, user_id=user_id)
-        stable_bal = float(wb.get("total_stable_usdt", 0.0))
+        pref_q = symbol_str.split("/")[1].strip().upper() if "/" in symbol_str else "USDC"
+        funded_sym, funded_stable_bal, usdc_bal, usdt_bal = resolve_funded_stablecoin_balance(wb, preferred_quote_sym=pref_q)
+        total_stable_bal = float(wb.get("total_stable_usdt", 0.0) or 0.0)
+        stable_bal = max(funded_stable_bal, total_stable_bal) if (usdc_bal <= 0.0 and usdt_bal <= 0.0) else funded_stable_bal
         eth_bal = float(wb.get("eth", 0.0))
         addr = wb.get("wallet_address", "")
         short_addr = f"{addr[:6]}...{addr[-4:]}" if len(addr) >= 10 else addr
@@ -2261,10 +2285,10 @@ def execute_real_trade(
         if not wb.get("is_connected") or not addr:
             return _skip("INSUFFICIENT BALANCE: No Web3 wallet connected. Connect your funded wallet to trade.")
 
-        if stable_bal <= 0.0 or stable_bal < min_trade_req:
+        if (usdc_bal < min_trade_req and usdt_bal < min_trade_req) and total_stable_bal < min_trade_req:
             return _skip(
-                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${stable_bal:.4f} USDC/USDT "
-                f"(Need at least ${min_trade_req:.4f} USDT/USDC). Transaction aborted."
+                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${usdc_bal:.4f} USDC and ${usdt_bal:.4f} USDT "
+                f"(Need at least ${min_trade_req:.4f} USDC or USDT). Transaction aborted."
             )
 
         if eth_bal < 0.0001:
@@ -2277,9 +2301,9 @@ def execute_real_trade(
         if not is_manual and req_val > effective_max_trade:
             req_val = effective_max_trade
         if req_val < min_trade_req:
-            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} USDT is below minimum (${min_trade_req:.6f} USDT).")
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} {funded_sym} is below minimum (${min_trade_req:.6f} {funded_sym}).")
         if is_manual and req_val > effective_max_trade:
-            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} USDT exceeds maximum allowed (${effective_max_trade:.4f} USDT).")
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} {funded_sym} exceeds maximum allowed (${effective_max_trade:.4f} {funded_sym}).")
 
         trade_amt = calculate_dynamic_trade_amount(
             stable_bal,
@@ -2289,8 +2313,8 @@ def execute_real_trade(
 
         if trade_amt <= 0.0 or stable_bal < trade_amt:
             return _skip(
-                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${stable_bal:.4f} USDC/USDT "
-                f"(Need at least ${min_trade_req:.4f} USDT/USDC). Transaction aborted."
+                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${usdc_bal:.4f} USDC and ${usdt_bal:.4f} USDT "
+                f"(Need at least ${min_trade_req:.4f} USDC or USDT). Transaction aborted."
             )
     else:
         req_val = float(custom_amount if custom_amount is not None else route.get("amount_in", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
