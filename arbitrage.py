@@ -321,20 +321,6 @@ def calculate_two_leg_dex_fees_usd(
     }
 
 
-def get_quote_token_balance(wb: Optional[Dict[str, Any]], quote_sym: str) -> float:
-    """Return balance for the specific quote token (USDT vs USDC), falling back to total_stable_usdt when per-token keys are absent."""
-    if not isinstance(wb, dict):
-        return 0.0
-    q_up = str(quote_sym or "").strip().upper()
-    has_per_token_keys = ("usdt" in wb) or ("usdc" in wb) or ("native_usdc" in wb)
-    if has_per_token_keys:
-        if q_up == "USDT":
-            return float(wb.get("usdt") or 0.0)
-        if q_up == "USDC":
-            return float(wb.get("usdc") or wb.get("native_usdc") or 0.0)
-    return float(wb.get("total_stable_usdt") or 0.0)
-
-
 def calculate_dynamic_trade_amount(
     available_balance: float,
     requested_amount: Optional[float] = None,
@@ -2162,8 +2148,7 @@ def execute_real_trade(
         from wallet_manager import get_wallet_balances
         user_wallet_addr = str(user_settings.get("wallet_address") or "").strip()
         wb = get_wallet_balances(wallet_address=user_wallet_addr or None, chain_id=active_cid, user_id=user_id)
-        quote_sym_trade = symbol_str.split("/")[1].strip().upper() if "/" in symbol_str else "USDT"
-        stable_bal = get_quote_token_balance(wb, quote_sym_trade)
+        stable_bal = float(wb.get("total_stable_usdt", 0.0))
         eth_bal = float(wb.get("eth", 0.0))
         addr = wb.get("wallet_address", "")
         short_addr = f"{addr[:6]}...{addr[-4:]}" if len(addr) >= 10 else addr
@@ -2173,8 +2158,8 @@ def execute_real_trade(
 
         if stable_bal <= 0.0 or stable_bal < min_trade_req:
             return _skip(
-                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${stable_bal:.4f} {quote_sym_trade} "
-                f"(Need at least ${min_trade_req:.4f} {quote_sym_trade}). Transaction aborted."
+                f"INSUFFICIENT BALANCE: Wallet {short_addr} has ${stable_bal:.4f} USDC/USDT "
+                f"(Need at least ${min_trade_req:.4f} USDT/USDC). Transaction aborted."
             )
 
         if eth_bal < 0.0001:
