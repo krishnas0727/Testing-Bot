@@ -4606,7 +4606,7 @@ _LIVE_SPREADS_PAIRS = (
 )
 _LIVE_SPREADS_CACHE: Dict[Tuple[int, float, int], Dict[str, Any]] = {}
 _LIVE_SPREADS_CACHE_LOCK = threading.Lock()
-_LIVE_SPREADS_CACHE_TTL_SEC = 2.0
+_LIVE_SPREADS_CACHE_TTL_SEC = 0.9
 _LIVE_SPREADS_INFLIGHT_LOCK = threading.Lock()
 _LIVE_SPREADS_INFLIGHT_KEYS: Dict[Tuple[int, float, int], threading.Lock] = {}
 
@@ -5259,6 +5259,7 @@ def live_spreads_api():
                 "cached": False,
                 "ttl_seconds": _LIVE_SPREADS_CACHE_TTL_SEC,
                 "updated_at": utc_now_iso(),
+                "updated_at_ist": database._format_ist_timestamp() if hasattr(database, "_format_ist_timestamp") else utc_now_iso(),
                 "timestamp": now_ts_ms,
                 "rows": rows,
             }
@@ -5314,9 +5315,12 @@ def spread_logs_api():
             min_net=min_net_val,
         )
         today_cnt = int(res.get("today_count", 0))
+        sl_uid = _resolve_optional_user_id()
+        sl_cfg = load_all_bot_settings(user_id=sl_uid) if sl_uid else {}
         return jsonify({
             "success": True,
             **res,
+            "trade_amount": float((sl_cfg or {}).get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))),
             "today_label": f"{today_cnt:,} / {res['max_rows']:,} (1 log/sec)",
             "capacity_label": f"{today_cnt:,} / {res['max_rows']:,} (1 log/sec)",
             "total_permanent_records": res["total_count"],

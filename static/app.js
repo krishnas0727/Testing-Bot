@@ -1753,11 +1753,23 @@ let _multiPairPollingTimer = null;
 let _liveSpreadsPollingTimer = null;
 let _liveSpreadsAgeTimer = null;
 let _liveSpreadsLastUpdatedMs = 0;
+let _liveSpreadsUpdatedIst = "";
 let isFetchingLiveSpreads = false;
 let _pendingForcedLiveSpreadsRefresh = false;
 let _hideIlliquidPools = true;
 let _userMinPoolLiquidityUsd = 5000.0;
 const MARKET_POLL_INTERVAL_MS = 750;
+function updateEstNetColumnHeaders(tradeAmt) {
+    const numAmt = Number(tradeAmt);
+    const amtLabel = (Number.isFinite(numAmt) && numAmt > 0)
+        ? (Math.abs(numAmt - Math.round(numAmt)) < 1e-6 ? `$${Math.round(numAmt)}` : `$${numAmt.toFixed(2)}`)
+        : "$5";
+    const text = `Est. Net (${amtLabel})`;
+    const dashHdr = document.getElementById("liveSpreadsNetColHeader");
+    if (dashHdr && dashHdr.innerText !== text) dashHdr.innerText = text;
+    const logsHdr = document.getElementById("spreadLogsNetColHeader");
+    if (logsHdr && logsHdr.innerText !== text) logsHdr.innerText = text;
+}
 function toggleHideIlliquidPools(checked) {
     _hideIlliquidPools = Boolean(checked);
     safeStorage.setItem("hideIlliquidPools", _hideIlliquidPools ? "1" : "0");
@@ -1771,7 +1783,7 @@ function updateLiveSpreadsAgeLabel() {
         return;
     }
     const secs = Math.max(0, Math.floor((Date.now() - _liveSpreadsLastUpdatedMs) / 1000));
-    el.innerText = `Updated ${secs}s ago`;
+    el.innerText = _liveSpreadsUpdatedIst ? `Updated ${_liveSpreadsUpdatedIst} (${secs}s ago)` : `Updated ${secs}s ago`;
 }
 function renderLiveSpreadsTable() {
     const tbody = document.getElementById("liveSpreadsTableBody");
@@ -1952,7 +1964,13 @@ async function fetchLiveSpreads(force = false) {
             return;
         }
         _liveSpreadsLastUpdatedMs = Date.now();
+        const rawIst = String(data.updated_at_ist || "").trim();
+        const istTimeMatch = rawIst.match(/(\d{2}:\d{2}:\d{2})/);
+        _liveSpreadsUpdatedIst = istTimeMatch
+            ? `${istTimeMatch[1]} IST`
+            : ((typeof AppTime !== "undefined" && AppTime.formatTimeIST) ? `${AppTime.formatTimeIST()} IST` : "");
         updateLiveSpreadsAgeLabel();
+        updateEstNetColumnHeaders(data.trade_amount !== undefined ? data.trade_amount : selectedTradeAmount);
         _latestLiveSpreadsRows = data.rows;
         if (data.live_min_net_profit_usdt !== undefined && Number(data.live_min_net_profit_usdt) > 0) {
             _latestLiveMinProfitUsdt = Number(data.live_min_net_profit_usdt);
@@ -2298,6 +2316,7 @@ function renderSpreadLogsSummaryAndRows(data) {
     if (totalPermEl) {
         totalPermEl.innerText = totalCount.toLocaleString("en-US");
     }
+    updateEstNetColumnHeaders(data.trade_amount !== undefined ? data.trade_amount : selectedTradeAmount);
 
     const rawLogs = Array.isArray(data.logs) ? data.logs : [];
     let bestLoadedIdx = -1;
@@ -6701,9 +6720,9 @@ function updateWalletUIDisconnected() {
     }
 
     setText("balETH", "0.0000 ETH");
-    setText("balETHusd", "≈ $0.00 USDT");
+    setText("balETHusd", "≈ $0.00 USD");
     setText("balWETH", "0.0000 WETH");
-    setText("balWETHusd", "≈ $0.00 USDT");
+    setText("balWETHusd", "≈ $0.00 USD");
     setText("balUSDT", "$0.00 USDT");
     setText("balUSDC", "$0.00 USDC");
     setText("kpiBalance", "$0.00");

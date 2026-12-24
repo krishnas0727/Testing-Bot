@@ -142,7 +142,7 @@
                     <span class="slider"></span>
                 </label>
                 <span id="headerAutoTradeBadge" class="badge badge-red" style="width:72px; min-width:72px; max-width:72px; text-align:center; display:inline-block; box-sizing:border-box;">STANDBY</span>
-                <span id="headerAutoTradeReason" class="auto-trade-reason" style="display:none; font-size:10px; font-family:var(--font-mono); color:#94a3b8; max-width:190px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; border-left:1px solid #334155; padding-left:6px;" title=""></span>
+                <span id="headerAutoTradeReason" class="auto-trade-reason" style="display:none; font-size:10px; font-family:var(--font-mono); color:#94a3b8; white-space:nowrap; border-left:1px solid #334155; padding-left:6px;" title=""></span>
             </div>
             <div class="toggle-pill" title="Backend Multicall3 scan latency and API round-trip speed">
                 <span class="toggle-label">Speed</span>
@@ -315,7 +315,7 @@
                             <th class="num" title="Buy Price / Sell Price">Buy / Sell Price</th>
                             <th class="num">Current Spread %</th>
                             <th class="num">Required Spread %</th>
-                            <th class="num">Est. Net ($5)</th>
+                            <th class="num" id="liveSpreadsNetColHeader">Est. Net ($5)</th>
                             <th class="num">Status</th>
                         </tr>
                     </thead>
@@ -462,7 +462,7 @@
                         <span style="font-size:10px; font-weight:800; color:#00f2fe; background:rgba(0,242,254,0.2); padding:2px 6px; border-radius:4px; font-family:var(--font-mono);">WETH</span>
                     </div>
                     <h3 id="balWETH">0.0000 WETH</h3>
-                    <small id="balWETHusd" style="color:var(--text-muted);">≈ $0.00 USDT</small>
+                    <small id="balWETHusd" style="color:var(--text-muted);">≈ $0.00 USD</small>
                 </div>
                 <div class="dex-wallet-item" style="border-left:3px solid #a855f7;">
                     <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -470,7 +470,7 @@
                         <span id="balETHBadge" style="font-size:10px; font-weight:800; color:#c084fc; background:rgba(168,85,247,0.2); padding:2px 6px; border-radius:4px; font-family:var(--font-mono);">ETH</span>
                     </div>
                     <h3 id="balETH">0.0000 ETH</h3>
-                    <small id="balETHusd" style="color:var(--text-muted);">≈ $0.00 USDT</small>
+                    <small id="balETHusd" style="color:var(--text-muted);">≈ $0.00 USD</small>
                 </div>
             </div>
 
@@ -669,7 +669,7 @@
                             </div>
                             <div class="plan-item-row">
                                 <span style="color:var(--text-muted);">Trade Amount:</span>
-                                <strong id="arbAmountIn">$10.00 USDT</strong>
+                                <strong id="arbAmountIn">$5.00 USD</strong>
                             </div>
                             <div class="plan-item-row">
                                 <span style="color:var(--text-muted);">Expected Output:</span>
@@ -863,7 +863,7 @@
                             <th class="num">Sell Price</th>
                             <th class="num">Max Spread %</th>
                             <th class="num">Required Spread %</th>
-                            <th class="num">Est. Net ($5)</th>
+                            <th class="num" id="spreadLogsNetColHeader">Est. Net ($5)</th>
                         </tr>
                     </thead>
                     <tbody id="spreadLogsTableBody">
@@ -1358,6 +1358,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.34"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.35"></script>
 </body>
 </html>
