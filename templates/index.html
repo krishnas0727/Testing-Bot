@@ -434,8 +434,9 @@
                     <button id="btnPortfolioConnect" class="btn btn-secondary" style="width:96px; min-width:96px; max-width:96px; justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box;" onclick="connectMetaMask()">
                         🦊 Connect
                     </button>
-                    <button id="btnPreApproveTokens" class="btn btn-secondary" style="justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box;" onclick="preApproveTokens()" title="Pre-approve tokens on active contract/routers for 1-click execution">
-                        🔓 Approve Tokens
+                    <span id="wethAllowanceBadge" class="badge badge-red" style="font-size:10px; padding:5px 10px;">Approval Required</span>
+                    <button id="btnPreApproveTokens" class="btn btn-secondary" style="justify-content:center; padding:4px 10px; font-size:11px; display:inline-flex; align-items:center; gap:4px; box-sizing:border-box; border-color:rgba(239,68,68,0.55); color:#ef4444;" onclick="preApproveTokens()" title="Approve active token spending on DexArbitrage contract">
+                        Approve Tokens
                     </button>
                 </div>
             </div>
@@ -480,7 +481,6 @@
                     <span style="font-size:11px; font-weight:700; color:#e2e8f0; text-transform:uppercase; letter-spacing:0.4px;">ETH &harr; WETH (Optional)</span>
                     <span style="font-size:11px; font-family:var(--font-mono); color:#c084fc; background:rgba(168,85,247,0.12); padding:3px 8px; border-radius:4px;">ETH: <strong id="wrapCardEthBal">0.0000 ETH</strong></span>
                     <span style="font-size:11px; font-family:var(--font-mono); color:#00f2fe; background:rgba(0,242,254,0.12); padding:3px 8px; border-radius:4px;">WETH: <strong id="wrapCardWethBal">0.0000 WETH</strong></span>
-                    <span id="wethAllowanceBadge" class="badge badge-blue" style="font-size:10px;">WETH Optional (0 WETH OK)</span>
                 </div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                     <div style="display:flex; align-items:center; gap:6px;">
@@ -489,7 +489,6 @@
                     </div>
                     <button type="button" id="btnWrapEth" class="btn btn-secondary" onclick="wrapEthToWeth()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(0,242,254,0.45); color:#00f2fe;">Wrap ETH &rarr; WETH</button>
                     <button type="button" id="btnUnwrapWeth" class="btn btn-secondary" onclick="unwrapWethToEth()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(168,85,247,0.45); color:#c084fc;">Unwrap WETH &rarr; ETH</button>
-                    <button type="button" id="btnApproveWeth" class="btn btn-secondary" onclick="approveWethForContract()" style="padding:5px 10px; font-size:11px; font-weight:700; border-color:rgba(34,197,94,0.45); color:#22c55e;">Approve WETH</button>
                 </div>
             </div>
         </div>
@@ -1320,6 +1319,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.39"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.40"></script>
 </body>
 </html>

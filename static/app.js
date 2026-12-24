@@ -4824,7 +4824,7 @@ async function armLiveTrading() {
         });
         const json = await res.json();
         if (json.success && json.live_trading_armed) {
-            showToast("LIVE TRADING ARMED: Real transactions are now enabled.", "warning");
+            showToast("Live trading armed.", "info");
             updateLiveArmedUI(true);
             if (typeof loadSettings === "function") loadSettings();
         } else {
@@ -5628,24 +5628,43 @@ async function resolveActiveArbitrageContract(chainId) {
 
 async function refreshWethAllowanceBadge(chainId) {
     const badge = document.getElementById("wethAllowanceBadge");
-    if (!badge) return;
+    const btn = document.getElementById("btnPreApproveTokens");
+    const _setApprovalState = (isApproved, labelText, btnText) => {
+        if (badge) {
+            badge.innerText = labelText;
+            badge.className = isApproved ? "badge badge-green" : "badge badge-red";
+        }
+        if (btn) {
+            btn.innerText = btnText || (isApproved ? "Tokens Approved" : "Approve Tokens");
+            btn.style.borderColor = isApproved ? "rgba(34,197,94,0.5)" : "rgba(239,68,68,0.55)";
+            btn.style.color = isApproved ? "#22c55e" : "#ef4444";
+            btn.style.background = isApproved ? "rgba(34,197,94,0.1)" : "rgba(239,68,68,0.1)";
+        }
+    };
+    if (!badge && !btn) return;
     const targetCid = Number(chainId || currentSelectedChainId);
     if (!metamaskAccount) {
-        badge.innerText = "Allowance: Connect Wallet";
-        badge.className = "badge badge-yellow";
+        if (badge) {
+            badge.innerText = "Allowance: Connect Wallet";
+            badge.className = "badge badge-yellow";
+        }
+        if (btn) {
+            btn.innerText = "Approve Tokens";
+            btn.style.borderColor = "";
+            btn.style.color = "";
+            btn.style.background = "";
+        }
         return;
     }
     const provider = getMetaMaskProvider();
     const wethAddr = resolveChainWethAddress(targetCid);
     const arbAddr = await resolveActiveArbitrageContract(targetCid);
     if (!provider || !wethAddr) {
-        badge.innerText = "WETH N/A";
-        badge.className = "badge badge-yellow";
+        _setApprovalState(false, "Network N/A", "Approve Tokens");
         return;
     }
     if (!arbAddr || !arbAddr.startsWith("0x") || arbAddr.length !== 42 || /^0x0+$/.test(arbAddr)) {
-        badge.innerText = "Contract Unset";
-        badge.className = "badge badge-yellow";
+        _setApprovalState(false, "Contract Unset", "Approve Tokens");
         return;
     }
     try {
@@ -5671,25 +5690,15 @@ async function refreshWethAllowanceBadge(chainId) {
             _readAllowance(usdcAddr),
             _readAllowance(usdtAddr),
         ]);
-        const hasStableFunding = (Number(clientWalletBalances.usdc || 0) > 0 || Number(clientWalletBalances.usdt || 0) > 0);
         const hasStableApproved = (usdcAllowance > 0n || usdtAllowance > 0n);
 
-        if (hasStableFunding && hasStableApproved) {
-            badge.innerText = "USDC/USDT Approved (0 WETH OK)";
-            badge.className = "badge badge-green";
-        } else if (wethAllowance > 0n) {
-            badge.innerText = "WETH Approved";
-            badge.className = "badge badge-green";
-        } else if (Number(clientWalletBalances.weth || 0) <= 0) {
-            badge.innerText = hasStableFunding ? "WETH Optional (Use USDC/USDT)" : "WETH Optional (0 WETH)";
-            badge.className = "badge badge-blue";
+        if (hasStableApproved || wethAllowance > 0n) {
+            _setApprovalState(true, "Tokens Approved", "Tokens Approved");
         } else {
-            badge.innerText = "WETH Optional (Unapproved)";
-            badge.className = "badge badge-yellow";
+            _setApprovalState(false, "Approval Required", "Approve Tokens");
         }
     } catch (e) {
-        badge.innerText = "Allowance: --";
-        badge.className = "badge badge-yellow";
+        _setApprovalState(false, "Approval Required", "Approve Tokens");
     }
 }
 
@@ -5801,57 +5810,6 @@ async function unwrapWethToEth() {
     }
 }
 
-async function approveWethForContract() {
-    const provider = getMetaMaskProvider();
-    if (!provider) {
-        showMetaMaskModal();
-        return;
-    }
-    if (!metamaskAccount) {
-        showToast("Connect MetaMask before approving WETH.", "warning");
-        await connectMetaMask();
-        return;
-    }
-    try {
-        const chainIdHex = metamaskChainId || (await provider.request({ method: "eth_chainId" }));
-        const chainIdNum = parseInt(chainIdHex, 16);
-        const targetChainId = Number(currentSelectedChainId);
-        if (chainIdNum !== targetChainId) {
-            await requestSwitchNetwork(targetChainId);
-            return;
-        }
-        const wethAddr = resolveChainWethAddress(targetChainId);
-        const arbContractAddr = await resolveActiveArbitrageContract(targetChainId);
-        if (!wethAddr) {
-            showToast(`WETH address missing for Chain ID ${targetChainId}.`, "error");
-            return;
-        }
-        if (!arbContractAddr || !arbContractAddr.startsWith("0x") || arbContractAddr.length !== 42 || /^0x0+$/.test(arbContractAddr)) {
-            showToast("Configure your DexArbitrage contract address before approving WETH.", "warning");
-            return;
-        }
-        const activeSigner = await getOrRefreshSigner(targetChainId);
-        const wethContract = new ethers.Contract(wethAddr, CLIENT_WETH_ABI, activeSigner);
-        showToast("Confirm WETH approval for DexArbitrage in MetaMask...", "info");
-        const tx = await wethContract.approve(arbContractAddr, ethers.MaxUint256);
-        showToast(`WETH approval submitted (${tx.hash.slice(0, 10)}...). Waiting confirmation...`, "info");
-        await tx.wait(1);
-        const badge = document.getElementById("wethAllowanceBadge");
-        if (badge) {
-            badge.innerText = "WETH Approved";
-            badge.className = "badge badge-green";
-        }
-        showToast("WETH approved for DexArbitrage contract!", "success");
-        await refreshWethAllowanceBadge(targetChainId);
-    } catch (err) {
-        if (err.code === "ACTION_REJECTED" || err.code === 4001) {
-            showToast("WETH approval rejected in MetaMask.", "warning");
-        } else {
-            showToast(`WETH approval error: ${err.message || err}`, "error");
-        }
-    }
-}
-
 const CLIENT_ROUTER_V2_ABI = [
     "function swapExactTokensForTokens(uint amountIn, uint amountOutMin, address[] calldata path, address to, uint deadline) returns (uint[] memory amounts)",
     "function swapExactETHForTokens(uint amountOutMin, address[] calldata path, address to, uint deadline) payable returns (uint[] memory amounts)",
@@ -5931,14 +5889,18 @@ async function preApproveTokens() {
         let tokenObj = tokens.USDC || tokens.USDT;
         const activePair = (currentPairMode === "manual" ? currentSelectedSymbol : "") || latestMarketData?.symbol || "";
         const activeQuote = activePair.includes("/") ? activePair.split("/")[1] : "";
-        if (activeQuote === "USDT" && tokens.USDT) {
+        const usdcBalAppr = Number(clientWalletBalances.usdc || 0);
+        const usdtBalAppr = Number(clientWalletBalances.usdt || 0);
+        if (activeQuote === "USDT" && tokens.USDT && usdtBalAppr > 0) {
             tokenObj = tokens.USDT;
-        } else if (activeQuote === "USDC" && tokens.USDC) {
+        } else if (activeQuote === "USDC" && tokens.USDC && usdcBalAppr > 0) {
             tokenObj = tokens.USDC;
+        } else if (usdcBalAppr > 0 && tokens.USDC && usdcBalAppr >= usdtBalAppr) {
+            tokenObj = tokens.USDC;
+        } else if (usdtBalAppr > 0 && tokens.USDT) {
+            tokenObj = tokens.USDT;
         } else if (chainIdNum === 11155111) {
             tokenObj = tokens.USDT || tokens.USDC;
-        } else if ((clientWalletBalances.usdt || 0) > (clientWalletBalances.usdc || 0) && tokens.USDT) {
-            tokenObj = tokens.USDT;
         }
         if (!tokenObj) {
             showToast("No stablecoin found to approve.", "error");
@@ -5947,22 +5909,28 @@ async function preApproveTokens() {
 
         const routerName = currentSelectedRoute?.buy_dex || latestMarketData?.best_route?.buy_dex || "Uniswap_V2";
         const routerAddress = routers[routerName] || routers.Uniswap_V2 || Object.values(routers)[0];
+        const arbContractAddr = await resolveActiveArbitrageContract(chainIdNum);
+        const spenderAddress = (arbContractAddr && arbContractAddr.startsWith("0x") && arbContractAddr.length === 42 && !/^0x0+$/.test(arbContractAddr))
+            ? arbContractAddr
+            : routerAddress;
         const activeSigner = await getOrRefreshSigner(chainIdNum);
         const tokenContract = new ethers.Contract(tokenObj.address, CLIENT_ERC20_ABI, activeSigner);
 
-        showToast(`Checking allowance for ${tokenObj.symbol || 'USDC'} on DEX Router...`, "info");
-        const currentAllowance = await tokenContract.allowance(metamaskAccount, routerAddress);
+        showToast(`Checking allowance for ${tokenObj.symbol || 'USDC'}...`, "info");
+        const currentAllowance = await tokenContract.allowance(metamaskAccount, spenderAddress);
 
         if (currentAllowance > ethers.parseUnits("1000", tokenObj.decimals)) {
-            showToast(`Tokens already approved! Router has unlimited allowance.`, "success");
+            showToast(`${tokenObj.symbol || 'Token'} already approved!`, "success");
+            await refreshWethAllowanceBadge(chainIdNum);
             return;
         }
 
-        showToast("Please confirm Token Approval in MetaMask...", "info");
-        const tx = await tokenContract.approve(routerAddress, ethers.MaxUint256);
-        showToast(`Approval submitted! Hash: ${tx.hash.slice(0, 10)}... Waiting for block confirmation...`, "info");
+        showToast(`Please confirm ${tokenObj.symbol || 'Token'} Approval in MetaMask...`, "info");
+        const tx = await tokenContract.approve(spenderAddress, ethers.MaxUint256);
+        showToast(`Approval submitted! Hash: ${tx.hash.slice(0, 10)}... Waiting for confirmation...`, "info");
         await tx.wait(1);
-        showToast("Token successfully approved for trading!", "success");
+        showToast(`${tokenObj.symbol || 'Token'} approved for trading!`, "success");
+        await refreshWethAllowanceBadge(chainIdNum);
     } catch (err) {
         if (err.code === "ACTION_REJECTED" || err.code === 4001 || (err.message && err.message.toLowerCase().includes("rejected"))) {
             showToast("Approval signature rejected in MetaMask.", "warning");
