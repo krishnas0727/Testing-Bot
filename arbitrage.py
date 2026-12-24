@@ -2267,8 +2267,10 @@ def execute_real_trade(
     # Gate 5: Trade sizing bounds & wallet balance guard (enforced across both MOCK and LIVE/TESTNET)
     min_trade_req = float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001))
     effective_max_trade = _resolve_user_max_trade_amount(user_settings)
+    pref_q = symbol_str.split("/")[1].strip().upper() if "/" in symbol_str else "USD"
+    funded_sym = pref_q
     if effective_max_trade < min_trade_req:
-        return _skip(f"TRADE SIZE LIMIT: Maximum allowed trade (${effective_max_trade:.4f} USDT) is below minimum (${min_trade_req:.6f} USDT).")
+        return _skip(f"TRADE SIZE LIMIT: Maximum allowed trade (${effective_max_trade:.4f} {funded_sym}) is below minimum (${min_trade_req:.6f} {funded_sym}).")
 
     if mode in ("LIVE", "TESTNET"):
         from wallet_manager import get_wallet_balances
@@ -2319,9 +2321,9 @@ def execute_real_trade(
     else:
         req_val = float(custom_amount if custom_amount is not None else route.get("amount_in", user_settings.get("trade_amount", getattr(config, "DEFAULT_TRADE_AMOUNT", 5.0))))
         if req_val < min_trade_req:
-            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} USDT is below minimum (${min_trade_req:.6f} USDT).")
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.6f} {funded_sym} is below minimum (${min_trade_req:.6f} {funded_sym}).")
         if req_val > effective_max_trade:
-            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} USDT exceeds maximum allowed (${effective_max_trade:.4f} USDT).")
+            return _skip(f"TRADE SIZE LIMIT: Requested amount ${req_val:.4f} {funded_sym} exceeds maximum allowed (${effective_max_trade:.4f} {funded_sym}).")
         trade_amt = req_val
         addr = str(user_settings.get("wallet_address") or "").strip()
         stable_bal = 999999.0
@@ -2353,7 +2355,7 @@ def execute_real_trade(
     # This is the core fix — recalculate everything at execution time,
     # never trust stale quote from the polling cycle.
     # ============================================================
-    print(f"[PROFIT CHECK] Fetching fresh quote for ${trade_amt:.4f} USDT on {buy_dex} -> {sell_dex}...", flush=True)
+    print(f"[PROFIT CHECK] Fetching fresh quote for ${trade_amt:.4f} {funded_sym} on {buy_dex} -> {sell_dex}...", flush=True)
 
     parts = symbol_str.split("/")
     base_sym = parts[0] if len(parts) > 0 else "WETH"
@@ -2582,14 +2584,16 @@ def execute_real_trade(
             trade_data["verified_net_profit"] = profit_check["net_profit_usdt"]
             trade_data["user_id"] = user_id
 
+            result["quote_symbol"] = quote_sym
+            result["funding_token"] = funded_sym
             # Final safety check: NEVER record a negative trade as successful unless force_execute live test override is set
             actual_net = float(trade_data.get("net_profit", profit_check["net_profit_usdt"]))
             if actual_net <= 0 and not eff_force_execute:
-                print(f"[TRADE BLOCKED] Net profit is negative or zero (${actual_net:.6f} USDT). Not saving as confirmed.", flush=True)
+                print(f"[TRADE BLOCKED] Net profit is negative or zero (${actual_net:.6f} {funded_sym}). Not saving as confirmed.", flush=True)
                 trade_data["status"] = "FAILED"
                 result["success"] = False
                 result["status"] = "INSUFFICIENT_PROFIT"
-                result["message"] = f"Trade aborted: Net profit was not positive (${actual_net:.6f} USDT)."
+                result["message"] = f"Trade aborted: Net profit was not positive (${actual_net:.6f} {funded_sym})."
             else:
                 if mode == "MOCK":
                     trade_data["status"] = "SIMULATED"
@@ -2598,9 +2602,9 @@ def execute_real_trade(
                     trade_data["status"] = "CONFIRMED"
                 tx_hash = trade_data.get("tx_hash") or result.get("tx_hash")
                 if tx_hash:
-                    print(f"[TRADE CONFIRMED] tx={tx_hash} net_profit=${actual_net:.6f} USDT", flush=True)
+                    print(f"[TRADE CONFIRMED] tx={tx_hash} net_profit=${actual_net:.6f} {funded_sym}", flush=True)
                 else:
-                    print(f"[TRADE SIMULATED] net_profit=${actual_net:.6f} USDT (paper mode, no on-chain tx)", flush=True)
+                    print(f"[TRADE SIMULATED] net_profit=${actual_net:.6f} {funded_sym} (paper mode, no on-chain tx)", flush=True)
                 save_trade(trade_data, user_id=user_id)
                 if mode != "MOCK":
                     send_trade_email_async({

@@ -1153,11 +1153,12 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                 clear_user_pending_signature_cache(uid)
                 t = result.get("trade", {})
                 realized_np = float(t.get("net_profit", np))
+                _exec_q = _resolve_active_quote_token(pair_exec)
                 _set_auto_trader_status(
                     uid,
                     "ATOMIC TRADE FILLED",
                     "FILLED",
-                    f"Filled {pair_exec} (+${realized_np:.4f} USDT)",
+                    f"Filled {pair_exec} (+${realized_np:.4f} {_exec_q})",
                     effective_trade_amount=amt,
                     wallet_stable_balance=wallet_stable_bal,
                     wallet_eth_balance=wallet_eth_bal,
@@ -1170,7 +1171,7 @@ def _run_auto_trader_cycle_locked() -> Dict[str, Any]:
                     amount_in=amt,
                     net_profit=np,
                     status="FILLED",
-                    reason=f"Profit: +${realized_np:.4f} USDT",
+                    reason=f"Profit: +${realized_np:.4f} {_exec_q}",
                     tx_hash=t.get("tx_hash", ""),
                     user_id=uid,
                 )
@@ -2141,6 +2142,8 @@ def verify_profit_api():
             "is_profitable": bool((best_net or 0) > 0 or force_exec_vp),
             "force_execute": force_exec_vp,
             "symbol": symbol_str,
+            "quote_symbol": quote_sym,
+            "funding_token": quote_sym,
             "route": f"{symbol_str} • {best_buy_dex} -> {best_sell_dex}",
             "buy_dex": best_buy_dex,
             "sell_dex": best_sell_dex,
@@ -2875,13 +2878,14 @@ def manual_trade_api():
         if result.get("success"):
             user_execution_statuses[uid] = "ATOMIC TRADE FILLED"
             t = result.get("trade", {})
+            _ex_q = _resolve_active_quote_token(result.get("funding_token") or result.get("quote_symbol") or best.get("token_pair"))
             record_execution_event(
                 event_type="TRADE_FILLED",
                 route=route_name,
                 amount_in=amt,
                 net_profit=np,
                 status="FILLED",
-                reason=f"Profit: +${t.get('net_profit', 0):.4f} USDT",
+                reason=f"Profit: +${t.get('net_profit', 0):.4f} {_ex_q}",
                 tx_hash=t.get("tx_hash", ""),
                 user_id=uid
             )
