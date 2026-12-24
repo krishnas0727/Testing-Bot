@@ -1654,14 +1654,18 @@ def analyze_market(
                 return c_market
 
         mc_quotes_by_pair = None
+        mc3_ms: Optional[float] = None
+        quote_scan_start_perf = time.perf_counter()
         if "Mock" not in type(get_all_dex_quotes).__name__:
             try:
+                mc3_start_perf = time.perf_counter()
                 mc_quotes_by_pair = fetch_all_quotes_multicall3(
                     trade_amount,
                     chain_id=chain_id_val,
                     trading_mode=mode,
                     pairs=target_pairs + tri_bridge_pairs,
                 )
+                mc3_ms = round((time.perf_counter() - mc3_start_perf) * 1000.0, 2)
             except Exception:
                 mc_quotes_by_pair = None
 
@@ -1679,6 +1683,7 @@ def analyze_market(
 
         with ThreadPoolExecutor(max_workers=min(len(target_pairs), 2)) as ex:
             pair_results = list(ex.map(_scan_pair, target_pairs))
+        quote_scan_ms = round((time.perf_counter() - quote_scan_start_perf) * 1000.0, 2)
 
         quotes_by_pair: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for pair_item, r in zip(target_pairs, pair_results):
@@ -1786,6 +1791,8 @@ def analyze_market(
             trading_mode=mode,
         )
 
+        mc3_used_flag = bool(isinstance(mc_quotes_by_pair, dict) and any(mc_quotes_by_pair.values()))
+        measured_scan_ms = mc3_ms if (mc3_used_flag and mc3_ms is not None) else quote_scan_ms
         market_data = {
             **winning_res,
             "dex_prices": enriched_dex_prices,
@@ -1794,8 +1801,10 @@ def analyze_market(
             "top_opportunities": combined_top,
             "triangular_opportunities": tri_opps[:10],
             "scanned_pairs": target_pairs,
-            "scan_ms": round((time.perf_counter() - scan_start_perf) * 1000.0, 2),
-            "multicall3_used": bool(isinstance(mc_quotes_by_pair, dict) and any(mc_quotes_by_pair.values())),
+            "scan_ms": measured_scan_ms,
+            "mc3_ms": mc3_ms if mc3_ms is not None else measured_scan_ms,
+            "full_scan_ms": round((time.perf_counter() - scan_start_perf) * 1000.0, 2),
+            "multicall3_used": mc3_used_flag,
             "token_pair": winning_pair,
             "buy_dex": best["buy_dex"],
             "sell_dex": best["sell_dex"],
@@ -1831,13 +1840,14 @@ def analyze_market(
         if now - c_time < _MARKET_CACHE_TTL:
             return c_market
 
+    single_scan_start_perf = time.perf_counter()
     market_data = _evaluate_single_pair(
         base_sym, quote_sym, active_symbol, trade_amount, chain_id_val, chain_name_val, chain_label_val,
         mode, global_mode, router_reason=router_reason, is_routers_valid=is_routers_valid,
         max_trade_amount=max_trade, pre_fetched_quotes=pre_fetched_quotes, user_settings=user_settings,
     )
     if market_data:
-        market_data["scan_ms"] = round((time.perf_counter() - scan_start_perf) * 1000.0, 2)
+        market_data["scan_ms"] = round((time.perf_counter() - single_scan_start_perf) * 1000.0, 2)
     if market_data and market_data.get("best_route"):
         if not skip_alt_pair_enrich:
             market_data["dex_prices"] = enrich_dex_prices_for_chain(

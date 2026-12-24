@@ -490,10 +490,12 @@ def get_gas_price(chain_id: Optional[int] = None) -> Tuple[int, float]:
     return (fallback_wei, gwei)
 
 
-def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Optional[int] = None) -> str:
+def eth_call(to_address: str, calldata: str, block: str = "latest", chain_id: Optional[int] = None, timeout_sec: Optional[float] = None) -> str:
     """Perform a read-only EVM call (eth_call)."""
     tx = {"to": to_address, "data": calldata}
     try:
+        if timeout_sec is not None:
+            return rpc_call("eth_call", [tx, block], timeout_sec=timeout_sec, chain_id=chain_id) or "0x"
         return rpc_call("eth_call", [tx, block], chain_id=chain_id) or "0x"
     except Exception:
         return "0x"
@@ -1972,7 +1974,11 @@ def _eth_call_multicall3_chunked(
 
     def _run_chunk(sub_calls: List[Tuple[str, bool, str]], allow_bisect_on_all_fail: bool = True) -> Tuple[bool, List[Tuple[bool, str]]]:
         try:
-            raw = eth_call(mc_addr, encode_multicall3_aggregate3(sub_calls), chain_id=chain_id)
+            mc_calldata = encode_multicall3_aggregate3(sub_calls)
+            try:
+                raw = eth_call(mc_addr, mc_calldata, chain_id=chain_id, timeout_sec=2.0)
+            except TypeError:
+                raw = eth_call(mc_addr, mc_calldata, chain_id=chain_id)
             dec = decode_multicall3_aggregate3(raw)
             if dec is not None and len(dec) == len(sub_calls):
                 return True, dec

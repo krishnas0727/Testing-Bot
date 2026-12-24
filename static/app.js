@@ -2715,18 +2715,36 @@ async function fetchMarketData(force = false) {
         }
 
         const elapsed = Math.round(performance.now() - t0);
-        const scanMsRaw = json.scan_ms != null ? Number(json.scan_ms) : (json.data?.scan_ms != null ? Number(json.data.scan_ms) : null);
+        const scanMsRaw = json.mc3_ms != null
+            ? Number(json.mc3_ms)
+            : (json.scan_ms != null ? Number(json.scan_ms) : (json.data?.scan_ms != null ? Number(json.data.scan_ms) : null));
         const scanMs = (scanMsRaw !== null && Number.isFinite(scanMsRaw)) ? Math.round(scanMsRaw) : elapsed;
+        if (window._scanLatencyChainId !== respChainId) {
+            window._scanLatencyChainId = respChainId;
+            window._scanLatencyHistory = [];
+        }
+        if (!Array.isArray(window._scanLatencyHistory)) {
+            window._scanLatencyHistory = [];
+        }
+        window._scanLatencyHistory.push(scanMs);
+        if (window._scanLatencyHistory.length > 5) {
+            window._scanLatencyHistory.shift();
+        }
+        const sortedLat = [...window._scanLatencyHistory].sort((a, b) => a - b);
+        const displayScanMs = sortedLat.length >= 3
+            ? sortedLat[Math.floor(sortedLat.length / 2)]
+            : scanMs;
         const badge = document.getElementById("latencyBadge");
         if (badge) {
-            badge.innerText = `⚡ ${scanMs}ms`;
-            badge.style.color = scanMs < 500 ? "#22c55e" : (scanMs < 1000 ? "#38bdf8" : "#f59e0b");
-            badge.title = `Scan: ${scanMs}ms | API RTT: ${elapsed}ms${json.multicall3_used ? " | Multicall3" : ""}`;
+            badge.innerText = `⚡ ${displayScanMs}ms`;
+            badge.style.color = displayScanMs < 500 ? "#22c55e" : (displayScanMs < 1000 ? "#38bdf8" : "#f59e0b");
+            badge.title = `Scan: ${scanMs}ms (median ${displayScanMs}ms) | API RTT: ${elapsed}ms${json.multicall3_used ? " | Multicall3" : ""}`;
         }
         const scanBadge = document.getElementById("scanLatencyBadge");
         if (scanBadge) {
-            scanBadge.innerText = `scan: ${scanMs}ms${json.multicall3_used ? " MC3" : ""}`;
-            scanBadge.style.color = scanMs < 500 ? "#22c55e" : (scanMs < 1000 ? "#38bdf8" : "#f59e0b");
+            scanBadge.innerText = `scan: ${displayScanMs}ms${json.multicall3_used ? " MC3" : ""}`;
+            scanBadge.style.color = displayScanMs < 500 ? "#22c55e" : (displayScanMs < 1000 ? "#38bdf8" : "#f59e0b");
+            scanBadge.title = `Latest MC3/Scan: ${scanMs}ms | Rolling median: ${displayScanMs}ms | API RTT: ${elapsed}ms`;
         }
 
         latestMarketData = {

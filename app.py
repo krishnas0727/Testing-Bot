@@ -1879,6 +1879,7 @@ def market_api():
             "success": True,
             "arbitrage_available": bool(market.get("arbitrage_available", True)),
             "scan_ms": float(market.get("scan_ms", 0.0)),
+            "mc3_ms": float(market.get("mc3_ms", market.get("scan_ms", 0.0))),
             "multicall3_used": bool(market.get("multicall3_used", False)),
             "timestamp": now_ms,
             "server_time_utc": now_iso,
