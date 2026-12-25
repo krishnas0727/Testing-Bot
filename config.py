@@ -663,7 +663,7 @@ MAX_DAILY_LOSS_USDT = float(os.getenv("MAX_DAILY_LOSS_USDT", "10.00"))
 # ============================================================
 
 AUTO_TRADE_COOLDOWN = int(os.getenv("AUTO_TRADE_COOLDOWN", "10"))
-REFRESH_INTERVAL = float(os.getenv("REFRESH_INTERVAL", "3.0"))
+REFRESH_INTERVAL = float(os.getenv("REFRESH_INTERVAL", "1.5"))
 REQUEST_TIMEOUT_MS = int(os.getenv("REQUEST_TIMEOUT_MS", "15000"))
 MAX_QUOTE_AGE_MS = int(os.getenv("MAX_QUOTE_AGE_MS", "5000"))
 ON_CHAIN_STREAM_ENABLED = os.getenv("ON_CHAIN_STREAM_ENABLED", "true").lower() == "true"

@@ -2976,7 +2976,7 @@ class ArbitrumSwapStreamListener:
         pool_map: Optional[Dict[str, Dict[str, Any]]] = None,
         base_backoff_sec: float = 0.5,
         max_backoff_sec: float = 30.0,
-        http_poll_interval_sec: float = 3.0,
+        http_poll_interval_sec: float = 1.5,
         http_fallback_fetch_fn: Optional[Callable[[int, List[str]], List[Dict[str, Any]]]] = None,
         on_http_fallback_poll: Optional[Callable[[], Any]] = None,
         ws_connect_fn: Optional[Callable[..., Any]] = None,
