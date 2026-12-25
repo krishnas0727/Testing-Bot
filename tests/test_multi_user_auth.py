@@ -52,6 +52,7 @@ def auth_test_db(monkeypatch):
     monkeypatch.setattr(config, "ALLOWED_ORIGINS", {"http://localhost:5000", "http://127.0.0.1:5000"})
     monkeypatch.setattr(config, "IS_PRODUCTION", False)
     monkeypatch.setattr(config, "SESSION_COOKIE_SECURE", False)
+    monkeypatch.setattr(config, "ALLOW_REGISTRATION", True)
 
     database.create_database()
 
@@ -747,3 +748,40 @@ def test_stale_csrf_does_not_burn_register_quota_and_frontend_gating(auth_test_d
     assert "no unauthenticated 401s while logged out" in js_src
     html_src = open(os.path.join(BASE_DIR, "templates", "index.html"), encoding="utf-8").read()
     assert "?v=4.50" in html_src
+
+
+def test_registration_disabled_by_default(auth_test_db, monkeypatch):
+    """Open registration is blocked when ALLOW_REGISTRATION=False, while existing login works."""
+    client, _ = auth_test_db
+    # Provision an existing user before disabling registration
+    csrf_pre = client.get("/api/auth/csrf").get_json()["csrf_token"]
+    r_seed = client.post(
+        "/api/auth/register",
+        json={"username": "existing_owner", "password": "OwnerSecurePass12345"},
+        headers={"Origin": "http://localhost:5000", "X-CSRF-Token": csrf_pre},
+    )
+    assert r_seed.status_code == 201
+
+    monkeypatch.setattr(config, "ALLOW_REGISTRATION", False)
+    csrf_pre2 = client.get("/api/auth/csrf").get_json()["csrf_token"]
+    r_blocked = client.post(
+        "/api/auth/register",
+        json={"username": "intruder_user", "password": "IntruderPass12345"},
+        headers={"Origin": "http://localhost:5000", "X-CSRF-Token": csrf_pre2},
+    )
+    assert r_blocked.status_code == 403
+    assert "disabled" in r_blocked.get_json()["message"].lower()
+
+    # Existing user login still succeeds
+    r_login = client.post(
+        "/api/auth/login",
+        json={"username": "existing_owner", "password": "OwnerSecurePass12345"},
+        headers={"Origin": "http://localhost:5000", "X-CSRF-Token": csrf_pre2},
+    )
+    assert r_login.status_code == 200
+    assert r_login.get_json()["success"] is True
+
+    # Register tab is hidden when allow_registration is False
+    page_html = client.get("/").get_data(as_text=True)
+    assert 'id="authTabRegister"' in page_html
+    assert "display:none;" in page_html.split('id="authTabRegister"', 1)[1].split(">", 1)[0]

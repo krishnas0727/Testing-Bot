@@ -1450,6 +1450,9 @@ def auth_register_api():
     if not verify_pre_auth_csrf(request):
         return jsonify({"success": False, "message": "Forbidden: Invalid or missing CSRF token."}), 403
 
+    if not bool(getattr(config, "ALLOW_REGISTRATION", False)):
+        return jsonify({"success": False, "message": "Open registration is disabled."}), 403
+
     # 3. Atomic registration rate limit consumption (every verified submission consumes an attempt)
     client_ip = get_client_ip(request)
     ip_hash = hashlib.sha256(client_ip.encode("utf-8")).hexdigest()
@@ -1666,7 +1669,7 @@ def auth_me_api():
 @app.route("/spread-logs")
 @app.route("/settings")
 def index_page():
-    return render_template("index.html")
+    return render_template("index.html", allow_registration=bool(getattr(config, "ALLOW_REGISTRATION", False)))
 
 
 # =====================================================

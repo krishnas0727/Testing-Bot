@@ -258,6 +258,9 @@ def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float 
             or br.get("required_spread_pct")
             or round(((dex_fees_usdt + gas_cost_usdt + live_min_profit) / max(float(trade_amount), 1e-6)) * 100.0, 4)
         )
+        slip_u = float(br.get("slippage_cost_usdt") or br.get("slippage_usdt") or 0.0)
+        gross_u = float(br.get("gross_profit_usdt") if br.get("gross_profit_usdt") is not None else 0.0)
+        qv_verified = bool(br.get("onchain_quoter_verified", False))
         net_u = float(br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else -999.0)
         st = str(br.get("execution_status") or ("NO_V3_ROUTE" if no_v3_route else "EXECUTABLE"))
         rows.append({
@@ -267,6 +270,12 @@ def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float 
             "spread_pct": sp,
             "break_even_pct": req_sp,
             "net_profit_usdt": net_u,
+            "dex_fees_usdt": dex_fees_usdt,
+            "gas_cost_usdt": gas_cost_usdt,
+            "slippage_usdt": slip_u,
+            "gross_profit_usdt": gross_u,
+            "min_profit_usdt": live_min_profit,
+            "qv_verified": qv_verified,
             "status": st,
         })
 
@@ -289,6 +298,26 @@ def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float 
     if rows:
         w = rows[0]
         print(f"Winner (logged by 1-row/sec CSV): {w['pair']} ({w['route']}) Net=${w['net_profit_usdt']:.4f}")
+
+    focus_pairs = ("WETH/USDC", "USDC/USDT", "WETH/USDT", "ARB/USDC")
+    by_pair = {r["pair"]: r for r in rows}
+    print(f"\nPER-PAIR COST BREAKDOWN (size=${trade_amount:.2f}, read-only diagnostic):")
+    for fp in focus_pairs:
+        r = by_pair.get(fp)
+        if not r:
+            continue
+        amt = max(float(trade_amount), 1e-6)
+        net_pct = (r["net_profit_usdt"] / amt) * 100.0 if r["net_profit_usdt"] > -900 else 0.0
+        gap_pct = r["spread_pct"] - r["break_even_pct"]
+        print(
+            f"  {fp:<10} | fees=${r['dex_fees_usdt']:.4f} ({(r['dex_fees_usdt']/amt)*100:.4f}%) "
+            f"| gas=${r['gas_cost_usdt']:.4f} ({(r['gas_cost_usdt']/amt)*100:.4f}%) "
+            f"| slip=${r['slippage_usdt']:.4f} "
+            f"| min_profit=${r['min_profit_usdt']:.4f} ({(r['min_profit_usdt']/amt)*100:.4f}%) "
+            f"| Req%={r['break_even_pct']:.4f}% "
+            f"| Spread-Req={gap_pct:+.4f}% vs EstNet/Size={net_pct:+.4f}% "
+            f"(quoter_v2={r['qv_verified']})"
+        )
 
 
 def main() -> None:

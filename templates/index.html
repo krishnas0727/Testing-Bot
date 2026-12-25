@@ -1364,7 +1364,7 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
         </div>
         <div style="display:flex; gap:8px; margin-bottom:16px;">
             <button id="authTabLogin" onclick="switchAuthTab('login')" style="flex:1; padding:8px; background:#2563eb; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer;">Login</button>
-            <button id="authTabRegister" onclick="switchAuthTab('register')" style="flex:1; padding:8px; background:#1e293b; color:#94a3b8; border:1px solid #334155; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer;">Register</button>
+            <button id="authTabRegister" onclick="switchAuthTab('register')" style="flex:1; padding:8px; background:#1e293b; color:#94a3b8; border:1px solid #334155; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer; {% if not allow_registration %}display:none;{% endif %}">Register</button>
         </div>
         <div id="authAlert" style="display:none; padding:8px 12px; border-radius:6px; font-size:11px; margin-bottom:12px;"></div>
         <form id="authForm" onsubmit="handleAuthSubmit(event)">

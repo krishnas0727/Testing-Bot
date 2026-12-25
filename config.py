@@ -867,6 +867,7 @@ _raw_origins = os.getenv(
 ).split(",")
 ALLOWED_ORIGINS = {o.strip().rstrip("/") for o in _raw_origins if o.strip()}
 
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "false").strip().lower() in ("1", "true", "yes", "on")
 AUTH_MAX_LOGIN_ATTEMPTS_PER_IP = int(os.getenv("AUTH_MAX_LOGIN_ATTEMPTS_PER_IP", "20"))
 AUTH_MAX_LOGIN_ATTEMPTS_PER_USER_IP = int(os.getenv("AUTH_MAX_LOGIN_ATTEMPTS_PER_USER_IP", "5"))
 AUTH_MAX_REGISTRATION_ATTEMPTS_PER_IP = int(os.getenv("AUTH_MAX_REGISTRATION_ATTEMPTS_PER_IP", "3"))
