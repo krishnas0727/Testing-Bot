@@ -57,6 +57,8 @@ class OnChainDEXStream:
     def _fetch_one(self, dex_name: str, base_sym: str, quote_sym: str) -> Optional[Dict[str, Any]]:
         try:
             res = get_dex_reserves(dex_name, base_sym, quote_sym)
+            if not res:
+                return None
             base_res = float(res.get("base_reserve", 0.0))
             quote_res = float(res.get("quote_reserve", 0.0))
             spot = float(res.get("spot_price", 0.0))
