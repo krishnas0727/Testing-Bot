@@ -326,6 +326,30 @@ def _mask_url_credentials(url: str) -> str:
         return "[REDACTED_URL]"
 
 
+_RPC_COOLDOWN_UNTIL: Dict[str, float] = {}
+_RPC_COOLDOWN_LOCK = threading.Lock()
+_RPC_COOLDOWN_SEC = 30.0
+
+
+def _is_rpc_in_cooldown(url: str) -> bool:
+    if not url:
+        return False
+    now = time.time()
+    with _RPC_COOLDOWN_LOCK:
+        until = _RPC_COOLDOWN_UNTIL.get(url, 0.0)
+        if until <= now:
+            _RPC_COOLDOWN_UNTIL.pop(url, None)
+            return False
+        return True
+
+
+def _mark_rpc_cooldown(url: str, cooldown_sec: float = _RPC_COOLDOWN_SEC) -> None:
+    if not url:
+        return
+    with _RPC_COOLDOWN_LOCK:
+        _RPC_COOLDOWN_UNTIL[url] = time.time() + max(1.0, float(cooldown_sec))
+
+
 def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Optional[int] = None, prefer_public: bool = False) -> Any:
     """Execute a raw JSON-RPC call against primary or fallback RPC endpoints with HTTP keepalive."""
     cid, chain_info = _resolve_chain_context(chain_id)
@@ -366,30 +390,43 @@ def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Opti
     payload = json.dumps(payload_dict).encode("utf-8")
     headers = {"Content-Type": "application/json", "User-Agent": "DexArbitrage/2.0"}
 
+    active_endpoints = [u for u in endpoints if not _is_rpc_in_cooldown(u)]
+    if not active_endpoints:
+        active_endpoints = endpoints
+
     last_error = None
-    for url in endpoints:
+    for url in active_endpoints:
         for attempt in range(2):
             # Fast Path: Persistent HTTP session with connection pooling
             if _HAS_REQUESTS and _rpc_session is not None:
                 try:
                     resp = _rpc_session.post(url, json=payload_dict, headers=headers, timeout=timeout_sec)
-                    if resp.status_code == 429 and attempt == 0:
-                        time.sleep(0.2)
-                        continue
+                    if resp.status_code == 429:
+                        _mark_rpc_cooldown(url)
+                        if attempt == 0 and len(active_endpoints) == 1:
+                            time.sleep(0.2)
+                            continue
+                        last_error = f"HTTP 429 from {url}"
+                        break
                     data = resp.json()
                     if isinstance(data, dict) and "error" in data:
                         err_obj = data["error"]
                         last_error = err_obj
                         err_txt = str(err_obj).lower()
-                        if attempt == 0 and any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
-                            time.sleep(0.2)
-                            continue
+                        if any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
+                            _mark_rpc_cooldown(url)
+                            if attempt == 0 and len(active_endpoints) == 1:
+                                time.sleep(0.2)
+                                continue
                         break
                     if isinstance(data, dict):
                         return data.get("result")
                 except (requests.RequestException, json.JSONDecodeError, ValueError, KeyError) as exc:
                     last_error = f"{type(exc).__name__}: {str(exc)}"
-                    if attempt == 0 and "429" in str(exc):
+                    err_l = str(exc).lower()
+                    if "timeout" in err_l or "timed out" in err_l or "429" in err_l:
+                        _mark_rpc_cooldown(url)
+                    if attempt == 0 and "429" in str(exc) and len(active_endpoints) == 1:
                         time.sleep(0.2)
                         continue
                     break
@@ -410,15 +447,20 @@ def rpc_call(method: str, params: list, timeout_sec: float = 4.0, chain_id: Opti
                         err_obj = data["error"]
                         last_error = err_obj
                         err_txt = str(err_obj).lower()
-                        if attempt == 0 and any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
-                            time.sleep(0.2)
-                            continue
+                        if any(k in err_txt for k in ("429", "rate", "limit", "throughput", "compute")):
+                            _mark_rpc_cooldown(url)
+                            if attempt == 0 and len(active_endpoints) == 1:
+                                time.sleep(0.2)
+                                continue
                         break
                     if isinstance(data, dict):
                         return data.get("result")
             except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, ValueError, KeyError) as exc:
                 last_error = f"{type(exc).__name__}: {str(exc)}"
-                if attempt == 0 and "429" in str(exc):
+                err_l = str(exc).lower()
+                if "timeout" in err_l or "timed out" in err_l or "429" in err_l or isinstance(exc, TimeoutError):
+                    _mark_rpc_cooldown(url)
+                if attempt == 0 and "429" in str(exc) and len(active_endpoints) == 1:
                     time.sleep(0.2)
                     continue
                 break

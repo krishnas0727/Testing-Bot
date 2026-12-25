@@ -174,8 +174,8 @@ PUBLIC_RPC_FALLBACKS = {
         "https://rpc.flashbots.net",
     ],
     42161: [
-        "https://arbitrum-one-rpc.publicnode.com",
         "https://arb1.arbitrum.io/rpc",
+        "https://arbitrum-one-rpc.publicnode.com",
     ],
     137: [
         "https://polygon-bor-rpc.publicnode.com",
@@ -307,8 +307,6 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
         "fallbacks": [
             "https://arb1.arbitrum.io/rpc",
             "https://arbitrum-one-rpc.publicnode.com",
-            "https://1rpc.io/arb",
-            "https://arbitrum.drpc.org",
         ],
         "dexes": [
             # "Uniswap_V2",

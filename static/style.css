@@ -3070,5 +3070,142 @@ html[data-theme="light"] .sidebar-profile-label {
     color: #64748b !important;
 }
 
+/* --- MOBILE & TABLET RESPONSIVE POLISH (v4.50) --- */
+html, body {
+    max-width: 100vw;
+    overflow-x: hidden;
+}
+
+.panel, .card, .chart-card, .kpi-card {
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+@media (max-width: 1024px) {
+    .spread-retention-bar {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .kpi-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .settings-grid,
+    .pools-grid,
+    .arb-terminal-grid {
+        grid-template-columns: 1fr;
+    }
+    .table-responsive {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        display: block;
+    }
+}
+
+@media (max-width: 900px) {
+    .sidebar {
+        width: 68px;
+        padding: 12px 6px;
+    }
+    .sidebar:not(.profile-open) .logo-text,
+    .sidebar:not(.profile-open) nav a span,
+    .sidebar:not(.profile-open) .profile-trigger-text,
+    .sidebar:not(.profile-open) .profile-trigger-caret {
+        display: none;
+    }
+    .sidebar:not(.profile-open) nav a {
+        justify-content: center;
+        padding: 12px;
+    }
+    .main {
+        margin-left: 68px;
+        width: calc(100vw - 68px);
+        max-width: calc(100vw - 68px);
+        padding: 12px;
+    }
+    header,
+    .second-header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+    .header-status-strip,
+    .second-header-left,
+    .second-header-right {
+        width: 100%;
+        justify-content: flex-start;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .toggle-pill,
+    .sound-toggle-pill,
+    .header-status-strip .btn,
+    .second-header-right .btn {
+        min-height: 38px;
+    }
+    #oppExecutionDiag {
+        flex: 1 1 100% !important;
+        min-width: 0 !important;
+        width: 100% !important;
+    }
+    .data-table th,
+    .data-table td {
+        padding: 8px 10px;
+    }
+}
+
+@media (max-width: 600px) {
+    #walletDropdownMenu {
+        width: min(320px, calc(100vw - 24px)) !important;
+        min-width: 0 !important;
+        max-width: calc(100vw - 24px) !important;
+        right: 0 !important;
+        max-height: 75vh;
+        overflow-y: auto !important;
+    }
+    #sidebarProfileDropdown {
+        max-width: calc(100vw - 24px) !important;
+        max-height: 75vh;
+        overflow-y: auto !important;
+    }
+}
+
+@media (max-width: 480px) {
+    .spread-retention-bar {
+        grid-template-columns: 1fr !important;
+    }
+    .toggle-pill {
+        flex: 1 1 calc(50% - 6px);
+        min-width: 0;
+        justify-content: space-between;
+    }
+    #headerChainSelect,
+    #headerPairSelect,
+    #headerTradingModeSelect {
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: 1 1 auto;
+    }
+    #headerEmergencyStopBtn,
+    #headerWalletContainer,
+    #btnConnectWallet,
+    #headerWalletPill {
+        flex: 1 1 100%;
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+    #sidebarAccountCard {
+        margin-bottom: 0;
+    }
+    #sidebarProfileDropdown {
+        top: auto !important;
+        bottom: calc(100% + 10px) !important;
+        left: 8px !important;
+        width: min(280px, calc(100vw - 16px)) !important;
+        max-width: calc(100vw - 16px) !important;
+    }
+}
+
 
 
