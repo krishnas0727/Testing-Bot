@@ -10,6 +10,9 @@
     --bg-card: rgba(10, 18, 32, 0.78);
     --bg-card-hover: rgba(16, 28, 48, 0.92);
     --bg-card-elevated: rgba(14, 25, 44, 0.95);
+    --bg-panel: rgba(10, 18, 32, 0.78);
+    --bg-surface: rgba(15, 23, 42, 0.75);
+    --bg-inset: rgba(15, 23, 42, 0.65);
     --bg-header: rgba(8, 15, 28, 0.85);
     --bg-sidebar: rgba(6, 12, 22, 0.92);
     --bg-input: rgba(15, 23, 42, 0.85);
@@ -38,6 +41,7 @@
     --glow-card-hover: 0 16px 40px -5px rgba(0, 0, 0, 0.8), 0 0 25px rgba(56, 189, 248, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.15);
 
     /* Typography */
+    --text-primary: #ffffff;
     --text-bright: #ffffff;
     --text-main: #cbd5e1;
     --text-muted: #64748b;
@@ -74,7 +78,10 @@
     --bg-card: rgba(255, 255, 255, 0.96);
     --bg-card-hover: #ffffff;
     --bg-card-elevated: #ffffff;
-    --bg-header: rgba(255, 255, 255, 0.94);
+    --bg-panel: #ffffff;
+    --bg-surface: #f8fafc;
+    --bg-inset: #f8fafc;
+    --bg-header: rgba(255, 255, 255, 0.96);
     --bg-sidebar: #ffffff;
     --bg-input: #f8fafc;
 
@@ -98,6 +105,7 @@
     --glow-card: 0 4px 16px rgba(15, 23, 42, 0.06);
     --glow-card-hover: 0 8px 24px rgba(15, 23, 42, 0.10);
 
+    --text-primary: #0f172a;
     --text-bright: #0f172a;
     --text-main: #1e293b;
     --text-muted: #475569;
@@ -1285,7 +1293,7 @@ header {
     padding: 10px 14px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border-color);
-    background: rgba(15, 23, 42, 0.7);
+    background: var(--bg-inset);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1375,7 +1383,7 @@ header {
 }
 
 .dex-wallet-item {
-    background: rgba(15, 23, 42, 0.65);
+    background: var(--bg-inset);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     padding: 14px 16px;
@@ -1812,7 +1820,7 @@ header {
 }
 .arb-controls-box,
 .execution-plan-box {
-    background: rgba(15, 23, 42, 0.85);
+    background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 10px;
     padding: 16px;
@@ -1982,7 +1990,7 @@ header {
 }
 
 .settings-col-card {
-    background: rgba(15, 23, 42, 0.65);
+    background: var(--bg-inset);
     border: 1px solid var(--border-subtle);
     border-radius: 10px;
     padding: 16px;
@@ -2256,7 +2264,7 @@ input:checked + .slider:before {
 }
 
 .exec-dialog {
-    background: #111a2b;
+    background: var(--bg-card-elevated);
     border: 1px solid #263753;
     border-radius: 16px;
     width: 520px;
@@ -2511,7 +2519,7 @@ input:checked + .slider:before {
 
 /* --- LIQUIDITY DEPTH BAR --- */
 .liquidity-depth-widget {
-    background: rgba(15, 23, 42, 0.65);
+    background: var(--bg-inset);
     border-radius: 8px;
     border: 1px solid rgba(56, 189, 248, 0.18);
     backdrop-filter: blur(8px);
@@ -2676,7 +2684,7 @@ html, body {
     gap: 6px;
     padding: 10px 12px;
     border-radius: 10px;
-    background: rgba(15, 23, 42, 0.78);
+    background: var(--bg-inset);
     border: 1px solid rgba(51, 65, 85, 0.75);
     cursor: pointer;
     transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 160ms ease;
@@ -2746,6 +2754,109 @@ html, body {
     background: rgba(14, 165, 233, 0.26);
     border-color: rgba(56, 189, 248, 0.78);
     color: #e0f2fe;
+}
+
+/* ============================================================
+   BOTTOM-OF-FILE LIGHT MODE OVERRIDES (HIGHEST CASCADE ORDER)
+   ============================================================ */
+html[data-theme="light"] .panel,
+html[data-theme="light"] .stat-card,
+html[data-theme="light"] .kpi-card,
+html[data-theme="light"] .modal-content,
+html[data-theme="light"] .live-confirm-modal,
+html[data-theme="light"] .exec-dialog {
+    background: #ffffff !important;
+    border-color: #e2e8f0 !important;
+    color: #0f172a !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06) !important;
+}
+
+html[data-theme="light"] .settings-col-card,
+html[data-theme="light"] .dex-wallet-item,
+html[data-theme="light"] .network-card,
+html[data-theme="light"] .execution-plan-box,
+html[data-theme="light"] .liquidity-depth-widget,
+html[data-theme="light"] .day-bucket-card,
+html[data-theme="light"] .interactive-route-flow,
+html[data-theme="light"] .route-node,
+html[data-theme="light"] .route-node-token,
+html[data-theme="light"] .opp-details-grid div,
+html[data-theme="light"] .dropdown-net-card,
+html[data-theme="light"] .menu-btn,
+html[data-theme="light"] .step-pill,
+html[data-theme="light"] .size-btn,
+html[data-theme="light"] .size-pct-pill,
+html[data-theme="light"] .toggle-pill,
+html[data-theme="light"] .sound-toggle-pill,
+html[data-theme="light"] .ticker-bar {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .btn-secondary {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .btn-secondary:hover {
+    background: #e2e8f0 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .network-card.active,
+html[data-theme="light"] .dropdown-net-card.active,
+html[data-theme="light"] .day-bucket-card.active,
+html[data-theme="light"] .size-btn.active,
+html[data-theme="light"] .size-pct-pill.active,
+html[data-theme="light"] .step-pill.active {
+    background: #eff6ff !important;
+    border-color: #60a5fa !important;
+    color: #1d4ed8 !important;
+}
+
+html[data-theme="light"] .sound-toggle-pill.sound-active,
+html[data-theme="light"] .plan-item-row.highlight,
+html[data-theme="light"] .profit-glow,
+html[data-theme="light"] .slippage-btn.active,
+html[data-theme="light"] .step-pill.completed {
+    background: #ecfdf5 !important;
+    border-color: #6ee7b7 !important;
+    color: #047857 !important;
+}
+
+html[data-theme="light"] .btn-max-safe,
+html[data-theme="light"] .btn-max-safe.active {
+    background: #fef3c7 !important;
+    border-color: #fcd34d !important;
+    color: #92400e !important;
+}
+
+html[data-theme="light"] .data-table th {
+    background: #f1f5f9 !important;
+    color: #334155 !important;
+    border-bottom-color: #cbd5e1 !important;
+}
+
+html[data-theme="light"] .data-table td {
+    color: #0f172a !important;
+    border-bottom-color: #e2e8f0 !important;
+}
+
+html[data-theme="light"] .data-table tr:hover td {
+    background: #f1f5f9 !important;
+}
+
+html[data-theme="light"] .day-csv-btn {
+    background: #eff6ff !important;
+    border-color: #93c5fd !important;
+    color: #0369a1 !important;
+}
+
+html[data-theme="light"] .day-today-badge {
+    background: #ecfdf5 !important;
+    color: #047857 !important;
 }
 
 
