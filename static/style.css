@@ -271,7 +271,16 @@ html[data-theme="light"] .logo-text-sub {
     color: #0369a1 !important;
 }
 
-html[data-theme="light"] .sidebar-profile-dropdown {
+html[data-theme="light"] .sidebar-profile-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    line-height: 1.1;
+}
+
+.sidebar-profile-dropdown {
     background: #ffffff !important;
     border-color: #cbd5e1 !important;
     box-shadow: 0 18px 40px rgba(15, 23, 42, 0.18) !important;
@@ -280,10 +289,6 @@ html[data-theme="light"] .sidebar-profile-dropdown {
 html[data-theme="light"] .sidebar-profile-trigger {
     background: #f8fafc !important;
     border-color: #cbd5e1 !important;
-}
-
-html[data-theme="light"] .sidebar-profile-menu-item:hover {
-    background: #f1f5f9 !important;
 }
 
 html[data-theme="light"] .auto-trade-reason {
@@ -410,12 +415,13 @@ html[data-theme="light"] [style*="background:rgba(15,23,42"] {
 
 .theme-seg-btn:hover {
     color: var(--text-bright);
+    background: rgba(56, 189, 248, 0.1);
 }
 
 .theme-seg-btn.active {
-    background: rgba(56, 189, 248, 0.16);
-    color: var(--accent-blue);
-    border-color: rgba(56, 189, 248, 0.4);
+    background: rgba(56, 189, 248, 0.18);
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.45);
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
 
@@ -616,6 +622,15 @@ a {
     flex-shrink: 0;
 }
 
+.sidebar-profile-label {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-muted);
+    line-height: 1.1;
+}
+
 .sidebar-profile-dropdown {
     position: absolute;
     top: calc(100% + 8px);
@@ -661,12 +676,13 @@ a {
     font-weight: 600;
     cursor: pointer;
     text-align: left;
-    transition: background 0.12s ease;
+    transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .sidebar-profile-menu-item:hover {
-    background: rgba(56, 189, 248, 0.1);
-    color: var(--text-bright);
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.18) 0%, rgba(99, 102, 241, 0.1) 100%);
+    color: #38bdf8;
+    transform: translateX(2px);
 }
 
 .sidebar-profile-menu-item.danger {
@@ -674,7 +690,8 @@ a {
 }
 
 .sidebar-profile-menu-item.danger:hover {
-    background: rgba(239, 68, 68, 0.12);
+    background: rgba(239, 68, 68, 0.16);
+    color: #f87171;
 }
 
 .sidebar-wallet-snippet {
@@ -751,10 +768,16 @@ a {
 }
 
 .sidebar nav a:hover {
-    background: var(--bg-card-hover);
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.16) 0%, rgba(99, 102, 241, 0.08) 100%);
     color: var(--text-bright);
-    border-color: var(--border-subtle);
+    border-color: rgba(56, 189, 248, 0.28);
+    box-shadow: inset 3px 0 0 #38bdf8, 0 2px 10px rgba(56, 189, 248, 0.1);
     transform: translateX(2px);
+}
+
+.sidebar nav a:hover svg {
+    color: #38bdf8;
+    transform: scale(1.1);
 }
 
 .sidebar nav a.active {
@@ -2091,7 +2114,14 @@ header {
     position: absolute;
     top: calc(100% + 8px);
     right: 0;
-    width: 280px;
+    width: 316px;
+    min-width: 300px;
+    max-width: 340px;
+    box-sizing: border-box;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
     background: rgba(10, 18, 32, 0.95);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
@@ -2103,7 +2133,9 @@ header {
 }
 
 .wallet-menu-header {
-    margin-bottom: 10px;
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 0;
     padding-bottom: 8px;
     border-bottom: 1px solid var(--border-subtle);
 }
@@ -2123,10 +2155,21 @@ header {
     font-size: 11px;
     color: var(--accent-cyan);
     word-break: break-all;
+    line-height: 1.35;
 }
 
 .wallet-menu-network {
-    margin-bottom: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 0;
+}
+
+.wallet-dropdown-networks {
+    width: 100%;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
 }
 
 .network-name-badge {
@@ -2143,14 +2186,23 @@ header {
     justify-content: space-between;
     align-items: center;
     width: 100%;
+    box-sizing: border-box;
     padding: 6px 10px;
     background: rgba(15, 23, 42, 0.6);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     color: var(--text-main);
     font-size: 11px;
-    margin-bottom: 4px;
+    margin-bottom: 0;
     cursor: pointer;
+    transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.dropdown-net-card:hover {
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.16) 0%, rgba(99, 102, 241, 0.08) 100%);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: var(--text-bright);
+    transform: translateX(2px);
 }
 
 .dropdown-net-card.active {
@@ -2160,10 +2212,12 @@ header {
 }
 
 .wallet-menu-actions {
+    width: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin-top: 10px;
+    margin-top: 2px;
     padding-top: 8px;
     border-top: 1px solid var(--border-subtle);
 }
@@ -2173,6 +2227,7 @@ header {
     align-items: center;
     gap: 8px;
     width: 100%;
+    box-sizing: border-box;
     padding: 8px 10px;
     background: rgba(15, 23, 42, 0.7);
     border: 1px solid var(--border-subtle);
@@ -2180,14 +2235,16 @@ header {
     color: var(--text-main);
     font-size: 11px;
     font-weight: 600;
+    text-decoration: none;
     cursor: pointer;
     transition: all 0.15s ease;
 }
 
 .menu-btn:hover {
-    background: rgba(30, 41, 59, 0.9);
-    color: var(--text-bright);
-    border-color: var(--border-hover);
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.16) 0%, rgba(99, 102, 241, 0.08) 100%);
+    color: #38bdf8;
+    border-color: rgba(56, 189, 248, 0.45);
+    transform: translateX(2px);
 }
 
 /* --- SWITCH TOGGLES --- */
@@ -2857,6 +2914,160 @@ html[data-theme="light"] .day-csv-btn {
 html[data-theme="light"] .day-today-badge {
     background: #ecfdf5 !important;
     color: #047857 !important;
+}
+
+/* Colourful Hover Highlights across Sidebar, Dropdowns & Selects (Light + Dark) */
+select,
+.chain-dropdown,
+.form-control {
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+select:hover,
+.chain-dropdown:hover,
+.form-control:hover {
+    border-color: rgba(56, 189, 248, 0.6) !important;
+    box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.18) !important;
+}
+
+select:focus,
+.chain-dropdown:focus,
+.form-control:focus {
+    border-color: #38bdf8 !important;
+    box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.25) !important;
+}
+
+html[data-theme="light"] .sidebar nav a:hover {
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.14) 0%, rgba(99, 102, 241, 0.08) 100%) !important;
+    color: #0369a1 !important;
+    border-color: rgba(14, 165, 233, 0.3) !important;
+    box-shadow: inset 3px 0 0 #0284c7, 0 2px 8px rgba(2, 132, 199, 0.1) !important;
+}
+
+html[data-theme="light"] .sidebar nav a:hover svg {
+    color: #0284c7 !important;
+}
+
+html[data-theme="light"] .sidebar nav a.active {
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.18) 0%, rgba(56, 189, 248, 0.05) 100%) !important;
+    color: #0369a1 !important;
+    border-color: rgba(2, 132, 199, 0.35) !important;
+    border-left: 3px solid #0284c7 !important;
+}
+
+html[data-theme="light"] .sidebar-profile-menu-item:hover {
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.14) 0%, rgba(99, 102, 241, 0.08) 100%) !important;
+    color: #0369a1 !important;
+}
+
+html[data-theme="light"] .sidebar-profile-menu-item.danger:hover {
+    background: rgba(239, 68, 68, 0.12) !important;
+    color: #b91c1c !important;
+}
+
+html[data-theme="light"] .sidebar-profile-trigger:hover {
+    background: #f0f9ff !important;
+    border-color: #38bdf8 !important;
+}
+
+html[data-theme="light"] .theme-seg-btn:hover {
+    background: rgba(2, 132, 199, 0.1) !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .theme-seg-btn.active {
+    background: rgba(2, 132, 199, 0.14) !important;
+    color: #0369a1 !important;
+    border-color: #0284c7 !important;
+}
+
+html[data-theme="light"] .btn-danger:hover {
+    background: #fee2e2 !important;
+    color: #b91c1c !important;
+    border-color: #ef4444 !important;
+}
+
+html[data-theme="light"] .sound-toggle-pill:hover,
+html[data-theme="light"] .toggle-pill:hover {
+    border-color: #38bdf8 !important;
+}
+
+html[data-theme="light"] .dropdown-net-card:hover,
+html[data-theme="light"] .menu-btn:hover {
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.14) 0%, rgba(99, 102, 241, 0.08) 100%) !important;
+    border-color: #38bdf8 !important;
+    color: #0369a1 !important;
+}
+
+html[data-theme="light"] select:hover,
+html[data-theme="light"] .chain-dropdown:hover,
+html[data-theme="light"] .form-control:hover,
+html[data-theme="light"] select:focus,
+html[data-theme="light"] .chain-dropdown:focus,
+html[data-theme="light"] .form-control:focus {
+    border-color: #0284c7 !important;
+    box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.16) !important;
+}
+
+/* Light Mode Fixes for 24/7 Spread Logs, Execution Diagnostics & Wallet Dropdown (v4.48) */
+html[data-theme="light"] .day-bucket-card .day-bucket-date {
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .day-bucket-card .day-bucket-meta,
+html[data-theme="light"] .day-bucket-card .day-bucket-meta span {
+    color: #334155 !important;
+}
+
+html[data-theme="light"] .day-bucket-card .day-bucket-meta strong {
+    color: #92400e !important;
+}
+
+html[data-theme="light"] #spreadLogsPeakSpread {
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] #spreadLogsPeakSummaryChip {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] #spreadLogsPeakSummaryChip .peak-badge,
+html[data-theme="light"] .peak-badge {
+    background: #fef3c7 !important;
+    color: #92400e !important;
+    border-color: #f59e0b !important;
+}
+
+html[data-theme="light"] #spreadLogsPeakSummaryChip strong {
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] #spreadLogsChipRoute {
+    color: #0369a1 !important;
+}
+
+html[data-theme="light"] #oppExecutionDiag {
+    background: #f8fafc !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] #oppExecutionDiag > div:first-child > span {
+    color: #475569 !important;
+}
+
+html[data-theme="light"] #oppDiagReason {
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] .full-address-mono {
+    color: #0369a1 !important;
+}
+
+html[data-theme="light"] .sidebar-profile-label {
+    color: #64748b !important;
 }
 
 

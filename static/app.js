@@ -215,29 +215,28 @@ function updateAuthHeaderUI() {
     const sidebarCard = document.getElementById("sidebarAccountCard");
     const sbAvatar = document.getElementById("sidebarAvatarInitial");
     const sbUser = document.getElementById("sidebarUsername");
-    const sbUid = document.getElementById("sidebarUserId");
     const sbDropAvatar = document.getElementById("sidebarDropdownAvatar");
-    const sbDropUser = document.getElementById("sidebarDropdownUsername");
     const sbDropUid = document.getElementById("sidebarDropdownUserId");
 
     if (currentAuthUser) {
         const uname = String(currentAuthUser.username || "User");
         const initial = uname.trim().charAt(0).toUpperCase() || "U";
-        const uidVal = currentAuthUser.id != null ? String(currentAuthUser.id) : "--";
+        const rawUid = currentAuthUser.id ?? currentAuthUser.user_id;
+        const uidVal = (rawUid != null && rawUid !== "") ? String(rawUid) : "--";
         if (loginBtn) loginBtn.style.display = "none";
         if (userPill) userPill.style.display = sidebarCard ? "none" : "inline-flex";
         if (usernameEl) usernameEl.textContent = uname;
         if (sidebarCard) sidebarCard.style.display = "block";
         if (sbAvatar) sbAvatar.textContent = initial;
         if (sbUser) sbUser.textContent = uname;
-        if (sbUid) sbUid.textContent = `User ID: ${uidVal}`;
         if (sbDropAvatar) sbDropAvatar.textContent = initial;
-        if (sbDropUser) sbDropUser.textContent = uname;
         if (sbDropUid) sbDropUid.textContent = `ID: ${uidVal}`;
     } else {
         if (loginBtn) loginBtn.style.display = "inline-flex";
         if (userPill) userPill.style.display = "none";
         if (sidebarCard) sidebarCard.style.display = "none";
+        if (sbUser) sbUser.textContent = "User";
+        if (sbDropUid) sbDropUid.textContent = "ID: --";
         closeSidebarProfileDropdown();
     }
 }

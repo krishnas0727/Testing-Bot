@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.46">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.49">
     <script>
         (function() {
             try {
@@ -69,7 +69,6 @@
         <div class="logo-icon">⚡</div>
         <div class="logo-text">
             <span class="logo-text-title" style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
-            <span class="logo-text-sub" style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">ARBITRUM L2 ATOMIC</span>
         </div>
     </div>
 
@@ -78,8 +77,8 @@
             <div class="sidebar-profile-left">
                 <div id="sidebarAvatarInitial" class="sidebar-avatar">U</div>
                 <div class="profile-trigger-text">
+                    <div class="sidebar-profile-label">Profile</div>
                     <div id="sidebarUsername" class="sidebar-username">User</div>
-                    <div id="sidebarUserId" class="sidebar-userid">User ID: --</div>
                 </div>
             </div>
             <span class="profile-trigger-caret">▾</span>
@@ -89,15 +88,14 @@
             <div class="sidebar-profile-header">
                 <div id="sidebarDropdownAvatar" class="sidebar-avatar">U</div>
                 <div>
-                    <div id="sidebarDropdownUsername" class="sidebar-username">User</div>
                     <div id="sidebarDropdownMeta" class="sidebar-user-online">● Online • <span id="sidebarDropdownUserId">ID: --</span></div>
                 </div>
             </div>
             <button type="button" class="sidebar-profile-menu-item" onclick="closeSidebarProfileDropdown(); switchTab(event, 'settings');">
-                <span>⚙ Web3 &amp; Protocol Settings</span>
+                <span>⚙ Settings</span>
             </button>
             <button type="button" class="sidebar-profile-menu-item" onclick="closeSidebarProfileDropdown(); showTreasuryModal();">
-                <span>🏛 Treasury &amp; Withdraw</span>
+                <span>🏛 Treasury</span>
                 <span id="sidebarWalletSnippet" class="sidebar-wallet-snippet">--</span>
             </button>
             <div class="sidebar-profile-theme-row">
@@ -121,38 +119,33 @@
     <nav>
         <a href="/" id="nav-dashboard" class="nav-link active" onclick="switchTab(event, 'dashboard')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
-            <span>Dashboard</span>
+            <span>Overview</span>
         </a>
         <a href="/prices" id="nav-prices" class="nav-link" onclick="switchTab(event, 'prices')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            <span>DEX Pools & Reserves</span>
+            <span>Liquidity Pools</span>
         </a>
         <a href="/arbitrage" id="nav-arbitrage" class="nav-link" onclick="switchTab(event, 'arbitrage')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
-            <span>DEX-to-DEX Arbitrage</span>
+            <span>Arbitrage</span>
         </a>
         <a href="/trades" id="nav-trades" class="nav-link" onclick="switchTab(event, 'trades')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="9"/></svg>
-            <span>On-Chain Audit Log</span>
+            <span>Trade History</span>
         </a>
         <a href="/spread-logs" id="nav-spread-logs" class="nav-link" onclick="switchTab(event, 'spread-logs')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 3 5-6"/></svg>
-            <span>24/7 Spread Logs</span>
+            <span>Spread Logs</span>
         </a>
         <a href="#treasury" id="nav-treasury" class="nav-link" onclick="event.preventDefault(); showTreasuryModal()">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M3 10h18M5 6l7-3 7 3M4 10v11M20 10v11M8 14v4M12 14v4M16 14v4"/></svg>
-            <span>Treasury & Withdraw</span>
+            <span>Treasury</span>
         </a>
         <a href="/settings" id="nav-settings" class="nav-link" onclick="switchTab(event, 'settings')">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span>Web3 & Protocol Settings</span>
+            <span>Settings</span>
         </a>
     </nav>
-
-    <div class="bot-status">
-        <span class="dot"></span>
-        <span id="sidebarStatusText">Web3 Connected</span>
-    </div>
 </aside>
 
 <!-- AUTO TRADE POPUP & TOAST CONTAINERS -->
@@ -237,8 +230,6 @@
     <div class="second-header">
         <div class="second-header-left">
             <span class="second-header-dot"></span>
-            <span class="second-header-title">SECURITY & WEB3 EXECUTION DOCK</span>
-            <span class="second-header-sep">•</span>
             <span id="globalNetworkBadge" class="global-network-badge" style="background:rgba(56, 189, 248, 0.12); border:1px solid #0284c7; color:#38bdf8; font-weight:800; font-size:11px; padding:3px 10px; border-radius:20px; letter-spacing:0.5px; display:inline-flex; align-items:center; gap:6px;">
                 <span class="network-dot dot-green" id="globalNetworkDot"></span>
                 <span id="globalNetworkText">NETWORK: BASE L2</span>
@@ -1395,6 +1386,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.46"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.49"></script>
 </body>
 </html>
