@@ -4629,12 +4629,22 @@ def _get_live_spreads_inflight_lock(cache_key: Tuple[int, float, int]) -> thread
         return lk
 
 
+def _get_all_chain_pairs(chain_id: int = 42161) -> Tuple[str, ...]:
+    """Return all configured pairs for chain_id (all 9 Arbitrum pairs on 42161)."""
+    reg_pairs = config.CHAIN_REGISTRY.get(int(chain_id), {}).get("pairs")
+    if isinstance(reg_pairs, (list, tuple)) and len(reg_pairs) > 0:
+        return tuple(str(p) for p in reg_pairs if isinstance(p, str) and "/" in p)
+    return _LIVE_SPREADS_PAIRS
+
+
 def _compute_live_spread_rows(
     target_cid: int = 42161,
     scan_amt: float = 5.0,
     uid: Optional[int] = None,
+    pairs: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], float]:
-    """Evaluate all 6 core Arbitrum pairs and return (rows, best_row, live_min_profit)."""
+    """Evaluate Arbitrum pairs and return (rows, best_row, live_min_profit)."""
+    target_pairs = tuple(pairs) if pairs else _LIVE_SPREADS_PAIRS
     import arbitrage as _arbitrage_mod
     analyze_fn = _arbitrage_mod.analyze_market if _arbitrage_mod.analyze_market is not analyze_market else analyze_market
     spread_user_settings = load_all_bot_settings(user_id=uid) if uid else None
@@ -4659,7 +4669,7 @@ def _compute_live_spread_rows(
                 scan_amt,
                 chain_id=target_cid,
                 trading_mode="LIVE",
-                pairs=list(_LIVE_SPREADS_PAIRS),
+                pairs=list(target_pairs),
                 include_v2=not (low_fee_v3_only and chain_has_v3),
             )
         except Exception:
@@ -4804,12 +4814,34 @@ def _compute_live_spread_rows(
         else:
             row_status = "WAITING"
 
+        def _fmt_fee_label(dex_nm: str, fee_bps_val: Any) -> str:
+            if "Camelot" in str(dex_nm or ""):
+                return "DYNAMIC"
+            try:
+                bps_i = int(fee_bps_val or 0)
+            except (TypeError, ValueError):
+                bps_i = 0
+            if bps_i <= 0:
+                return "--"
+            return f"{bps_i / 10000.0 * 100.0:.2f}%"
+
+        buy_fee_bps = int(br.get("buy_fee_tier_bps") or 0)
+        sell_fee_bps = int(br.get("sell_fee_tier_bps") or 0)
+        fee_tier_label = (
+            f"{_fmt_fee_label(buy_dex, buy_fee_bps)} -> {_fmt_fee_label(sell_dex, sell_fee_bps)}"
+            if (buy_dex and sell_dex and not no_v3_route)
+            else "--"
+        )
+
         return {
             "pair": pair_str,
             "route": route_str,
             "no_v3_route": no_v3_route,
             "buy_dex": buy_dex,
             "sell_dex": sell_dex,
+            "buy_fee_bps": buy_fee_bps,
+            "sell_fee_bps": sell_fee_bps,
+            "fee_tier_label": fee_tier_label,
             "buy_price": round(buy_price_val, price_dec),
             "sell_price": round(sell_price_val, price_dec),
             "price_decimals": price_dec,
@@ -4833,8 +4865,8 @@ def _compute_live_spread_rows(
             "is_best": False,
         }
 
-    with ThreadPoolExecutor(max_workers=len(_LIVE_SPREADS_PAIRS)) as executor:
-        rows = list(executor.map(_eval_spread_pair, _LIVE_SPREADS_PAIRS))
+    with ThreadPoolExecutor(max_workers=len(target_pairs)) as executor:
+        rows = list(executor.map(_eval_spread_pair, target_pairs))
 
     if low_fee_v3_only and chain_has_v3:
         rows = [
@@ -5263,7 +5295,11 @@ def live_spreads_api():
             scan_amt = 5.0
         scan_amt = max(float(getattr(config, "MIN_TRADE_AMOUNT", 0.0001)), scan_amt)
 
-        cache_key = (target_cid, round(scan_amt, 4), int(uid or 0))
+        all_pairs_raw = str(request.args.get("all_pairs") or "").strip().lower()
+        all_pairs_flag = all_pairs_raw in ("1", "true", "yes", "on")
+        eval_pairs = _get_all_chain_pairs(target_cid) if all_pairs_flag else _LIVE_SPREADS_PAIRS
+
+        cache_key = (target_cid, round(scan_amt, 4), int(uid or 0) + (1000000 if all_pairs_flag else 0))
         now_mono = time.monotonic()
         with _LIVE_SPREADS_CACHE_LOCK:
             cached_entry = _LIVE_SPREADS_CACHE.get(cache_key)
@@ -5287,8 +5323,9 @@ def live_spreads_api():
                 target_cid=target_cid,
                 scan_amt=scan_amt,
                 uid=uid,
+                pairs=eval_pairs,
             )
-            best_pair_name = best_row["pair"] if best_row else _LIVE_SPREADS_PAIRS[0]
+            best_pair_name = best_row["pair"] if best_row else eval_pairs[0]
             for r in rows:
                 r["is_best"] = (r["pair"] == best_pair_name)
 

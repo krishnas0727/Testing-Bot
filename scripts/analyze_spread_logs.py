@@ -7,6 +7,7 @@ import glob
 import math
 import os
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -154,13 +155,123 @@ def analyze_rows(rows: List[Dict[str, Any]], base_trade_usd: float = 20.0) -> No
     print("  -> Recommendation: Keep MAX_TRADE_SIZE_USD=500.0 and probe ($20, $50, $100, $250, $500) via QuoterV2,")
     print(f"     clamped to live wallet balance, vs fixed ${base_trade_usd:.0f} where fixed gas eats small spreads.")
 
+    # 4. All 9 Arbitrum pair coverage breakdown (why 0-row pairs were hidden)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import config as _cfg
+        all_arb_pairs = list((_cfg.CHAIN_REGISTRY.get(42161) or {}).get("pairs") or [])
+    except Exception:
+        all_arb_pairs = [
+            "WETH/USDC", "WETH/USDT", "USDC/USDT", "ARB/USDC",
+            "GMX/USDC", "PENDLE/USDC", "GMX/WETH", "PENDLE/WETH", "MAGIC/WETH",
+        ]
+
+    pair_counts = defaultdict(lambda: {"total": 0, "pos": 0, "max_spread": 0.0, "best_net": -999.0})
+    for r in rows:
+        ps = pair_counts[r["pair"]]
+        ps["total"] += 1
+        ps["max_spread"] = max(ps["max_spread"], r["spread_pct"])
+        ps["best_net"] = max(ps["best_net"], r["est_net"])
+        if r["est_net"] > 0.0:
+            ps["pos"] += 1
+
+    print("\n4) ALL 9 ARBITRUM PAIRS COVERAGE IN CSV ARCHIVE")
+    print(f"{'Pair':<13} {'CSV Rows':>9} {'+Net':>7} {'Max Spread %':>13} {'Best Net $':>12}  Note")
+    print("-" * 82)
+    for p in all_arb_pairs:
+        ps = pair_counts[p]
+        best_n = f"${ps['best_net']:.4f}" if ps["total"] > 0 else "--"
+        note = "OK" if ps["total"] > 0 else "0 rows (masked by higher-net pair or not in 6-pair logger)"
+        print(f"{p:<13} {ps['total']:>9,} {ps['pos']:>7,} {ps['max_spread']:>12.4f}% {best_n:>12}  {note}")
+
+
+def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float = 20.0) -> None:
+    """Query live MC3/QuoterV2 spread + fee tiers across ALL 9 Arbitrum pairs without starting Flask threads."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import arbitrage as _arb
+    import config as _cfg
+    import dex_engine as _de
+
+    all_pairs = list((_cfg.CHAIN_REGISTRY.get(chain_id) or {}).get("pairs") or [])
+    v3_only = _cfg.get_low_fee_v3_only()
+    mc3_by_pair = _de.fetch_all_quotes_multicall3(
+        float(trade_amount),
+        chain_id=chain_id,
+        trading_mode="LIVE",
+        pairs=all_pairs,
+        include_v2=not v3_only,
+    ) or {}
+
+    rows = []
+    for pair_str in all_pairs:
+        try:
+            mkt = _arb.analyze_market(
+                custom_amount=float(trade_amount),
+                chain_id=chain_id,
+                symbol=pair_str,
+                trading_mode="LIVE",
+                scan_all_pairs=False,
+                pre_fetched_quotes=mc3_by_pair.get(pair_str),
+                skip_alt_pair_enrich=True,
+            ) or {}
+        except Exception:
+            mkt = {}
+        br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
+        bd = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
+        sd = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
+        route = f"{bd} -> {sd}" if (bd and sd) else "N/A"
+        b_bps = int(br.get("buy_fee_tier_bps") or 0)
+        s_bps = int(br.get("sell_fee_tier_bps") or 0)
+        b_lbl = "DYNAMIC" if "Camelot" in bd else (f"{b_bps / 10000.0:.2f}%" if b_bps > 0 else "--")
+        s_lbl = "DYNAMIC" if "Camelot" in sd else (f"{s_bps / 10000.0:.2f}%" if s_bps > 0 else "--")
+        fee_lbl = f"{b_lbl} -> {s_lbl}" if (bd and sd) else "--"
+        sp = float(br.get("spread_pct") or 0.0)
+        req_sp = float(br.get("break_even_pct") or 0.0)
+        net_u = float(br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else -999.0)
+        st = str(br.get("execution_status") or ("NO_V3_ROUTE" if route == "N/A" else "WAITING"))
+        rows.append({
+            "pair": pair_str,
+            "route": route,
+            "fee_tier_label": fee_lbl,
+            "spread_pct": sp,
+            "break_even_pct": req_sp,
+            "net_profit_usdt": net_u,
+            "status": st,
+        })
+
+    rows.sort(key=lambda x: x["net_profit_usdt"], reverse=True)
+    print("\n" + "=" * 96)
+    print(f"LIVE 9-PAIR ARBITRUM DIAGNOSTICS (chain={chain_id}, size=${trade_amount:.2f})")
+    print(f"{'Pair':<13} {'Best V3 Route':<30} {'Fee Tiers':<18} {'Spread %':>9} {'Req %':>8} {'Est Net':>10} {'Status'}")
+    print("-" * 96)
+    for r in rows:
+        net_str = f"${r['net_profit_usdt']:>9.4f}" if r["net_profit_usdt"] > -900 else "      N/A"
+        print(
+            f"{r['pair']:<13} "
+            f"{r['route']:<30} "
+            f"{r['fee_tier_label']:<18} "
+            f"{r['spread_pct']:>8.4f}% "
+            f"{r['break_even_pct']:>7.4f}% "
+            f"{net_str} "
+            f"{r['status']}"
+        )
+    if rows:
+        w = rows[0]
+        print(f"Winner (logged by 1-row/sec CSV): {w['pair']} ({w['route']}) Net=${w['net_profit_usdt']:.4f}")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Analyze ArbiPulse 5-day IST spread log CSV files.")
     parser.add_argument("--csv", type=str, default="", help="Path to a single spread log CSV file.")
     parser.add_argument("--dir", type=str, default="logs", help="Directory containing spread_logs_*.csv files (default: logs).")
     parser.add_argument("--base-size", type=float, default=20.0, help="Current baseline trade size in USD (default: 20).")
+    parser.add_argument("--live", action="store_true", help="Print live spread & fee-tier diagnostics for ALL 9 Arbitrum pairs.")
     args = parser.parse_args()
+
+    if args.live:
+        print_all_pairs_live_diagnostics(chain_id=42161, trade_amount=args.base_size)
+        if not args.csv and not glob.glob(os.path.join(args.dir, "spread_logs_*.csv")):
+            return
 
     if args.csv:
         paths = [Path(args.csv)]
