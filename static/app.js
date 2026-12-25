@@ -1280,7 +1280,59 @@ function playTerminalSound(type) {
 // INITIALIZATION
 // ============================================================
 
+function resolveEffectiveTheme(pref) {
+    const p = String(pref || "default").toLowerCase();
+    if (p === "light" || p === "dark") return p;
+    try {
+        if (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) {
+            return "light";
+        }
+    } catch (_) {}
+    return "dark";
+}
+
+function syncThemeButtonsUI(pref) {
+    const activePref = String(pref || document.documentElement.dataset.themePref || "default").toLowerCase();
+    document.querySelectorAll(".theme-seg-btn[data-theme-option]").forEach((btn) => {
+        const opt = String(btn.getAttribute("data-theme-option") || "").toLowerCase();
+        btn.classList.toggle("active", opt === activePref);
+    });
+}
+
+function setAppTheme(pref, persist = true) {
+    const normalized = (pref === "light" || pref === "dark") ? pref : "default";
+    const resolved = resolveEffectiveTheme(normalized);
+    document.documentElement.dataset.themePref = normalized;
+    document.documentElement.dataset.theme = resolved;
+    if (persist) {
+        safeStorage.setItem("arbipulse_theme", normalized);
+    }
+    syncThemeButtonsUI(normalized);
+}
+
+(function initThemeSwitcher() {
+    const saved = safeStorage.getItem("arbipulse_theme") || document.documentElement.dataset.themePref || "default";
+    setAppTheme(saved, false);
+    try {
+        if (window.matchMedia) {
+            const mq = window.matchMedia("(prefers-color-scheme: dark)");
+            const onSysChange = () => {
+                const curPref = safeStorage.getItem("arbipulse_theme") || document.documentElement.dataset.themePref || "default";
+                if (curPref === "default") {
+                    setAppTheme("default", false);
+                }
+            };
+            if (typeof mq.addEventListener === "function") {
+                mq.addEventListener("change", onSysChange);
+            } else if (typeof mq.addListener === "function") {
+                mq.addListener(onSysChange);
+            }
+        }
+    } catch (_) {}
+})();
+
 document.addEventListener("DOMContentLoaded", () => {
+    syncThemeButtonsUI(safeStorage.getItem("arbipulse_theme") || document.documentElement.dataset.themePref || "default");
     restoreRouteAndConfigFromUrlAndStorage();
     initChart();
     initTerminalAudio();
@@ -3171,7 +3223,7 @@ function updateDashboardUI(payload) {
     }
     const targetChainInfo = SUPPORTED_CHAINS[activeChainId] || SUPPORTED_CHAINS[8453];
     const nativeSym = targetChainInfo.currency || (targetChainInfo.nativeCurrency ? targetChainInfo.nativeCurrency.symbol : "ETH");
-    const [baseSym, quoteSym] = (sym && sym.includes("/")) ? sym.split("/") : ["WETH", (activeChainId === 8453 ? "USDC" : "USDT")];
+    const [baseSym, quoteSym] = (sym && sym.includes("/")) ? sym.split("/") : ["WETH", getPreferredWalletQuoteSymbol()];
 
     setText("balETH", `${dispEth.toFixed(4)} ${nativeSym}`);
     setText("balETHusd", `≈ $${(dispEth * ethPrice).toFixed(2)} ${quoteSym}`);
@@ -3414,16 +3466,31 @@ function updateDashboardUI(payload) {
     renderExecutionPlanFromRoute(best && best.buy_dex ? best : null, tradeAmtDisplay, payload);
 }
 
+function getPreferredWalletQuoteSymbol() {
+    const usdc = Number((clientWalletBalances && clientWalletBalances.usdc) || (latestMarketData?.wallet?.usdc) || 0);
+    const usdt = Number((clientWalletBalances && clientWalletBalances.usdt) || (latestMarketData?.wallet?.usdt) || 0);
+    if (usdc > 0 && usdt <= 0) return "USDC";
+    if (usdt > 0 && usdc <= 0) return "USDT";
+    if (usdc > 0 && usdt > 0) return usdc >= usdt ? "USDC" : "USDT";
+    return "USD";
+}
+
 function getActiveQuoteCurrency(routeObj) {
+    const explicitTok = String(routeObj?.funding_token || routeObj?.quote_symbol || "").trim().toUpperCase();
+    if (explicitTok && explicitTok !== "AUTO") {
+        return explicitTok;
+    }
     const pairStr = String(
         routeObj?.token_pair
         || routeObj?.pair
         || (currentPairMode === "manual" ? currentSelectedSymbol : "")
         || latestMarketData?.symbol
-        || getSelectedChain()?.defaultPair
         || ""
     );
-    return pairStr.includes("/") ? (pairStr.split("/")[1].trim() || "USD") : "USD";
+    if (pairStr.includes("/")) {
+        return pairStr.split("/")[1].trim() || getPreferredWalletQuoteSymbol();
+    }
+    return getPreferredWalletQuoteSymbol();
 }
 
 function formatStatusWithQuoteCurrency(text, quoteSym) {
@@ -3476,6 +3543,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
     const availFlag = marketMeta?.arbitrage_available !== undefined ? marketMeta.arbitrage_available : latestMarketData?.arbitrage_available;
 
     setText("arbAmountIn", `$${amt.toFixed(2)} ${quoteSym}`);
+    setText("customTradeNotionalToken", quoteSym);
 
     if (!bestRoute || !bestRoute.buy_dex || !bestRoute.sell_dex || availFlag === false || isStale) {
         _latestExecutionPlanState = null;
@@ -6087,7 +6155,7 @@ function renderClientWalletBalances(chainId) {
     const ethPrice = latestMarketData && latestMarketData.summary && latestMarketData.summary.eth_price_usdt ? Number(latestMarketData.summary.eth_price_usdt) : 3000;
     const chainConfig = SUPPORTED_CHAINS[activeChain] || { short: "ETH", currency: "ETH", nativeCurrency: { symbol: "ETH" } };
     const nativeSym = chainConfig.currency || (chainConfig.nativeCurrency ? chainConfig.nativeCurrency.symbol : "ETH");
-    const quoteSym = (chainConfig.defaultPair && chainConfig.defaultPair.split("/")[1]) || (activeChain === 8453 ? "USDC" : "USDT");
+    const quoteSym = getActiveQuoteCurrency();
 
 
     setText("balETH", `${Number(clientWalletBalances.eth || 0).toFixed(4)} ${nativeSym}`);
@@ -7299,7 +7367,7 @@ async function executeMetaMaskOnChainTrade(options = {}) {
             : ["WETH", ""];
         let tokenInMeta = null;
         let availStable = 0;
-        let tokenSymbol = "USDT";
+        let tokenSymbol = getPreferredWalletQuoteSymbol();
 
         const usdcBalMm = Number(clientWalletBalances.usdc || 0);
         const usdtBalMm = Number(clientWalletBalances.usdt || 0);
@@ -8021,7 +8089,7 @@ async function refreshTreasuryStatus() {
                         return `
                             <div style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-bottom:1px solid rgba(255,255,255,0.05);">
                                 <div>
-                                    <span style="color:var(--text-bright); font-weight:700;">$${Math.abs(Number(w.amount || 0)).toFixed(4)} ${w.token || 'USDT'}</span>
+                                    <span style="color:var(--text-bright); font-weight:700;">$${Math.abs(Number(w.amount || 0)).toFixed(4)} ${w.token || getPreferredWalletQuoteSymbol()}</span>
                                     <span style="color:var(--text-muted); font-size:10px; margin-left:6px;">➔ ${shortRecip}</span>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px;">

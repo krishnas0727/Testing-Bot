@@ -6,7 +6,23 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ArbiPulse — Arbitrum L2 DEX Arbitrage Terminal</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.42">
+    <script>
+        (function() {
+            try {
+                var pref = localStorage.getItem("arbipulse_theme") || "default";
+                var resolved = pref;
+                if (pref === "default") {
+                    resolved = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+                }
+                document.documentElement.dataset.themePref = pref;
+                document.documentElement.dataset.theme = resolved;
+            } catch (e) {
+                document.documentElement.dataset.themePref = "default";
+                document.documentElement.dataset.theme = "dark";
+            }
+        })();
+    </script>
     <!-- Local First-Party Vendor Libraries (Prevents Browser Tracking Prevention Block Warnings) -->
     <script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
     <script src="{{ url_for('static', filename='vendor/ethers.umd.min.js') }}"></script>
@@ -622,7 +638,7 @@
                         </div>
                         <div style="margin-bottom:16px;">
                             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                                <label style="font-size:12px; color:var(--text-muted); margin:0;">Custom Trade Notional (USDT/USDC)</label>
+                                <label style="font-size:12px; color:var(--text-muted); margin:0;">Custom Trade Notional (<span id="customTradeNotionalToken">USDC</span>)</label>
                                 <span style="font-size:11px; color:var(--accent-cyan); font-weight:600;">Dynamic Sizing (Any Balance &gt; $0.00)</span>
                             </div>
                             <input type="number" id="customTradeInput" class="form-control" value="10" min="0.0001" max="5000" step="0.01" oninput="onCustomAmountChange()">
@@ -864,6 +880,18 @@
             <div class="panel-header">
                 <div>
                     <h2>Web3, Blockchain RPC &amp; Risk Settings</h2>
+                </div>
+            </div>
+
+            <div class="appearance-theme-card" id="appearanceThemeCard">
+                <div>
+                    <div class="appearance-theme-title">Appearance / Theme</div>
+                    <div class="appearance-theme-sub">Switch between Dark, Light, or OS Default</div>
+                </div>
+                <div class="theme-segmented-control" id="themeSegmentedControl" role="group" aria-label="Theme Mode">
+                    <button type="button" class="theme-seg-btn" data-theme-option="dark" onclick="setAppTheme('dark')">🌙 Dark</button>
+                    <button type="button" class="theme-seg-btn" data-theme-option="light" onclick="setAppTheme('light')">☀️ Light</button>
+                    <button type="button" class="theme-seg-btn" data-theme-option="default" onclick="setAppTheme('default')">🖥️ Default</button>
                 </div>
             </div>
 
@@ -1319,6 +1347,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.40"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.42"></script>
 </body>
 </html>
