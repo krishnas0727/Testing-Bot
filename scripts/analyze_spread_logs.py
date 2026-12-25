@@ -33,31 +33,34 @@ def _extract_ist_hour(ts_str: str) -> Optional[int]:
 
 
 def _normalize_row(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
-    pair = (row.get("Max-Diff Pair") or row.get("pair") or "").strip()
+    clean = {str(k).strip(): v for k, v in (row or {}).items() if k is not None}
+    pair = (clean.get("Max-Diff Pair") or clean.get("pair") or "").strip()
     if not pair or pair.upper() == "WARMING_UP":
         return None
 
-    route = (row.get("Best V3 Route") or "").strip()
+    route = (clean.get("Best V3 Route") or "").strip()
+    buy_d = (clean.get("buy_dex") or "").strip()
+    sell_d = (clean.get("sell_dex") or "").strip()
+    if "WARMING_UP" in buy_d.upper() or "WARMING_UP" in sell_d.upper() or "WARMING_UP" in route.upper():
+        return None
     if not route:
-        buy_d = (row.get("buy_dex") or "").strip()
-        sell_d = (row.get("sell_dex") or "").strip()
         if buy_d and sell_d:
             route = f"{buy_d} -> {sell_d}"
-    if not route or "WARMING_UP" in route.upper():
-        return None
+        else:
+            route = "N/A"
 
-    ts_ist = (row.get("Time IST") or row.get("timestamp_ist") or "").strip()
-    spread_pct = _parse_float(row.get("Max Spread %") if "Max Spread %" in row else row.get("max_spread_pct"))
-    req_spread_pct = _parse_float(row.get("Required Spread %") if "Required Spread %" in row else row.get("required_spread_pct"))
-    est_net = _parse_float(row.get("Est. Net") if "Est. Net" in row else row.get("est_net_usdt"))
+    ts_ist = (clean.get("Time IST") or clean.get("timestamp_ist") or "").strip()
+    spread_pct = _parse_float(clean.get("Max Spread %") if "Max Spread %" in clean else clean.get("max_spread_pct"))
+    req_spread_pct = _parse_float(clean.get("Required Spread %") if "Required Spread %" in clean else clean.get("required_spread_pct"))
+    est_net = _parse_float(clean.get("Est. Net") if "Est. Net" in clean else clean.get("est_net_usdt"))
 
     return {
         "timestamp_ist": ts_ist,
         "hour_ist": _extract_ist_hour(ts_ist),
         "pair": pair,
         "route": route,
-        "buy_price": _parse_float(row.get("Buy Price") if "Buy Price" in row else row.get("buy_price")),
-        "sell_price": _parse_float(row.get("Sell Price") if "Sell Price" in row else row.get("sell_price")),
+        "buy_price": _parse_float(clean.get("Buy Price") if "Buy Price" in clean else clean.get("buy_price")),
+        "sell_price": _parse_float(clean.get("Sell Price") if "Sell Price" in clean else clean.get("sell_price")),
         "spread_pct": spread_pct,
         "req_spread_pct": req_spread_pct,
         "est_net": est_net,
@@ -67,7 +70,7 @@ def _normalize_row(row: Dict[str, str]) -> Optional[Dict[str, Any]]:
 def load_csv_rows(csv_paths: List[Path]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for path in csv_paths:
-        with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
             reader = csv.DictReader(fh)
             for raw in reader:
                 norm = _normalize_row(raw)
@@ -194,6 +197,14 @@ def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float 
 
     all_pairs = list((_cfg.CHAIN_REGISTRY.get(chain_id) or {}).get("pairs") or [])
     v3_only = _cfg.get_low_fee_v3_only()
+    default_fee_pct = float(getattr(_cfg, "DEX_PROTOCOL_FEE_PCT", 0.30))
+    live_min_profit = float(
+        _cfg.compute_required_net_profit_usdt(
+            float(trade_amount),
+            min_profit_pct=_cfg.get_min_net_profit_pct(),
+            trading_mode="LIVE",
+        )
+    )
     mc3_by_pair = _de.fetch_all_quotes_multicall3(
         float(trade_amount),
         chain_id=chain_id,
@@ -219,16 +230,36 @@ def print_all_pairs_live_diagnostics(chain_id: int = 42161, trade_amount: float 
         br = mkt.get("best_route") if isinstance(mkt.get("best_route"), dict) else {}
         bd = str(br.get("buy_dex") or mkt.get("buy_dex") or "").strip()
         sd = str(br.get("sell_dex") or mkt.get("sell_dex") or "").strip()
-        route = f"{bd} -> {sd}" if (bd and sd) else "N/A"
+        no_v3_route = bool(br.get("no_v3_route", False) or not (bd and sd))
+        route = "NO V3 ROUTE" if no_v3_route else f"{bd} -> {sd}"
         b_bps = int(br.get("buy_fee_tier_bps") or 0)
         s_bps = int(br.get("sell_fee_tier_bps") or 0)
         b_lbl = "DYNAMIC" if "Camelot" in bd else (f"{b_bps / 10000.0:.2f}%" if b_bps > 0 else "--")
         s_lbl = "DYNAMIC" if "Camelot" in sd else (f"{s_bps / 10000.0:.2f}%" if s_bps > 0 else "--")
-        fee_lbl = f"{b_lbl} -> {s_lbl}" if (bd and sd) else "--"
-        sp = float(br.get("spread_pct") or 0.0)
-        req_sp = float(br.get("break_even_pct") or 0.0)
+        fee_lbl = f"{b_lbl} -> {s_lbl}" if not no_v3_route else "--"
+        sp = float(br.get("spread_pct") if br.get("spread_pct") is not None else (mkt.get("spread_pct") or 0.0))
+        gas_cost_usdt = float(br.get("gas_cost_usdt") if br.get("gas_cost_usdt") is not None else (mkt.get("gas_cost_usdt") or 0.0105))
+        if no_v3_route:
+            dex_fees_usdt = 0.0
+        elif br.get("dex_fees_usdt") is not None:
+            dex_fees_usdt = float(br.get("dex_fees_usdt"))
+        else:
+            b_fee = br.get("buy_fee_pct")
+            s_fee = br.get("sell_fee_pct")
+            if b_fee is not None or s_fee is not None:
+                b_f = float(b_fee if b_fee is not None else default_fee_pct)
+                s_f = float(s_fee if s_fee is not None else default_fee_pct)
+                dex_fees_usdt = float(trade_amount) * ((b_f + s_f) / 100.0)
+            else:
+                is_v3_pair = _cfg.is_v3_dex(bd, chain_id=chain_id) and _cfg.is_v3_dex(sd, chain_id=chain_id)
+                dex_fees_usdt = float(trade_amount) * (0.0002 if is_v3_pair else 0.006)
+        req_sp = float(
+            br.get("break_even_pct")
+            or br.get("required_spread_pct")
+            or round(((dex_fees_usdt + gas_cost_usdt + live_min_profit) / max(float(trade_amount), 1e-6)) * 100.0, 4)
+        )
         net_u = float(br.get("net_profit_usdt") if br.get("net_profit_usdt") is not None else -999.0)
-        st = str(br.get("execution_status") or ("NO_V3_ROUTE" if route == "N/A" else "WAITING"))
+        st = str(br.get("execution_status") or ("NO_V3_ROUTE" if no_v3_route else "EXECUTABLE"))
         rows.append({
             "pair": pair_str,
             "route": route,
