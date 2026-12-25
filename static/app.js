@@ -212,14 +212,65 @@ function updateAuthHeaderUI() {
     const loginBtn = document.getElementById("btnHeaderLogin");
     const userPill = document.getElementById("headerUserPill");
     const usernameEl = document.getElementById("headerUsername");
+    const sidebarCard = document.getElementById("sidebarAccountCard");
+    const sbAvatar = document.getElementById("sidebarAvatarInitial");
+    const sbUser = document.getElementById("sidebarUsername");
+    const sbUid = document.getElementById("sidebarUserId");
+    const sbDropAvatar = document.getElementById("sidebarDropdownAvatar");
+    const sbDropUser = document.getElementById("sidebarDropdownUsername");
+    const sbDropUid = document.getElementById("sidebarDropdownUserId");
+
     if (currentAuthUser) {
+        const uname = String(currentAuthUser.username || "User");
+        const initial = uname.trim().charAt(0).toUpperCase() || "U";
+        const uidVal = currentAuthUser.id != null ? String(currentAuthUser.id) : "--";
         if (loginBtn) loginBtn.style.display = "none";
-        if (userPill) userPill.style.display = "inline-flex";
-        if (usernameEl) usernameEl.textContent = currentAuthUser.username || "User";
+        if (userPill) userPill.style.display = sidebarCard ? "none" : "inline-flex";
+        if (usernameEl) usernameEl.textContent = uname;
+        if (sidebarCard) sidebarCard.style.display = "block";
+        if (sbAvatar) sbAvatar.textContent = initial;
+        if (sbUser) sbUser.textContent = uname;
+        if (sbUid) sbUid.textContent = `User ID: ${uidVal}`;
+        if (sbDropAvatar) sbDropAvatar.textContent = initial;
+        if (sbDropUser) sbDropUser.textContent = uname;
+        if (sbDropUid) sbDropUid.textContent = `ID: ${uidVal}`;
     } else {
         if (loginBtn) loginBtn.style.display = "inline-flex";
         if (userPill) userPill.style.display = "none";
+        if (sidebarCard) sidebarCard.style.display = "none";
+        closeSidebarProfileDropdown();
     }
+}
+
+function toggleSidebarProfileDropdown(event) {
+    if (event) event.stopPropagation();
+    const dd = document.getElementById("sidebarProfileDropdown");
+    const sidebar = document.getElementById("appSidebar");
+    if (!dd) return;
+    const isOpen = dd.style.display === "block";
+    dd.style.display = isOpen ? "none" : "block";
+    if (sidebar) sidebar.classList.toggle("profile-open", !isOpen);
+}
+
+function closeSidebarProfileDropdown() {
+    const dd = document.getElementById("sidebarProfileDropdown");
+    const sidebar = document.getElementById("appSidebar");
+    if (dd) dd.style.display = "none";
+    if (sidebar) sidebar.classList.remove("profile-open");
+}
+
+if (typeof document !== "undefined") {
+    document.addEventListener("click", (e) => {
+        const card = document.getElementById("sidebarAccountCard");
+        if (card && !card.contains(e.target)) {
+            closeSidebarProfileDropdown();
+        }
+    });
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+            closeSidebarProfileDropdown();
+        }
+    });
 }
 
 let authMode = "login";
@@ -6155,6 +6206,10 @@ function renderClientWalletBalances(chainId) {
     const ethPrice = latestMarketData && latestMarketData.summary && latestMarketData.summary.eth_price_usdt ? Number(latestMarketData.summary.eth_price_usdt) : 3000;
     const chainConfig = SUPPORTED_CHAINS[activeChain] || { short: "ETH", currency: "ETH", nativeCurrency: { symbol: "ETH" } };
     const nativeSym = chainConfig.currency || (chainConfig.nativeCurrency ? chainConfig.nativeCurrency.symbol : "ETH");
+    const walletSnippetEl = document.getElementById("sidebarWalletSnippet");
+    if (walletSnippetEl) {
+        walletSnippetEl.textContent = metamaskAccount ? `${metamaskAccount.slice(0, 6)}...${metamaskAccount.slice(-4)}` : "--";
+    }
     const quoteSym = getActiveQuoteCurrency();
 
 

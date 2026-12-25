@@ -5,8 +5,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ArbiPulse — Arbitrum L2 DEX Arbitrage Terminal</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.42">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.43">
     <script>
         (function() {
             try {
@@ -61,12 +64,57 @@
 
 <body>
 
-<aside class="sidebar">
+<aside class="sidebar" id="appSidebar">
     <div class="logo">
         <div class="logo-icon">⚡</div>
-        <div style="display:flex; flex-direction:column; gap:2px;">
-            <span style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
-            <span style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">ARBITRUM L2 ATOMIC</span>
+        <div class="logo-text" style="display:flex; flex-direction:column; gap:2px;">
+            <span class="logo-text-title" style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
+            <span class="logo-text-sub" style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">ARBITRUM L2 ATOMIC</span>
+        </div>
+    </div>
+
+    <div id="sidebarAccountCard" class="sidebar-account-card" style="display:none;">
+        <button type="button" id="sidebarProfileTrigger" class="sidebar-profile-trigger" onclick="toggleSidebarProfileDropdown(event)" title="Account &amp; Profile">
+            <div class="sidebar-profile-left">
+                <div id="sidebarAvatarInitial" class="sidebar-avatar">U</div>
+                <div class="profile-trigger-text">
+                    <div id="sidebarUsername" class="sidebar-username">User</div>
+                    <div id="sidebarUserId" class="sidebar-userid">User ID: --</div>
+                </div>
+            </div>
+            <span class="profile-trigger-caret">▾</span>
+        </button>
+
+        <div id="sidebarProfileDropdown" class="sidebar-profile-dropdown" style="display:none;" onclick="event.stopPropagation()">
+            <div class="sidebar-profile-header">
+                <div id="sidebarDropdownAvatar" class="sidebar-avatar">U</div>
+                <div>
+                    <div id="sidebarDropdownUsername" class="sidebar-username">User</div>
+                    <div id="sidebarDropdownMeta" class="sidebar-user-online">● Online • <span id="sidebarDropdownUserId">ID: --</span></div>
+                </div>
+            </div>
+            <button type="button" class="sidebar-profile-menu-item" onclick="closeSidebarProfileDropdown(); switchTab(event, 'settings');">
+                <span>⚙ Web3 &amp; Protocol Settings</span>
+            </button>
+            <button type="button" class="sidebar-profile-menu-item" onclick="closeSidebarProfileDropdown(); showTreasuryModal();">
+                <span>🏛 Treasury &amp; Withdraw</span>
+                <span id="sidebarWalletSnippet" class="sidebar-wallet-snippet">--</span>
+            </button>
+            <div class="sidebar-profile-theme-row">
+                <span style="font-size:11.5px; font-weight:600; color:var(--text-muted);">Appearance</span>
+                <div class="theme-segmented-control sidebar-theme-pills" role="group" aria-label="Sidebar Theme Switcher">
+                    <button type="button" class="theme-seg-btn" data-theme-option="dark" onclick="setAppTheme('dark')" title="Dark Mode">🌙</button>
+                    <button type="button" class="theme-seg-btn" data-theme-option="light" onclick="setAppTheme('light')" title="Light Mode">☀️</button>
+                    <button type="button" class="theme-seg-btn" data-theme-option="default" onclick="setAppTheme('default')" title="System Default">🖥️</button>
+                </div>
+            </div>
+            <div class="sidebar-profile-divider"></div>
+            <button type="button" class="sidebar-profile-menu-item danger" onclick="closeSidebarProfileDropdown(); handleUserLogout();">
+                <span>↪ Logout</span>
+            </button>
+            <button type="button" class="sidebar-profile-menu-item danger" onclick="closeSidebarProfileDropdown(); handleUserLogoutAll();">
+                <span>⛔ Logout All Devices</span>
+            </button>
         </div>
     </div>
 
@@ -1347,6 +1395,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.42"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.43"></script>
 </body>
 </html>
