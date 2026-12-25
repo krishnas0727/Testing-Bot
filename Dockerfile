@@ -37,4 +37,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD curl -f http://127.0.0.1:${PORT:-5000}/api/health || exit 1
 
 # Start production API server: 1 worker due to auto-trader lock
-CMD ["sh", "-c", "gunicorn app:app --workers 1 --bind 0.0.0.0:${PORT:-5000} --timeout 60"]
+CMD ["sh", "-c", "gunicorn app:app --workers 1 --threads 4 --bind 0.0.0.0:${PORT:-5000} --timeout 180"]

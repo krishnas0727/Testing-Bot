@@ -4861,7 +4861,7 @@ function updateApiTokenUI() {
     const statusEl = document.getElementById("cfgApiTokenStatus");
     if (statusEl) {
         if (currentAuthUser) {
-            statusEl.innerHTML = `<span style="color:var(--profit-color);">✓ Signed in as <b>${currentAuthUser.username}</b> (User ID: ${currentAuthUser.id})</span>`;
+            statusEl.innerHTML = `<span style="color:var(--profit-color);">✓ Signed in as <b>${currentAuthUser.username}</b> (User ID: ${currentAuthUser.id ?? currentAuthUser.user_id})</span>`;
             loadPlatformApiKeys();
         } else {
             statusEl.innerHTML = '<span style="color:#f59e0b;">⚠ Not signed in. <a href="javascript:showAuthModal(\'login\')" style="color:#38bdf8;">Sign in</a> to manage your Platform API keys.</span>';
