@@ -151,10 +151,56 @@ html[data-theme="light"] .data-table tbody tr:hover {
 }
 
 html[data-theme="light"] .modal-content,
-html[data-theme="light"] .live-confirm-modal {
+html[data-theme="light"] .live-confirm-modal,
+html[data-theme="light"] .exec-dialog {
     background: #ffffff !important;
     color: #0f172a !important;
-    border-color: rgba(15, 23, 42, 0.15) !important;
+    border-color: #e2e8f0 !important;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.18) !important;
+}
+
+/* Light Mode: Unified dark inline box -> clean light surface + dark text pairing */
+html[data-theme="light"] [style*="background:#0f172a"],
+html[data-theme="light"] [style*="background: #0f172a"],
+html[data-theme="light"] [style*="background:#1e293b"],
+html[data-theme="light"] [style*="background: #1e293b"],
+html[data-theme="light"] [style*="background:#111a2b"],
+html[data-theme="light"] [style*="background:#090d16"],
+html[data-theme="light"] [style*="background:#0b1329"],
+html[data-theme="light"] [style*="background:rgba(15,23,42"],
+html[data-theme="light"] [style*="background:rgba(15, 23, 42"],
+html[data-theme="light"] [style*="background:rgba(30,41,59"],
+html[data-theme="light"] [style*="background:rgba(30, 41, 59"],
+html[data-theme="light"] #execModalBody,
+html[data-theme="light"] #wethWrapperControls,
+html[data-theme="light"] #liveArmingControlSection,
+html[data-theme="light"] #treasuryHistoryContainer,
+html[data-theme="light"] #liveSpreadsUpdatedAgo,
+html[data-theme="light"] #headerChainSelect,
+html[data-theme="light"] #headerPairSelect {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] [style*="background:#020617"],
+html[data-theme="light"] #newApiKeyValue,
+html[data-theme="light"] pre {
+    background: #f1f5f9 !important;
+    border: 1px solid #cbd5e1 !important;
+    color: #0f172a !important;
+}
+
+html[data-theme="light"] #bypassProfitGuardContainer {
+    background: #fef3c7 !important;
+    border-color: #fcd34d !important;
+    color: #92400e !important;
+}
+
+html[data-theme="light"] #newApiKeyBanner {
+    background: #ecfdf5 !important;
+    border-color: #6ee7b7 !important;
+    color: #047857 !important;
 }
 
 html[data-theme="light"] #headerEmergencyStopBtn {
@@ -165,8 +211,8 @@ html[data-theme="light"] #headerEmergencyStopBtn {
 
 html[data-theme="light"] .wallet-pill,
 html[data-theme="light"] #btnWalletAddress {
-    background: #eff6ff !important;
-    color: #1d4ed8 !important;
+    background: #f0f9ff !important;
+    color: #0369a1 !important;
     border: 1px solid #93c5fd !important;
 }
 
@@ -192,20 +238,20 @@ html[data-theme="light"] .badge-active {
 
 html[data-theme="light"] .badge-red {
     background: #fef2f2 !important;
-    color: #dc2626 !important;
+    color: #b91c1c !important;
     border-color: #fca5a5 !important;
 }
 
 html[data-theme="light"] .badge-yellow {
-    background: #fffbeb !important;
-    color: #b45309 !important;
+    background: #fef3c7 !important;
+    color: #92400e !important;
     border-color: #fcd34d !important;
 }
 
 html[data-theme="light"] .badge-blue,
 html[data-theme="light"] .badge-mev-shield {
-    background: #eff6ff !important;
-    color: #0284c7 !important;
+    background: #f0f9ff !important;
+    color: #0369a1 !important;
     border-color: #93c5fd !important;
 }
 
@@ -214,7 +260,7 @@ html[data-theme="light"] .logo-text-title {
 }
 
 html[data-theme="light"] .logo-text-sub {
-    color: #0284c7 !important;
+    color: #0369a1 !important;
 }
 
 html[data-theme="light"] .sidebar-profile-dropdown {
@@ -248,13 +294,27 @@ html[data-theme="light"] small {
     color: #475569 !important;
 }
 
-html[data-theme="light"] [style*="color:#38bdf8"] {
-    color: #0284c7 !important;
+html[data-theme="light"] [style*="color:#38bdf8"],
+html[data-theme="light"] [style*="color:#00f2fe"] {
+    color: #0369a1 !important;
 }
 
 html[data-theme="light"] [style*="color:#10b981"],
-html[data-theme="light"] [style*="color:#22c55e"] {
+html[data-theme="light"] [style*="color:#22c55e"],
+html[data-theme="light"] [style*="color:#00f59b"],
+html[data-theme="light"] [style*="color:#34d399"] {
     color: #047857 !important;
+}
+
+html[data-theme="light"] [style*="color:#f59e0b"],
+html[data-theme="light"] [style*="color:#fbbf24"] {
+    color: #92400e !important;
+}
+
+html[data-theme="light"] [style*="color:#ef4444"],
+html[data-theme="light"] [style*="color:#fca5a5"],
+html[data-theme="light"] [style*="color:#f87171"] {
+    color: #b91c1c !important;
 }
 
 /* --- RESPONSIVE BOX CONTAINMENT & ANTI-OVERFLOW --- */

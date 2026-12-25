@@ -5509,12 +5509,12 @@ function showToast(message, type = "info", actionOpts = null) {
 
     const toast = document.createElement("div");
     toast.style.cssText = `
-        background: #0f172a;
+        background: var(--bg-card-elevated);
         border-left: 4px solid ${borderColor};
-        border-top: 1px solid #334155;
-        border-right: 1px solid #334155;
-        border-bottom: 1px solid #334155;
-        color: #f8fafc;
+        border-top: 1px solid var(--border-color);
+        border-right: 1px solid var(--border-color);
+        border-bottom: 1px solid var(--border-color);
+        color: var(--text-bright);
         padding: 12px 18px;
         border-radius: 8px;
         font-size: 13px;
