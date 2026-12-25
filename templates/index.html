@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.43">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.44">
     <script>
         (function() {
             try {
@@ -67,7 +67,7 @@
 <aside class="sidebar" id="appSidebar">
     <div class="logo">
         <div class="logo-icon">⚡</div>
-        <div class="logo-text" style="display:flex; flex-direction:column; gap:2px;">
+        <div class="logo-text">
             <span class="logo-text-title" style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
             <span class="logo-text-sub" style="font-size:9px; font-weight:800; color:#00f2fe; letter-spacing:0.6px; text-transform:uppercase;">ARBITRUM L2 ATOMIC</span>
         </div>
@@ -400,7 +400,7 @@
                 </div>
                 <div style="display:flex; align-items:center; gap:8px;">
                     <label for="liveSpreadChartPairSelect" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
-                    <select id="liveSpreadChartPairSelect" class="form-control" onchange="onLiveSpreadChartPairChange(this.value)" style="width:168px; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
+                    <select id="liveSpreadChartPairSelect" class="form-control" onchange="onLiveSpreadChartPairChange(this.value)" style="min-width:196px; width:auto; max-width:100%; padding:5px 10px; font-size:12px; font-family:var(--font-mono);">
                         <option value="AUTO" selected>⚡ Auto-Best (Live)</option>
                         <option value="ARB/USDC">ARB/USDC</option>
                         <option value="WETH/USDC">WETH/USDC</option>
@@ -1395,6 +1395,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.43"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.44"></script>
 </body>
 </html>

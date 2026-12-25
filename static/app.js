@@ -1350,6 +1350,48 @@ function syncThemeButtonsUI(pref) {
     });
 }
 
+function getChartThemeColors() {
+    const isLight = (document.documentElement.dataset.theme === "light");
+    return isLight
+        ? {
+            legend: "#334155",
+            tickX: "#475569",
+            tickY: "#334155",
+            grid: "rgba(15, 23, 42, 0.08)",
+            border: "rgba(15, 23, 42, 0.16)",
+        }
+        : {
+            legend: "#cbd5e1",
+            tickX: "#64748b",
+            tickY: "#94a3b8",
+            grid: "rgba(56, 189, 248, 0.06)",
+            border: "rgba(56, 189, 248, 0.15)",
+        };
+}
+
+function applyChartTheme() {
+    if (!liveChart || !liveChart.options) return;
+    const tc = getChartThemeColors();
+    if (liveChart.options.plugins?.legend?.labels) {
+        liveChart.options.plugins.legend.labels.color = tc.legend;
+    }
+    if (liveChart.options.scales?.x) {
+        if (liveChart.options.scales.x.grid) {
+            liveChart.options.scales.x.grid.color = tc.grid;
+            liveChart.options.scales.x.grid.borderColor = tc.border;
+        }
+        if (liveChart.options.scales.x.ticks) liveChart.options.scales.x.ticks.color = tc.tickX;
+    }
+    if (liveChart.options.scales?.y) {
+        if (liveChart.options.scales.y.grid) {
+            liveChart.options.scales.y.grid.color = tc.grid;
+            liveChart.options.scales.y.grid.borderColor = tc.border;
+        }
+        if (liveChart.options.scales.y.ticks) liveChart.options.scales.y.ticks.color = tc.tickY;
+    }
+    try { liveChart.update("none"); } catch (_) {}
+}
+
 function setAppTheme(pref, persist = true) {
     const normalized = (pref === "light" || pref === "dark") ? pref : "default";
     const resolved = resolveEffectiveTheme(normalized);
@@ -1359,6 +1401,7 @@ function setAppTheme(pref, persist = true) {
         safeStorage.setItem("arbipulse_theme", normalized);
     }
     syncThemeButtonsUI(normalized);
+    applyChartTheme();
 }
 
 (function initThemeSwitcher() {
@@ -1738,8 +1781,8 @@ function initChart() {
                     display: true,
                     position: "top",
                     labels: {
-                        color: "#cbd5e1",
-                        font: { family: "'Inter', sans-serif", size: 11, weight: "600" },
+                        color: getChartThemeColors().legend,
+                        font: { family: "'Plus Jakarta Sans', sans-serif", size: 11, weight: "600" },
                         boxWidth: 12,
                         boxHeight: 12,
                         usePointStyle: true
@@ -1787,9 +1830,9 @@ function initChart() {
             },
             scales: {
                 x: {
-                    grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
+                    grid: { color: getChartThemeColors().grid, borderColor: getChartThemeColors().border },
                     ticks: {
-                        color: "#64748b",
+                        color: getChartThemeColors().tickX,
                         font: { family: "'JetBrains Mono', monospace", size: 10 },
                         maxRotation: 0,
                         autoSkip: true,
@@ -1797,9 +1840,9 @@ function initChart() {
                     }
                 },
                 y: {
-                    grid: { color: "rgba(56, 189, 248, 0.06)", borderColor: "rgba(56, 189, 248, 0.15)" },
+                    grid: { color: getChartThemeColors().grid, borderColor: getChartThemeColors().border },
                     ticks: {
-                        color: "#94a3b8",
+                        color: getChartThemeColors().tickY,
                         font: { family: "'JetBrains Mono', monospace", size: 10 },
                         callback: (v) => `${Number(v).toFixed(2)}%`
                     }

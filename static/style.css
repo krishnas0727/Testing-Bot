@@ -232,6 +232,53 @@ html[data-theme="light"] .sidebar-profile-menu-item:hover {
     background: #f1f5f9 !important;
 }
 
+html[data-theme="light"] .auto-trade-reason {
+    color: #92400e !important;
+    background: #fef3c7 !important;
+    border-color: #fcd34d !important;
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-weight: 600;
+}
+
+html[data-theme="light"] [style*="color:#94a3b8"],
+html[data-theme="light"] [style*="color:#64748b"],
+html[data-theme="light"] .panel-header p,
+html[data-theme="light"] small {
+    color: #475569 !important;
+}
+
+html[data-theme="light"] [style*="color:#38bdf8"] {
+    color: #0284c7 !important;
+}
+
+html[data-theme="light"] [style*="color:#10b981"],
+html[data-theme="light"] [style*="color:#22c55e"] {
+    color: #047857 !important;
+}
+
+/* --- RESPONSIVE BOX CONTAINMENT & ANTI-OVERFLOW --- */
+.panel,
+.settings-col-card,
+.dex-wallet-item,
+.kpi-card,
+.header-status-strip,
+.second-header-right {
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.header-status-strip,
+.second-header-right {
+    flex-wrap: wrap;
+}
+
+.table-responsive {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
 html[data-theme="light"] [style*="color:#f8fafc"],
 html[data-theme="light"] [style*="color:#e2e8f0"],
 html[data-theme="light"] [style*="color:#cbd5e1"],
@@ -405,7 +452,11 @@ a {
     .sidebar:not(:hover):not(.profile-open) .profile-trigger-caret,
     .sidebar:not(:hover):not(.profile-open) nav a span,
     .sidebar:not(:hover):not(.profile-open) .bot-status span:not(.dot) {
-        display: none;
+        display: none !important;
+        opacity: 0;
+        width: 0;
+        overflow: hidden;
+        pointer-events: none;
     }
 
     .sidebar:not(:hover):not(.profile-open) .logo,
@@ -416,6 +467,13 @@ a {
         padding-left: 8px;
         padding-right: 8px;
     }
+}
+
+.logo-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
 }
 
 .sidebar-account-card {
