@@ -1708,7 +1708,9 @@ def analyze_market(
                     tri_v3_map = {}
                     for v3n in v3_proto_names:
                         try:
-                            tri_v3_map[v3n] = fetch_v3_quote(v3n, trade_amount, b_s, q_s, chain_id=chain_id_val, trading_mode=mode)
+                            q_tri = fetch_v3_quote(v3n, trade_amount, b_s, q_s, chain_id=chain_id_val, trading_mode=mode)
+                            if q_tri is not None:
+                                tri_v3_map[v3n] = q_tri
                         except Exception:
                             pass
                     if tri_v3_map:

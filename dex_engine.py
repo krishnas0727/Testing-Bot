@@ -716,6 +716,14 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
     quote_info = tokens.get(quote_sym, {"decimals": 6, "address": ""})
 
     if not pair_addr and not is_mock:
+        if dex_name == "Camelot_V3":
+            factory_addr = (chain_info.get("factories") or {}).get(dex_name, "")
+            b_addr_l = str(base_info.get("address") or "").lower()
+            q_addr_l = str(quote_info.get("address") or "").lower()
+            if factory_addr and b_addr_l and q_addr_l:
+                miss_k = (cid, factory_addr.lower(), min(b_addr_l, q_addr_l), max(b_addr_l, q_addr_l))
+                _MISSING_PAIR_CACHE[miss_k] = (time.time(), "pair=None")
+            return None
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
             f"(pair=None). Refusing to use simulated pools outside MOCK mode."
@@ -767,6 +775,8 @@ def get_dex_reserves(dex_name: str, base_sym: str = "WETH", quote_sym: str = "US
             onchain_success = False
 
     if not onchain_success and not is_mock:
+        if dex_name == "Camelot_V3" and not pair_addr:
+            return None
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
             f"(pair={pair_addr}). Refusing to use simulated pools outside MOCK mode."
@@ -1805,6 +1815,12 @@ def fetch_v3_quote(
             is_dynamic_fee=is_dyn_fee,
         )
     elif not is_mock:
+        if dex_name == "Camelot_V3" and (base_sym.upper(), quote_sym.upper()) in (("WETH", "USDT"), ("USDT", "WETH")) and not best_pool_meta.get("pool_address"):
+            if base_addr and quote_addr and quoter_v2:
+                for tier in fee_tiers:
+                    miss_k = (cid, "v3_tier", quoter_v2.lower(), quote_addr.lower(), base_addr.lower(), tier)
+                    _MISSING_PAIR_CACHE[miss_k] = (now, "pair=None")
+            return None
         raise RuntimeError(
             f"On-chain reserves unavailable for {dex_name} {base_sym}/{quote_sym} "
             f"(pair=None / negligible liquidity). Refusing to use simulated pools outside MOCK mode."
@@ -1872,6 +1888,8 @@ def get_dex_quote(dex_name: str, amount_usdt: float, base_sym: str = "WETH", quo
         return fetch_v3_quote(dex_name, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
 
     pool = get_dex_reserves(dex_name, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+    if pool is None:
+        return None
     base_res = pool["base_reserve"]
     quote_res = pool["quote_reserve"]
     spot_price = pool["spot_price"]
@@ -2610,7 +2628,8 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
             dex = futures[future]
             try:
                 dex_name, q = future.result()
-                quotes[dex_name] = q
+                if q is not None:
+                    quotes[dex_name] = q
             except Exception as exc:
                 if _is_expected_skip_error(exc):
                     skipped_dexes.add(dex)
@@ -2622,7 +2641,9 @@ def get_all_dex_quotes(amount_usdt: float, base_sym: str = "WETH", quote_sym: st
             continue
         try:
             time.sleep(0.08)
-            quotes[dex] = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+            q_fb = get_dex_quote(dex, amount_usdt, base_sym, quote_sym, chain_id=chain_id, trading_mode=trading_mode)
+            if q_fb is not None:
+                quotes[dex] = q_fb
         except Exception as exc:
             if not _is_expected_skip_error(exc):
                 print(f"[DEX Engine] Fallback quote error for {dex}: {exc}", flush=True)
