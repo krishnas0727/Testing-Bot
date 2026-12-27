@@ -1217,11 +1217,36 @@ function invalidateAndResetChainUI(newChainId) {
     }
 }
 
-// Web Audio API State & Synthesizer
+// Token Flow Display Helpers (Buy -> Bridge -> Sell -> Profit Token)
+function getPairTokens(pairStr) {
+    const raw = String(pairStr || (typeof currentSelectedSymbol !== "undefined" ? currentSelectedSymbol : "") || "WETH/USDC").trim();
+    if (raw.includes("/")) {
+        const parts = raw.split("/");
+        return { base: (parts[0] || "WETH").trim(), quote: (parts[1] || "USDC").trim() };
+    }
+    return { base: "WETH", quote: "USDC" };
+}
+
+function formatTokenFlow(pairStr, compact = false) {
+    const { base, quote } = getPairTokens(pairStr);
+    return compact
+        ? `Buy: ${quote}→${base} | Sell: ${base}→${quote} | Profit: ${quote}`
+        : `${quote} → ${base} → ${quote}`;
+}
+
+function formatSignedNetWithToken(netVal, pairStr, decimals = 4) {
+    const num = Number(netVal || 0);
+    const sign = num >= 0 ? "+" : "-";
+    const { quote } = getPairTokens(pairStr);
+    return `${sign}$${Math.abs(num).toFixed(decimals)} ${quote}`;
+}
+
+// Web Audio API State & Synthesizer (Subtle Trading-Terminal Alerts)
 let terminalAudioCtx = null;
 let terminalSoundEnabled = safeStorage.getItem("terminalSoundEnabled") !== "false";
 let lastChimedRoute = "";
 let lastChimeTime = 0;
+const POSITIVE_ALERT_COOLDOWN_MS = 12000;
 
 function initTerminalAudio() {
     updateAudioButtonUI();
@@ -1233,13 +1258,21 @@ function initTerminalAudio() {
             } catch (e) {}
         }
         if (terminalAudioCtx && terminalAudioCtx.state === "suspended") {
-            terminalAudioCtx.resume();
+            terminalAudioCtx.resume().catch(() => {});
         }
-        window.removeEventListener("pointerdown", unlockAudio);
-        window.removeEventListener("keydown", unlockAudio);
     };
     window.addEventListener("pointerdown", unlockAudio, { once: true });
     window.addEventListener("keydown", unlockAudio, { once: true });
+    window.addEventListener("click", unlockAudio, { once: true });
+}
+
+function playPositiveSpreadChime(routeKey = "") {
+    if (!terminalSoundEnabled) return;
+    const nowMs = Date.now();
+    if (nowMs - lastChimeTime < POSITIVE_ALERT_COOLDOWN_MS) return;
+    lastChimeTime = nowMs;
+    if (routeKey) lastChimedRoute = routeKey;
+    playTerminalSound("profitable");
 }
 
 function toggleTerminalAudio() {
@@ -1248,9 +1281,9 @@ function toggleTerminalAudio() {
     updateAudioButtonUI();
     if (terminalSoundEnabled) {
         playTerminalSound("test");
-        showToast("🔊 Audio Chimes Enabled", "info");
+        showToast("🔊 Audio Alerts Enabled", "info");
     } else {
-        showToast("🔇 Audio Chimes Muted", "info");
+        showToast("🔇 Audio Alerts Muted", "info");
     }
 }
 
@@ -1260,11 +1293,31 @@ function updateAudioButtonUI() {
         if (terminalSoundEnabled) {
             btn.innerHTML = `<span style="font-size:12px;">🔊</span> <span id="soundToggleLabel" style="font-size:11px; font-weight:700;">Sound ON</span>`;
             btn.className = "sound-toggle-pill sound-active";
+            btn.setAttribute("aria-pressed", "true");
         } else {
             btn.innerHTML = `<span style="font-size:12px;">🔇</span> <span id="soundToggleLabel" style="font-size:11px; font-weight:700;">Muted</span>`;
             btn.className = "sound-toggle-pill sound-muted";
+            btn.setAttribute("aria-pressed", "false");
         }
     }
+}
+
+function _playTone(ctx, { freq, endFreq = null, type = "sine", startOffset = 0, duration = 0.16, peakGain = 0.04 }) {
+    const t0 = ctx.currentTime + startOffset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (endFreq && endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(endFreq, t0 + duration);
+    }
+    gain.gain.setValueAtTime(0.0001, t0);
+    gain.gain.linearRampToValueAtTime(peakGain, t0 + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + duration + 0.01);
 }
 
 function playTerminalSound(type) {
@@ -1276,50 +1329,23 @@ function playTerminalSound(type) {
             terminalAudioCtx = new AudioContextClass();
         }
         if (terminalAudioCtx.state === "suspended") {
-            terminalAudioCtx.resume();
+            terminalAudioCtx.resume().catch(() => {});
         }
-        const now = terminalAudioCtx.currentTime;
-        const osc = terminalAudioCtx.createOscillator();
-        const gain = terminalAudioCtx.createGain();
-        osc.connect(gain);
-        gain.connect(terminalAudioCtx.destination);
-
         if (type === "opp" || type === "profitable") {
-            osc.type = "sine";
-            osc.frequency.setValueAtTime(587.33, now);
-            osc.frequency.exponentialRampToValueAtTime(880, now + 0.15);
-            gain.gain.setValueAtTime(0.001, now);
-            gain.gain.linearRampToValueAtTime(0.12, now + 0.04);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-            osc.start(now);
-            osc.stop(now + 0.35);
+            // Soft, clean two-note ascending chime (C5 -> E5)
+            _playTone(terminalAudioCtx, { freq: 523.25, type: "sine", startOffset: 0.00, duration: 0.14, peakGain: 0.038 });
+            _playTone(terminalAudioCtx, { freq: 659.25, type: "sine", startOffset: 0.11, duration: 0.22, peakGain: 0.042 });
         } else if (type === "trade_success") {
-            osc.type = "triangle";
-            osc.frequency.setValueAtTime(523.25, now);
-            osc.frequency.setValueAtTime(659.25, now + 0.08);
-            osc.frequency.setValueAtTime(783.99, now + 0.16);
-            osc.frequency.setValueAtTime(1046.50, now + 0.24);
-            gain.gain.setValueAtTime(0.001, now);
-            gain.gain.linearRampToValueAtTime(0.15, now + 0.05);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-            osc.start(now);
-            osc.stop(now + 0.55);
+            // Crisp harmonic confirmation chord (C5 -> E5 -> G5)
+            _playTone(terminalAudioCtx, { freq: 523.25, type: "sine", startOffset: 0.00, duration: 0.16, peakGain: 0.042 });
+            _playTone(terminalAudioCtx, { freq: 659.25, type: "sine", startOffset: 0.07, duration: 0.20, peakGain: 0.045 });
+            _playTone(terminalAudioCtx, { freq: 783.99, type: "triangle", startOffset: 0.14, duration: 0.30, peakGain: 0.038 });
         } else if (type === "alert" || type === "error") {
-            osc.type = "sawtooth";
-            osc.frequency.setValueAtTime(220, now);
-            osc.frequency.linearRampToValueAtTime(160, now + 0.2);
-            gain.gain.setValueAtTime(0.001, now);
-            gain.gain.linearRampToValueAtTime(0.08, now + 0.04);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.25);
-            osc.start(now);
-            osc.stop(now + 0.25);
+            // Subtle low muted tone (short, non-harsh)
+            _playTone(terminalAudioCtx, { freq: 220.0, endFreq: 174.61, type: "triangle", startOffset: 0.00, duration: 0.18, peakGain: 0.04 });
         } else {
-            osc.type = "sine";
-            osc.frequency.setValueAtTime(700, now);
-            gain.gain.setValueAtTime(0.05, now);
-            gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.08);
-            osc.start(now);
-            osc.stop(now + 0.08);
+            // Soft mute-toggle confirmation ping
+            _playTone(terminalAudioCtx, { freq: 659.25, type: "sine", startOffset: 0.00, duration: 0.11, peakGain: 0.032 });
         }
     } catch (e) {
         console.warn("WebAudio synthesis notice:", e);
@@ -1707,10 +1733,10 @@ function syncActivePairIndicators() {
     const dashRouteLbl = document.getElementById("dashActiveRouteLabel");
     if (dashRouteLbl) {
         const routeTxt = (activeRow && activeRow.route && activeRow.route !== "N/A")
-            ? `${activeRow.route} (Net: ${Number(activeRow.net_profit_usdt || 0) >= 0 ? "+" : "-"}$${Math.abs(Number(activeRow.net_profit_usdt || 0)).toFixed(4)})`
+            ? `${activeRow.route} (${formatTokenFlow(activePair, false)} | Net: ${formatSignedNetWithToken(activeRow.net_profit_usdt || 0, activePair, 4)})`
             : (currentSelectedRoute && currentSelectedRoute.buy_dex && currentSelectedRoute.sell_dex
-                ? `${currentSelectedRoute.buy_dex} -> ${currentSelectedRoute.sell_dex}`
-                : "Scanning best Arbitrum V3 route...");
+                ? `${currentSelectedRoute.buy_dex} -> ${currentSelectedRoute.sell_dex} (${formatTokenFlow(activePair, false)})`
+                : `Scanning best Arbitrum V3 route (${formatTokenFlow(activePair, false)})...`);
         dashRouteLbl.innerText = `Synced active pair (${activePair}): ${routeTxt}`;
     }
 }
@@ -1989,8 +2015,7 @@ function renderLiveSpreadsTable() {
             : (isAmber
                 ? "background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.45);"
                 : "background:rgba(148,163,184,0.12); color:#94a3b8; border:1px solid rgba(148,163,184,0.28);");
-        const netSign = netNum >= 0 ? "+" : "-";
-        const netFormatted = `${netSign}$${Math.abs(netNum).toFixed(4)}`;
+        const netFormatted = formatSignedNetWithToken(netNum, pairEsc, 4);
         const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
         const reqFormatted = `${beNum.toFixed(4)}%`;
         const gapFormatted = `${gapNum >= 0 ? "+" : ""}${gapNum.toFixed(4)}%`;
@@ -2002,9 +2027,13 @@ function renderLiveSpreadsTable() {
         const bestRowPill = (currentPairMode === "auto" && pairEsc === _latestLiveSpreadBestPair)
             ? ' <span class="badge badge-green" style="font-size:9px; margin-left:6px; padding:1px 6px;">AUTO-BEST</span>'
             : (isHighlighted ? ' <span class="badge badge-blue" style="font-size:9px; margin-left:6px; padding:1px 6px;">ACTIVE</span>' : "");
+        const tokenFlowTxt = formatTokenFlow(pairEsc, false);
 
-        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (Required: ${reqFormatted}, Gap: ${gapFormatted}${liqHint})">
-            <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">${pairEsc}${bestRowPill}</td>
+        return `<tr onclick="quickSwitchPair('${pairEsc}')" style="${rowStyle}" title="Click to lock active pair to ${pairEsc} (${formatTokenFlow(pairEsc, true)} | Required: ${reqFormatted}, Gap: ${gapFormatted}${liqHint})">
+            <td style="font-weight:700; font-family:var(--font-mono); color:#f8fafc;">
+                <div>${pairEsc}${bestRowPill}</div>
+                <div style="font-size:10px; font-weight:500; color:#64748b; margin-top:2px;">${tokenFlowTxt}</div>
+            </td>
             <td style="font-family:var(--font-mono); color:#94a3b8; font-size:11px;">${routeEsc}</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1; line-height:1.35;">
                 <div><span style="color:#64748b; font-size:10px;">B:</span> ${buyPStr}</div>
@@ -2020,6 +2049,10 @@ function renderLiveSpreadsTable() {
         </tr>`;
     }).join("");
     _setDomHtmlIfChanged(tbody, rowsHtml);
+    const positiveLiveRow = visibleRows.find(r => !r.is_illiquid && !r.unrealistic_spread_guard && Number(r.net_profit_usdt || 0) > 0);
+    if (positiveLiveRow) {
+        playPositiveSpreadChime(`${positiveLiveRow.pair}:${positiveLiveRow.route}`);
+    }
 }
 
 function selectBestPairByNetProfit(rows) {
@@ -2463,12 +2496,11 @@ function renderSpreadLogsSummaryAndRows(data) {
     }
     updateEstNetColumnHeaders(data.trade_amount !== undefined ? data.trade_amount : selectedTradeAmount);
 
-    const rawLogs = Array.isArray(data.logs) ? data.logs : [];
+    const rawLogs = Array.isArray(data.logs) ? data.logs.filter(item => item && String(item.pair || "").toUpperCase() !== "WARMING_UP") : [];
     let bestLoadedIdx = -1;
     let bestLoadedNet = -Infinity;
     let bestLoadedSpread = -Infinity;
     rawLogs.forEach((item, idx) => {
-        if (!item || item.pair === "WARMING_UP") return;
         const net = Number(item.est_net_usdt !== undefined ? item.est_net_usdt : -999);
         const sp = Number(item.max_spread_pct || 0);
         if (net > bestLoadedNet || (net === bestLoadedNet && sp > bestLoadedSpread)) {
@@ -2479,26 +2511,38 @@ function renderSpreadLogsSummaryAndRows(data) {
     });
     const bestLoadedRow = bestLoadedIdx >= 0 ? rawLogs[bestLoadedIdx] : null;
 
-    const peakSpread = Number(data.peak_spread_pct !== undefined ? data.peak_spread_pct : (bestLoadedRow ? bestLoadedRow.max_spread_pct : 0));
-    const peakPairStr = String((data.peak_pair && data.peak_pair !== "--") ? data.peak_pair : (bestLoadedRow ? bestLoadedRow.pair : "--"));
-    const peakBuy = String(data.peak_buy_dex || (bestLoadedRow ? bestLoadedRow.buy_dex : "") || "");
-    const peakSell = String(data.peak_sell_dex || (bestLoadedRow ? bestLoadedRow.sell_dex : "") || "");
-    const peakRouteStr = (peakBuy && peakSell) ? `${peakBuy} -> ${peakSell}` : "--";
-    const peakTimeStr = String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
+    const rawPeakPair = String(data.peak_pair || "").trim();
+    const isWarmingPeak = !rawPeakPair || rawPeakPair === "--" || rawPeakPair.toUpperCase() === "WARMING_UP";
+    const peakSpread = isWarmingPeak
+        ? Number(bestLoadedRow ? bestLoadedRow.max_spread_pct : 0)
+        : Number(data.peak_spread_pct !== undefined ? data.peak_spread_pct : (bestLoadedRow ? bestLoadedRow.max_spread_pct : 0));
+    const peakPairStr = isWarmingPeak ? String(bestLoadedRow ? bestLoadedRow.pair : "--") : rawPeakPair;
+    const peakBuy = isWarmingPeak ? String(bestLoadedRow ? bestLoadedRow.buy_dex : "") : String(data.peak_buy_dex || (bestLoadedRow ? bestLoadedRow.buy_dex : "") || "");
+    const peakSell = isWarmingPeak ? String(bestLoadedRow ? bestLoadedRow.sell_dex : "") : String(data.peak_sell_dex || (bestLoadedRow ? bestLoadedRow.sell_dex : "") || "");
+    const peakRouteStr = (peakBuy && peakSell && peakBuy.toUpperCase() !== "WARMING_UP")
+        ? `${peakBuy} -> ${peakSell}`
+        : "--";
+    const peakTimeStr = isWarmingPeak
+        ? String(bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "--")
+        : String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
 
     if (peakSpreadEl) {
         peakSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
         peakSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8");
     }
     if (peakPairEl) {
-        peakPairEl.innerText = peakPairStr;
+        peakPairEl.innerText = peakPairStr !== "--" ? `${peakPairStr} (${formatTokenFlow(peakPairStr, false)})` : "--";
     }
     if (chipPairEl) chipPairEl.innerText = peakPairStr;
     if (chipSpreadEl) {
         chipSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
         chipSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : "#fbbf24";
     }
-    if (chipRouteEl) chipRouteEl.innerText = peakRouteStr;
+    if (chipRouteEl) {
+        chipRouteEl.innerText = (peakRouteStr !== "--" && peakPairStr !== "--")
+            ? `${peakRouteStr} • ${formatTokenFlow(peakPairStr, true)}`
+            : peakRouteStr;
+    }
     if (chipTimeEl) chipTimeEl.innerText = peakTimeStr;
 
     let logs = _spreadLogsPeaksOnly
@@ -2574,16 +2618,20 @@ function renderSpreadLogsSummaryAndRows(data) {
         const isLogAmber = !isLogGreen && ((maxSp >= reqSp && estNet <= 0) || (estNet > -0.05 && (maxSp - reqSp) >= -0.10));
         const spColor = isHighestRow ? "#fbbf24" : (isLogGreen ? "#10b981" : (isLogAmber ? "#f59e0b" : "#94a3b8"));
         const netColor = estNet >= reqNetLog ? "#10b981" : (estNet > 0 ? "#34d399" : "#f87171");
-        const netSign = estNet >= 0 ? "+" : "-";
-        return `<tr${rowClass}>
+        const flowText = formatTokenFlow(pairEsc, false);
+        const netTokenStr = formatSignedNetWithToken(estNet, pairEsc, 4);
+        return `<tr${rowClass} title="${formatTokenFlow(pairEsc, true)}">
             <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${tsEsc}</td>
             <td style="font-family:var(--font-mono); font-weight:700; color:#f8fafc;">${pairEsc}${peakBadgeHtml}</td>
-            <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">${routeStr}</td>
+            <td style="font-family:var(--font-mono); font-size:11px; color:#94a3b8;">
+                <div>${routeStr}</div>
+                <div style="font-size:10px; color:#64748b; margin-top:2px;">${flowText}</div>
+            </td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${buyPStr}</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${sellPStr}</td>
             <td class="num peak-spread-val" style="font-family:var(--font-mono); font-weight:700; color:${spColor};">${maxSp >= 0 ? "+" : ""}${maxSp.toFixed(4)}%</td>
             <td class="num" style="font-family:var(--font-mono); color:#cbd5e1;">${reqSp.toFixed(4)}%</td>
-            <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${netColor};">${netSign}$${Math.abs(estNet).toFixed(4)}</td>
+            <td class="num" style="font-family:var(--font-mono); font-weight:700; color:${netColor};">${netTokenStr}</td>
         </tr>`;
     }).join("");
     _setDomHtmlIfChanged(tbody, logsHtml);
@@ -3333,9 +3381,9 @@ function updateDashboardUI(payload) {
         const oppPair = best.token_pair || sym;
         const [oppBase, oppQuote] = (oppPair && oppPair.includes("/")) ? oppPair.split("/") : [baseSym, quoteSym];
         const priceDec = (Number(best.buy_price || 0) < 10 && Number(best.sell_price || 0) < 10) ? 4 : 2;
-        setText("oppBuyDex", best.buy_dex.replace("_", " "));
+        setText("oppBuyDex", `${best.buy_dex.replace("_", " ")} (${oppQuote}→${oppBase})`);
         setText("oppBuyPrice", `$${Number(best.buy_price || 0).toFixed(priceDec)}`);
-        setText("oppSellDex", best.sell_dex.replace("_", " "));
+        setText("oppSellDex", `${best.sell_dex.replace("_", " ")} (${oppBase}→${oppQuote})`);
         setText("oppSellPrice", `$${Number(best.sell_price || 0).toFixed(priceDec)}`);
         const spreadSign = best.spread_usdt >= 0 ? "+" : "";
         setText("oppSpread", `${spreadSign}$${Number(best.spread_usdt || 0).toFixed(priceDec)} (${spreadSign}${Number(best.spread_pct || 0).toFixed(2)}%)`);
@@ -3355,7 +3403,7 @@ function updateDashboardUI(payload) {
         setText("flowBridgeAsset", `${oppBase} BRIDGE`);
         setText("flowInputAmount", `$${Number(best.amount_in || selectedTradeAmount).toFixed(2)} ${oppQuote}`);
         setText("flowImpactSub", `Impact: ${Number(best.max_price_impact_pct || 0.01).toFixed(2)}%`);
-        setText("flowOutputProfit", `${oppNetProfSign}$${Number(best.net_profit_usdt || 0).toFixed(4)} (${oppNetProfSign}${Number(best.net_profit_percent || 0).toFixed(2)}%)`);
+        setText("flowOutputProfit", `${oppNetProfSign}$${Math.abs(Number(best.net_profit_usdt || 0)).toFixed(4)} ${oppQuote} (${oppNetProfSign}${Number(best.net_profit_percent || 0).toFixed(2)}%)`);
 
         const oppBadge = document.getElementById("oppBadge");
         if (oppBadge) {
@@ -3372,15 +3420,10 @@ function updateDashboardUI(payload) {
             bestRouteTimestamp.innerText = `Updated ${AppTime.formatTime(rawTs)}`;
         }
 
-        // Web Audio chime for new profitable opportunities (throttled)
-        const currentRouteKey = `${best.buy_dex}->${best.sell_dex}`;
-        const nowMs = Date.now();
-        if (best.is_profitable && (best.net_profit_percent || 0) > 0.25) {
-            if (lastChimedRoute !== currentRouteKey || (nowMs - lastChimeTime > 45000)) {
-                lastChimedRoute = currentRouteKey;
-                lastChimeTime = nowMs;
-                playTerminalSound("profitable");
-            }
+        // Web Audio chime for new profitable opportunities (12s anti-spam cooldown)
+        const currentRouteKey = `${oppPair}:${best.buy_dex}->${best.sell_dex}`;
+        if (best.is_profitable && Number(best.net_profit_usdt || 0) > 0) {
+            playPositiveSpreadChime(currentRouteKey);
         }
     }
 
@@ -3662,7 +3705,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
 
     const activePair = bestRoute.token_pair || bestRoute.pair || currentSelectedSymbol || "";
     const pairPrefix = activePair ? `${activePair} • ` : "";
-    setText("arbRouteText", `${pairPrefix}${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")}`);
+    setText("arbRouteText", `${pairPrefix}${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")} (${formatTokenFlow(activePair || quoteSym, false)})`);
     setText("arbPlanTypeTag", getExecutionPlanProvenance(bestRoute, amt, isStale));
 
     const buyFeePct = Number(bestRoute.buy_fee_pct !== undefined ? bestRoute.buy_fee_pct : 0.30);
@@ -5383,16 +5426,21 @@ async function loadTrades() {
             }));
             const tradeStatusCell = `<span class="badge ${t.status === "CONFIRMED" ? "badge-green" : (t.status === "UNPROFITABLE" ? "badge-red" : "badge-yellow")}">${t.status}</span>${isTradePendingSig ? ` <button type="button" class="btn btn-sign-metamask" data-pending="${tradeSignData}" onclick="signPendingRouteFromEl(this)" style="margin-left:6px; padding:3px 8px; font-size:10px; background:#f97316; color:#fff; font-weight:700; border:none; border-radius:4px; cursor:pointer;">🦊 Sign in MetaMask</button>` : ""}`;
 
+            const tradePairStr = t.token_pair || "WETH/USDT";
+            const tradeQuoteSym = getPairTokens(tradePairStr).quote;
             return `
                 <tr>
                     <td style="font-family:var(--font-mono); font-size:11px;">${hashLink}</td>
                     <td><span class="badge ${badgeClass}">${modeLabel}</span></td>
-                    <td style="font-weight:600;">${(t.buy_dex || "").replace("_", " ")} ➔ ${(t.sell_dex || "").replace("_", " ")}</td>
-                    <td>${t.token_pair || "WETH/USDT"}</td>
-                    <td class="num">$${Number(t.amount_in || 0).toFixed(2)}</td>
-                    <td class="num" style="color:var(--profit-color);">+$${Number(t.gross_profit || 0).toFixed(4)}</td>
-                    <td class="num" style="color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)}</td>
-                    <td class="num" style="font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${profSign}$${netProf.toFixed(4)}</td>
+                    <td style="font-weight:600;">
+                        <div>${(t.buy_dex || "").replace("_", " ")} ➔ ${(t.sell_dex || "").replace("_", " ")}</div>
+                        <div style="font-size:10px; color:var(--text-muted); font-weight:500;">${formatTokenFlow(tradePairStr, false)}</div>
+                    </td>
+                    <td>${tradePairStr}</td>
+                    <td class="num">$${Number(t.amount_in || 0).toFixed(2)} ${tradeQuoteSym}</td>
+                    <td class="num" style="color:var(--profit-color);">+$${Number(t.gross_profit || 0).toFixed(4)} ${tradeQuoteSym}</td>
+                    <td class="num" style="color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)} ${tradeQuoteSym}</td>
+                    <td class="num" style="font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${formatSignedNetWithToken(netProf, tradePairStr, 4)}</td>
                     <td class="num" style="font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
                     <td>${tradeStatusCell}</td>
                     <td style="font-size:11px; color:var(--text-muted);">${AppTime.formatDateTime(t.created_at)}</td>
@@ -7109,7 +7157,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
         const targetPair = isTri ? (opp.underlying_pair || "WETH/USDT") : pair;
         const routeLabel = isTri
             ? `${opp.path || pair} (${buyDex.replace("_", " ")} → ${midDex.replace("_", " ")} → ${sellDex.replace("_", " ")})`
-            : `${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")}`;
+            : `${buyDex.replace("_", " ")} → ${sellDex.replace("_", " ")} (${formatTokenFlow(pair, false)})`;
         const typeTag = isTri
             ? `<span class="badge" style="background:rgba(192,132,252,0.2); color:#c084fc; font-size:9px; padding:1px 4px;">3-HOP</span>`
             : "";
@@ -7136,7 +7184,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
                 </div>
                 <div style="display:flex; align-items:center; gap:6px; flex-shrink:0; font-family:var(--font-mono);">
                     ${recChip}
-                    <span style="color:${profColor}; font-weight:700;">${netP >= 0 ? "+" : ""}$${netP.toFixed(4)}</span>
+                    <span style="color:${profColor}; font-weight:700;">${formatSignedNetWithToken(netP, pair, 4)}</span>
                     <span style="color:var(--text-muted); font-size:10px;">(${spreadPct >= 0 ? "+" : ""}${spreadPct.toFixed(2)}%)</span>
                     ${execBtnHtml}
                 </div>
