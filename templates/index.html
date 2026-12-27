@@ -8,10 +8,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/png" sizes="32x32" href="/static/arbipulse-logo.png?v=4.66">
-    <link rel="shortcut icon" type="image/png" href="/static/arbipulse-logo.png?v=4.66">
-    <link rel="apple-touch-icon" href="/static/arbipulse-logo.png?v=4.66">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.66">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/arbipulse-logo.png?v=4.67">
+    <link rel="shortcut icon" type="image/png" href="/static/arbipulse-logo.png?v=4.67">
+    <link rel="apple-touch-icon" href="/static/arbipulse-logo.png?v=4.67">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.67">
     <script>
         (function() {
             try {
@@ -891,12 +891,12 @@
                     <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:#f8fafc;">0 / 86,400</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
-                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Spread</div>
-                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-muted);">—</div>
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Spread <span class="badge badge-green" style="font-size:9px; padding:1px 5px; margin-left:4px; vertical-align:middle;">LIVE</span></div>
+                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-muted);">--</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
-                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair</div>
-                    <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">—</div>
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair <span class="badge badge-green" style="font-size:9px; padding:1px 5px; margin-left:4px; vertical-align:middle;">LIVE</span></div>
+                    <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">--</div>
                 </div>
             </div>
 
@@ -1608,6 +1608,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.66"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.67"></script>
 </body>
 </html>

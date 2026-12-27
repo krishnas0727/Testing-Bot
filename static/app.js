@@ -2300,6 +2300,7 @@ async function fetchLiveSpreads(force = false) {
         updateLiveSpreadsAgeLabel();
         updateEstNetColumnHeaders(data.trade_amount !== undefined ? data.trade_amount : selectedTradeAmount);
         _latestLiveSpreadsRows = data.rows;
+        updateSpreadLogsLivePeakCards();
         if (data.live_min_net_profit_usdt !== undefined && Number(data.live_min_net_profit_usdt) > 0) {
             _latestLiveMinProfitUsdt = Number(data.live_min_net_profit_usdt);
         }
@@ -2424,7 +2425,7 @@ function startPolling() {
     if (!_liveSpreadsPollingTimer) {
         _liveSpreadsPollingTimer = setInterval(() => {
             if (typeof document !== "undefined" && document.hidden) return;
-            if (!isFetchingLiveSpreads && currentTab === "dashboard" && typeof fetchLiveSpreads === "function") {
+            if (!isFetchingLiveSpreads && (currentTab === "dashboard" || currentTab === "spread-logs") && typeof fetchLiveSpreads === "function") {
                 fetchLiveSpreads();
             }
         }, LIVE_SPREADS_POLL_INTERVAL_MS);
@@ -2433,9 +2434,10 @@ function startPolling() {
         window._arbiPulseVisibilityBound = true;
         document.addEventListener("visibilitychange", () => {
             if (!document.hidden) {
-                if (currentTab === "dashboard" && typeof fetchLiveSpreads === "function" && !isFetchingLiveSpreads) {
+                if ((currentTab === "dashboard" || currentTab === "spread-logs") && typeof fetchLiveSpreads === "function" && !isFetchingLiveSpreads) {
                     fetchLiveSpreads(false);
-                } else if (currentTab === "spread-logs" && typeof fetchSpreadLogs === "function" && !_isFetchingSpreadLogs) {
+                }
+                if (currentTab === "spread-logs" && typeof fetchSpreadLogs === "function" && !_isFetchingSpreadLogs) {
                     fetchSpreadLogs(false);
                 }
             }
@@ -2479,9 +2481,49 @@ function stopSpreadLogsPolling() {
     }
 }
 
+function updateSpreadLogsLivePeakCards() {
+    const peakSpreadEl = document.getElementById("spreadLogsPeakSpread");
+    const peakPairEl = document.getElementById("spreadLogsPeakPair");
+    if (!peakSpreadEl && !peakPairEl) return;
+
+    const rows = Array.isArray(_latestLiveSpreadsRows) ? _latestLiveSpreadsRows : [];
+    const activePair = String(_spreadLogsPair || "ALL").trim().toUpperCase();
+    let bestRow = null;
+    let bestSpread = -Infinity;
+    let bestNet = -Infinity;
+
+    rows.forEach(item => {
+        if (!item || !item.pair) return;
+        const pUpper = String(item.pair).trim().toUpperCase();
+        if (!pUpper || pUpper === "WARMING_UP") return;
+        if (activePair !== "ALL" && pUpper !== activePair) return;
+        const sp = Number(item.spread_pct);
+        if (!Number.isFinite(sp)) return;
+        const net = Number(item.net_profit_usdt !== undefined ? item.net_profit_usdt : -999);
+        if (sp > bestSpread || (sp === bestSpread && net > bestNet)) {
+            bestSpread = sp;
+            bestNet = net;
+            bestRow = item;
+        }
+    });
+
+    if (bestRow) {
+        setText("spreadLogsPeakSpread", `${bestSpread >= 0 ? "+" : ""}${bestSpread.toFixed(4)}%`);
+        if (peakSpreadEl) {
+            peakSpreadEl.style.color = bestSpread >= 0.33 ? "#10b981" : (bestSpread >= 0.20 ? "#f59e0b" : "var(--text-primary)");
+        }
+        setText("spreadLogsPeakPair", String(bestRow.pair));
+    } else {
+        setText("spreadLogsPeakSpread", "--");
+        if (peakSpreadEl) peakSpreadEl.style.color = "var(--text-muted)";
+        setText("spreadLogsPeakPair", "--");
+    }
+}
+
 function onSpreadLogsPairChange(pairVal) {
     _spreadLogsPair = String(pairVal || "ALL").trim() || "ALL";
     _spreadLogsOffset = 0;
+    updateSpreadLogsLivePeakCards();
     fetchSpreadLogs(true);
 }
 
@@ -2692,11 +2734,7 @@ function renderSpreadLogsSummaryAndRows(data) {
         : String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
 
     const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
-    setText("spreadLogsPeakSpread", hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—");
-    if (peakSpreadEl) {
-        peakSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8"));
-    }
-    setText("spreadLogsPeakPair", hasPeak ? peakPairStr : "—");
+    updateSpreadLogsLivePeakCards();
     setText("spreadLogsChipPair", hasPeak ? peakPairStr : "—");
     setText("spreadLogsChipSpread", hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—");
     if (chipSpreadEl) {
