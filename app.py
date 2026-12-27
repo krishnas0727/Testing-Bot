@@ -3881,6 +3881,49 @@ def settings_api():
         return jsonify({"success": False, "message": "Failed to process settings request."}), 500
 
 
+_REVEALABLE_SETTINGS_FIELDS = {
+    "rpc_url",
+    "wallet_address",
+    "contract_address",
+    "uniswap_v3_adapter_address",
+    "pancakeswap_v3_adapter_address",
+    "camelot_v3_adapter_address",
+}
+
+
+@app.route("/api/settings/reveal", methods=["POST"])
+@require_user_auth
+def settings_reveal_api():
+    """Verify the user's login password and reveal a single allowlisted settings field."""
+    try:
+        data = request.get_json(silent=True) or {}
+        field = str(data.get("field") or "").strip()
+        password = str(data.get("password") or "")
+
+        if field not in _REVEALABLE_SETTINGS_FIELDS:
+            return jsonify({"success": False, "message": "Field is not revealable or unknown."}), 400
+        if not password:
+            return jsonify({"success": False, "message": "Login password is required."}), 400
+
+        user = database.get_user_by_id(g.user_id)
+        if not user or not user.get("username"):
+            return jsonify({"success": False, "message": "Unauthorized."}), 401
+
+        verified_user = authenticate_user(str(user["username"]), password)
+        if not verified_user or int(verified_user.get("id") or 0) != int(g.user_id):
+            return jsonify({"success": False, "message": "Invalid login password."}), 401
+
+        settings = current_settings(user_id=g.user_id)
+        return jsonify({
+            "success": True,
+            "field": field,
+            "value": str(settings.get(field) or ""),
+        })
+    except Exception as exc:
+        print(f"[DEX App] Error in /api/settings/reveal: {exc}", flush=True)
+        return jsonify({"success": False, "message": "Failed to verify password."}), 500
+
+
 @app.route("/api/notifications/test-email", methods=["POST"])
 @require_user_auth
 def notifications_test_email_api():

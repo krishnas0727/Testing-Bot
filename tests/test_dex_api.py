@@ -1371,7 +1371,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.61", index_html)
+        self.assertIn("app.js?v=4.62", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -1636,6 +1636,54 @@ class DEXApiTests(unittest.TestCase):
         self.assertNotIn("spreadLogsRetentionNote", index_html)
         self.assertIn("renderSpreadLogsDailyBar", js_body)
         self.assertIn("arbipulse_spread_logs_${targetDate}.csv", js_body)
+
+    def test_settings_reveal_requires_valid_password_and_returns_single_field(self):
+        """POST /api/settings/reveal rejects wrong password, blocks unallowlisted fields, and reveals only the requested field."""
+        import auth as auth_mod
+        import database as db_mod
+
+        user_id = 2
+        known_pw = "RevealTest!987654321"
+        conn = db_mod.get_connection()
+        orig_pw_row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user_id,)).fetchone()
+        orig_pw_hash = orig_pw_row[0] if orig_pw_row else None
+        orig_settings = db_mod.load_all_bot_settings(user_id=user_id)
+        try:
+            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth_mod.hash_password(known_pw), user_id))
+            conn.commit()
+
+            self.client.post("/api/settings", json={
+                "rpc_url": "https://arb-mainnet.example/secret-key-123",
+                "wallet_address": "0x36df1234567890abcdef1234567890abcdef195c",
+            })
+
+            # 1. Wrong password must return 401 and not leak any value
+            bad_res = self.client.post("/api/settings/reveal", json={"field": "rpc_url", "password": "wrong-password"})
+            self.assertEqual(bad_res.status_code, 401)
+            bad_json = bad_res.get_json()
+            self.assertFalse(bad_json["success"])
+            self.assertNotIn("value", bad_json)
+
+            # 2. Unallowlisted / private_key field must return 400 even with valid password
+            pk_res = self.client.post("/api/settings/reveal", json={"field": "private_key", "password": known_pw})
+            self.assertEqual(pk_res.status_code, 400)
+            self.assertFalse(pk_res.get_json()["success"])
+
+            # 3. Valid password returns only the single requested field
+            ok_res = self.client.post("/api/settings/reveal", json={"field": "rpc_url", "password": known_pw})
+            self.assertEqual(ok_res.status_code, 200)
+            ok_json = ok_res.get_json()
+            self.assertTrue(ok_json["success"])
+            self.assertEqual(ok_json["field"], "rpc_url")
+            self.assertEqual(ok_json["value"], "https://arb-mainnet.example/secret-key-123")
+            self.assertNotIn("wallet_address", ok_json)
+        finally:
+            if orig_pw_hash is not None:
+                conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (orig_pw_hash, user_id))
+                conn.commit()
+            conn.close()
+            db_mod.save_bot_setting("rpc_url", orig_settings.get("rpc_url", ""), user_id=user_id)
+            db_mod.save_bot_setting("wallet_address", orig_settings.get("wallet_address", ""), user_id=user_id)
 
     def test_arbitrage_execute_route_sync_breakdown_and_bypass_guard(self):
         """Verify /api/arbitrage/execute honors route overrides, aligns gas/net math, returns breakdown on skip, and respects force_execute."""

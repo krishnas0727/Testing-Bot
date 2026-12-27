@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.61">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.62">
     <script>
         (function() {
             try {
@@ -1002,8 +1002,12 @@
 
                         <div class="form-group">
                             <label>Web3 JSON-RPC Endpoint URL</label>
-                            <div style="display:flex; gap:8px;">
-                                <input type="text" id="cfgRpcUrl" class="form-control" placeholder="https://cloudflare-eth.com">
+                            <div class="reveal-field-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="cfgRpcUrl" class="form-control" style="flex:1; min-width:180px; font-family:var(--font-mono);" placeholder="••••••••••••••••" data-masked="1" readonly>
+                                <button type="button" id="btnRevealRpcUrl" class="btn btn-secondary btn-reveal-action" onclick="openSettingsRevealModal('rpc_url')" title="Reveal Web3 JSON-RPC Endpoint URL">👁️ Reveal</button>
+                                <button type="button" id="btnCopyRpcUrl" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="copyRevealedSettingField('rpc_url')" title="Copy">📋 Copy</button>
+                                <button type="button" id="btnHideRpcUrl" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="maskSettingsField('rpc_url', true)" title="Hide">🙈 Hide</button>
+                                <span id="revealTimerRpcUrl" class="reveal-countdown-badge" style="display:none;">30s</span>
                                 <button type="button" class="btn btn-secondary" onclick="testRpcEndpoint()" style="white-space:nowrap;">Test RPC</button>
                             </div>
                             <small id="rpcTestMsg" class="status-msg" style="font-size:11px; margin-top:4px; display:none;"></small>
@@ -1011,7 +1015,13 @@
 
                         <div class="form-group">
                             <label>Non-Custodial Wallet Address</label>
-                            <input type="text" id="cfgWalletAddress" class="form-control" placeholder="0x... (Leave empty in MOCK mode)">
+                            <div class="reveal-field-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="cfgWalletAddress" class="form-control" style="flex:1; min-width:180px; font-family:var(--font-mono);" placeholder="••••••••••••••••" data-masked="1" readonly>
+                                <button type="button" id="btnRevealWalletAddress" class="btn btn-secondary btn-reveal-action" onclick="openSettingsRevealModal('wallet_address')" title="Reveal Wallet Address">👁️ Reveal</button>
+                                <button type="button" id="btnCopyWalletAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="copyRevealedSettingField('wallet_address')" title="Copy">📋 Copy</button>
+                                <button type="button" id="btnHideWalletAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="maskSettingsField('wallet_address', true)" title="Hide">🙈 Hide</button>
+                                <span id="revealTimerWalletAddress" class="reveal-countdown-badge" style="display:none;">30s</span>
+                            </div>
                         </div>
 
                         <div class="form-group">
@@ -1056,8 +1066,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
                         <div class="form-group">
                             <label>Arbitrage Smart Contract Address</label>
-                            <div style="display:flex; gap:8px;">
-                                <input type="text" id="cfgContractAddress" class="form-control" placeholder="0x... (DexArbitrage.sol deployed address)">
+                            <div class="reveal-field-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="cfgContractAddress" class="form-control" style="flex:1; min-width:180px; font-family:var(--font-mono);" placeholder="••••••••••••••••" data-masked="1" readonly>
+                                <button type="button" id="btnRevealContractAddress" class="btn btn-secondary btn-reveal-action" onclick="openSettingsRevealModal('contract_address')" title="Reveal Contract Address">👁️ Reveal</button>
+                                <button type="button" id="btnCopyContractAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="copyRevealedSettingField('contract_address')" title="Copy">📋 Copy</button>
+                                <button type="button" id="btnHideContractAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="maskSettingsField('contract_address', true)" title="Hide">🙈 Hide</button>
+                                <span id="revealTimerContractAddress" class="reveal-countdown-badge" style="display:none;">30s</span>
                                 <button type="button" id="btnDeployContractMetaMask" class="btn btn-secondary" onclick="deployContractWithMetaMask()" style="white-space:nowrap;">Deploy Contract (MetaMask)</button>
                             </div>
                             <small id="cfgDeployContractStatus" style="color:var(--text-muted); font-size:11px;">Stored per chain ID so switching Mainnets keeps each deployed contract address.</small>
@@ -1065,8 +1079,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
                         <div class="form-group">
                             <label>UNISWAP_V3_ADAPTER_ADDRESS (V3ToV2RouterAdapter)</label>
-                            <div style="display:flex; gap:8px;">
-                                <input type="text" id="cfgUniswapV3AdapterAddress" class="form-control" placeholder="0x... (Uniswap V3 Adapter address on Arbitrum 42161)">
+                            <div class="reveal-field-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="cfgUniswapV3AdapterAddress" class="form-control" style="flex:1; min-width:180px; font-family:var(--font-mono);" placeholder="••••••••••••••••" data-masked="1" readonly>
+                                <button type="button" id="btnRevealUniswapV3AdapterAddress" class="btn btn-secondary btn-reveal-action" onclick="openSettingsRevealModal('uniswap_v3_adapter_address')" title="Reveal Uniswap V3 Adapter">👁️ Reveal</button>
+                                <button type="button" id="btnCopyUniswapV3AdapterAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="copyRevealedSettingField('uniswap_v3_adapter_address')" title="Copy">📋 Copy</button>
+                                <button type="button" id="btnHideUniswapV3AdapterAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="maskSettingsField('uniswap_v3_adapter_address', true)" title="Hide">🙈 Hide</button>
+                                <span id="revealTimerUniswapV3AdapterAddress" class="reveal-countdown-badge" style="display:none;">30s</span>
                                 <button type="button" id="btnDeployUniswapV3Adapter" class="btn btn-secondary" onclick="deployV3AdapterWithMetaMask('Uniswap_V3')" style="white-space:nowrap;">Deploy via MetaMask</button>
                             </div>
                             <small id="cfgUniswapV3AdapterStatus" style="color:var(--text-muted); font-size:11px;">Uses SwapRouter02 (0x68b3...Fc45) &amp; QuoterV2 (0x61fF...B21e), isSwapRouter02=true.</small>
@@ -1074,8 +1092,12 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
                         <div class="form-group">
                             <label>PANCAKESWAP_V3_ADAPTER_ADDRESS (V3ToV2RouterAdapter)</label>
-                            <div style="display:flex; gap:8px;">
-                                <input type="text" id="cfgPancakeV3AdapterAddress" class="form-control" placeholder="0x... (PancakeSwap V3 Adapter address on Arbitrum 42161)">
+                            <div class="reveal-field-row" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="text" id="cfgPancakeV3AdapterAddress" class="form-control" style="flex:1; min-width:180px; font-family:var(--font-mono);" placeholder="••••••••••••••••" data-masked="1" readonly>
+                                <button type="button" id="btnRevealPancakeV3AdapterAddress" class="btn btn-secondary btn-reveal-action" onclick="openSettingsRevealModal('pancakeswap_v3_adapter_address')" title="Reveal PancakeSwap V3 Adapter">👁️ Reveal</button>
+                                <button type="button" id="btnCopyPancakeV3AdapterAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="copyRevealedSettingField('pancakeswap_v3_adapter_address')" title="Copy">📋 Copy</button>
+                                <button type="button" id="btnHidePancakeV3AdapterAddress" class="btn btn-secondary btn-reveal-action" style="display:none;" onclick="maskSettingsField('pancakeswap_v3_adapter_address', true)" title="Hide">🙈 Hide</button>
+                                <span id="revealTimerPancakeV3AdapterAddress" class="reveal-countdown-badge" style="display:none;">30s</span>
                                 <button type="button" id="btnDeployPancakeV3Adapter" class="btn btn-secondary" onclick="deployV3AdapterWithMetaMask('PancakeSwap_V3')" style="white-space:nowrap;">Deploy via MetaMask</button>
                             </div>
                             <small id="cfgPancakeV3AdapterStatus" style="color:var(--text-muted); font-size:11px;">Uses Pancake V3 SwapRouter (0x1b81...3eB14) &amp; QuoterV2 (0xB048...5997), isSwapRouter02=false.</small>
@@ -1148,6 +1170,31 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 
 
 </main>
+
+<!-- SETTINGS REVEAL PASSWORD MODAL -->
+<div id="settingsRevealModalOverlay" class="reveal-modal-overlay" style="display:none;" onclick="if(event.target===this) closeSettingsRevealModal()">
+    <div class="reveal-modal-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:16px; font-weight:700;">Unlock Protected Field</h3>
+            <button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:12px; min-width:auto;" onclick="closeSettingsRevealModal()">✕</button>
+        </div>
+        <p id="revealModalFieldLabel" style="font-size:12px; color:var(--text-muted); margin:0 0 12px 0;">Enter your login password to reveal this field for 30 seconds.</p>
+        <form onsubmit="submitSettingsReveal(event)">
+            <div class="form-group" style="margin-bottom:12px;">
+                <label for="revealPasswordInput" style="font-size:11px;">Login Password</label>
+                <div style="display:flex; gap:6px; align-items:center;">
+                    <input type="password" id="revealPasswordInput" class="form-control" placeholder="Enter your account password" autocomplete="current-password" style="flex:1;">
+                    <button type="button" id="btnToggleRevealPwdEye" class="btn btn-secondary btn-reveal-action" onclick="toggleRevealPasswordEye()" title="Show/Hide Password">👁️</button>
+                </div>
+                <div id="revealPasswordError" style="display:none; margin-top:6px; font-size:11.5px; color:#f43f5e; font-weight:600;"></div>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button type="button" class="btn btn-secondary" onclick="closeSettingsRevealModal()">Cancel</button>
+                <button type="submit" id="btnSubmitSettingsReveal" class="btn btn-primary">Unlock Field</button>
+            </div>
+        </form>
+    </div>
+</div>
 
 <!-- LIVE TRADE CONFIRMATION MODAL (EXPLICIT LIVE-MODE WARNING) -->
 <div id="liveTradeConfirmModalOverlay" style="display:none; position:fixed; inset:0; background:rgba(4,9,20,0.88); backdrop-filter:blur(8px); z-index:999999; align-items:center; justify-content:center;">
@@ -1546,6 +1593,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.61"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.62"></script>
 </body>
 </html>

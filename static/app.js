@@ -1710,7 +1710,11 @@ function switchTab(event, tabName) {
     } else if (typeof stopSpreadLogsPolling === "function") {
         stopSpreadLogsPolling();
     }
-    if (tabName === "settings") loadSettings();
+    if (tabName === "settings") {
+        loadSettings();
+    } else if (typeof maskAllSettingsFields === "function") {
+        maskAllSettingsFields();
+    }
 }
 
 function startClock() {
@@ -5022,6 +5026,243 @@ function updateEmergencyStopUI(isActive) {
 // SETTINGS
 // ============================================================
 
+const SETTINGS_REVEAL_FIELDS = {
+    rpc_url: {
+        inputId: "cfgRpcUrl",
+        revealBtnId: "btnRevealRpcUrl",
+        copyBtnId: "btnCopyRpcUrl",
+        hideBtnId: "btnHideRpcUrl",
+        timerId: "revealTimerRpcUrl",
+        label: "Web3 JSON-RPC Endpoint URL",
+        emptyPlaceholder: "https://arb1.arbitrum.io/rpc",
+    },
+    wallet_address: {
+        inputId: "cfgWalletAddress",
+        revealBtnId: "btnRevealWalletAddress",
+        copyBtnId: "btnCopyWalletAddress",
+        hideBtnId: "btnHideWalletAddress",
+        timerId: "revealTimerWalletAddress",
+        label: "Non-Custodial Wallet Address",
+        emptyPlaceholder: "0x... (Leave empty in MOCK mode)",
+    },
+    contract_address: {
+        inputId: "cfgContractAddress",
+        revealBtnId: "btnRevealContractAddress",
+        copyBtnId: "btnCopyContractAddress",
+        hideBtnId: "btnHideContractAddress",
+        timerId: "revealTimerContractAddress",
+        label: "Arbitrage Smart Contract Address",
+        emptyPlaceholder: "0x... (DexArbitrage.sol deployed address)",
+    },
+    uniswap_v3_adapter_address: {
+        inputId: "cfgUniswapV3AdapterAddress",
+        revealBtnId: "btnRevealUniswapV3AdapterAddress",
+        copyBtnId: "btnCopyUniswapV3AdapterAddress",
+        hideBtnId: "btnHideUniswapV3AdapterAddress",
+        timerId: "revealTimerUniswapV3AdapterAddress",
+        label: "Uniswap V3 Adapter Address",
+        emptyPlaceholder: "0x... (Uniswap V3 Adapter address)",
+    },
+    pancakeswap_v3_adapter_address: {
+        inputId: "cfgPancakeV3AdapterAddress",
+        revealBtnId: "btnRevealPancakeV3AdapterAddress",
+        copyBtnId: "btnCopyPancakeV3AdapterAddress",
+        hideBtnId: "btnHidePancakeV3AdapterAddress",
+        timerId: "revealTimerPancakeV3AdapterAddress",
+        label: "PancakeSwap V3 Adapter Address",
+        emptyPlaceholder: "0x... (PancakeSwap V3 Adapter address)",
+    },
+};
+
+const _revealedSettingsTimers = {};
+let _pendingRevealField = null;
+
+function _clearFieldRevealTimer(field) {
+    const st = _revealedSettingsTimers[field];
+    if (!st) return;
+    if (st.timeout) clearTimeout(st.timeout);
+    if (st.interval) clearInterval(st.interval);
+    delete _revealedSettingsTimers[field];
+}
+
+function maskSettingsField(field, hasValueOverride) {
+    const cfg = SETTINGS_REVEAL_FIELDS[field];
+    if (!cfg) return;
+    _clearFieldRevealTimer(field);
+
+    const input = document.getElementById(cfg.inputId);
+    const revealBtn = document.getElementById(cfg.revealBtnId);
+    const copyBtn = document.getElementById(cfg.copyBtnId);
+    const hideBtn = document.getElementById(cfg.hideBtnId);
+    const timerEl = document.getElementById(cfg.timerId);
+
+    const hasVal = hasValueOverride !== undefined
+        ? Boolean(hasValueOverride)
+        : (input ? input.dataset.hasValue === "1" : false);
+
+    if (input) {
+        input.dataset.hasValue = hasVal ? "1" : "0";
+        if (hasVal) {
+            input.value = "••••••••••••••••";
+            input.readOnly = true;
+            input.dataset.masked = "1";
+            input.placeholder = "••••••••••••••••";
+        } else {
+            input.value = "";
+            input.readOnly = false;
+            input.dataset.masked = "0";
+            input.placeholder = cfg.emptyPlaceholder;
+        }
+    }
+    if (revealBtn) revealBtn.style.display = hasVal ? "inline-flex" : "none";
+    if (copyBtn) copyBtn.style.display = "none";
+    if (hideBtn) hideBtn.style.display = "none";
+    if (timerEl) {
+        timerEl.style.display = "none";
+        timerEl.innerText = "30s";
+    }
+}
+
+function maskAllSettingsFields() {
+    Object.keys(SETTINGS_REVEAL_FIELDS).forEach(f => maskSettingsField(f));
+    if (typeof closeSettingsRevealModal === "function") closeSettingsRevealModal();
+}
+
+function openSettingsRevealModal(field) {
+    const cfg = SETTINGS_REVEAL_FIELDS[field];
+    if (!cfg) return;
+    _pendingRevealField = field;
+    const overlay = document.getElementById("settingsRevealModalOverlay");
+    const labelEl = document.getElementById("revealModalFieldLabel");
+    const pwdEl = document.getElementById("revealPasswordInput");
+    const errEl = document.getElementById("revealPasswordError");
+    if (labelEl) labelEl.innerText = `Enter your login password to reveal "${cfg.label}" for 30 seconds.`;
+    if (pwdEl) {
+        pwdEl.type = "password";
+        pwdEl.value = "";
+    }
+    if (errEl) {
+        errEl.style.display = "none";
+        errEl.innerText = "";
+    }
+    if (overlay) {
+        overlay.style.display = "flex";
+        setTimeout(() => { if (pwdEl) pwdEl.focus(); }, 30);
+    }
+}
+
+function closeSettingsRevealModal() {
+    _pendingRevealField = null;
+    const overlay = document.getElementById("settingsRevealModalOverlay");
+    const pwdEl = document.getElementById("revealPasswordInput");
+    const errEl = document.getElementById("revealPasswordError");
+    if (pwdEl) {
+        pwdEl.value = "";
+        pwdEl.type = "password";
+    }
+    if (errEl) {
+        errEl.style.display = "none";
+        errEl.innerText = "";
+    }
+    if (overlay) overlay.style.display = "none";
+}
+
+function toggleRevealPasswordEye() {
+    const pwdEl = document.getElementById("revealPasswordInput");
+    if (!pwdEl) return;
+    pwdEl.type = pwdEl.type === "password" ? "text" : "password";
+}
+
+async function submitSettingsReveal(event) {
+    if (event) event.preventDefault();
+    const field = _pendingRevealField;
+    const cfg = SETTINGS_REVEAL_FIELDS[field];
+    if (!field || !cfg) return;
+
+    const pwdEl = document.getElementById("revealPasswordInput");
+    const errEl = document.getElementById("revealPasswordError");
+    const submitBtn = document.getElementById("btnSubmitSettingsReveal");
+    const password = pwdEl ? String(pwdEl.value || "") : "";
+    if (!password) {
+        if (errEl) {
+            errEl.innerText = "Please enter your login password.";
+            errEl.style.display = "block";
+        }
+        return;
+    }
+
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+        const res = await fetch("/api/settings/reveal", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ field, password }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json || !json.success) {
+            if (errEl) {
+                errEl.innerText = (json && json.message) ? json.message : "Invalid password.";
+                errEl.style.display = "block";
+            }
+            return;
+        }
+
+        const revealedVal = String(json.value || "");
+        closeSettingsRevealModal();
+        _clearFieldRevealTimer(field);
+
+        const input = document.getElementById(cfg.inputId);
+        const revealBtn = document.getElementById(cfg.revealBtnId);
+        const copyBtn = document.getElementById(cfg.copyBtnId);
+        const hideBtn = document.getElementById(cfg.hideBtnId);
+        const timerEl = document.getElementById(cfg.timerId);
+
+        if (input) {
+            input.value = revealedVal;
+            input.readOnly = false;
+            input.dataset.masked = "0";
+            input.dataset.hasValue = revealedVal ? "1" : "0";
+        }
+        if (revealBtn) revealBtn.style.display = "none";
+        if (copyBtn) copyBtn.style.display = "inline-flex";
+        if (hideBtn) hideBtn.style.display = "inline-flex";
+
+        let remaining = 30;
+        if (timerEl) {
+            timerEl.innerText = `${remaining}s`;
+            timerEl.style.display = "inline-flex";
+        }
+        const interval = setInterval(() => {
+            remaining -= 1;
+            if (timerEl && remaining > 0) timerEl.innerText = `${remaining}s`;
+        }, 1000);
+        const timeout = setTimeout(() => {
+            maskSettingsField(field, true);
+        }, 30000);
+        _revealedSettingsTimers[field] = { interval, timeout };
+    } catch (e) {
+        if (errEl) {
+            errEl.innerText = "Verification request failed. Try again.";
+            errEl.style.display = "block";
+        }
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
+}
+
+async function copyRevealedSettingField(field) {
+    const cfg = SETTINGS_REVEAL_FIELDS[field];
+    if (!cfg) return;
+    const input = document.getElementById(cfg.inputId);
+    if (!input || input.dataset.masked === "1" || !input.value) return;
+    try {
+        await navigator.clipboard.writeText(input.value);
+        showToast(`Copied ${cfg.label} to clipboard`, "success");
+    } catch (e) {
+        showToast("Clipboard copy failed", "error");
+    }
+}
+
 async function loadSettings() {
     const thisSettingsVersion = currentSettingsVersion;
     const controller = _newPollController("settings");
@@ -5038,11 +5279,11 @@ async function loadSettings() {
         setValue("cfgChainId", s.chain_id);
         setValue("headerChainSelect", s.chain_id);
         setValue("cfgTradingMode", s.trading_mode);
-        setValue("cfgRpcUrl", s.rpc_url);
-        setValue("cfgWalletAddress", s.wallet_address);
-        setValue("cfgContractAddress", s.contract_address);
-        setValue("cfgUniswapV3AdapterAddress", s.uniswap_v3_adapter_address || "");
-        setValue("cfgPancakeV3AdapterAddress", s.pancakeswap_v3_adapter_address || "");
+        maskSettingsField("rpc_url", Boolean(s.rpc_url && String(s.rpc_url).trim() !== ""));
+        maskSettingsField("wallet_address", Boolean(s.wallet_address && String(s.wallet_address).trim() !== ""));
+        maskSettingsField("contract_address", Boolean(s.contract_address && String(s.contract_address).trim() !== ""));
+        maskSettingsField("uniswap_v3_adapter_address", Boolean(s.uniswap_v3_adapter_address && String(s.uniswap_v3_adapter_address).trim() !== ""));
+        maskSettingsField("pancakeswap_v3_adapter_address", Boolean(s.pancakeswap_v3_adapter_address && String(s.pancakeswap_v3_adapter_address).trim() !== ""));
         setValue("cfgTradeAmount", s.trade_amount);
         setValue("cfgMinProfit", s.min_profit);
         const effMinPct = s.min_net_profit_pct !== undefined ? s.min_net_profit_pct : 0.003;
@@ -5071,13 +5312,21 @@ async function loadSettings() {
         const pkInput = document.getElementById("cfgPrivateKey");
         const pkStatus = document.getElementById("cfgPrivateKeyStatus");
         if (s.has_private_key) {
-            if (pkInput) pkInput.placeholder = "•••••••••••••••• (Active in Server Memory / .env)";
+            if (pkInput) {
+                pkInput.value = "••••••••••••••••";
+                pkInput.readOnly = true;
+                pkInput.placeholder = "•••••••••••••••• (Active in Server Memory / .env)";
+            }
             if (pkStatus) {
                 pkStatus.textContent = "✓ Server private key is active (loaded from .env or session memory; never stored in SQLite).";
                 pkStatus.style.color = "var(--profit-color)";
             }
         } else {
-            if (pkInput) pkInput.placeholder = "0x... (Optional: Only if running autonomous background bot on server)";
+            if (pkInput) {
+                pkInput.value = "";
+                pkInput.readOnly = false;
+                pkInput.placeholder = "0x... (Optional: Only if running autonomous background bot on server)";
+            }
             if (pkStatus) {
                 pkStatus.textContent = "Preferred: set PRIVATE_KEY in .env. If left blank, trades execute non-custodially via MetaMask.";
                 pkStatus.style.color = "var(--text-muted)";
@@ -5380,16 +5629,22 @@ async function saveSettings(event) {
     const priceImpactValRaw = parseFloat(document.getElementById("cfgPriceImpact")?.value ?? "");
     const tradeAmountValRaw = parseFloat(document.getElementById("cfgTradeAmount")?.value ?? "");
     const minProfitValRaw = parseFloat(document.getElementById("cfgMinProfit")?.value ?? "");
-    const cfgWalletAddrVal = (document.getElementById("cfgWalletAddress")?.value || "").trim();
+    const rpcEl = document.getElementById("cfgRpcUrl");
+    const walletEl = document.getElementById("cfgWalletAddress");
+    const contractEl = document.getElementById("cfgContractAddress");
+    const uniAdapterEl = document.getElementById("cfgUniswapV3AdapterAddress");
+    const cakeAdapterEl = document.getElementById("cfgPancakeV3AdapterAddress");
+
+    const cfgWalletAddrVal = (walletEl && walletEl.dataset.masked !== "1") ? (walletEl.value || "").trim() : "";
     const hasActiveWallet = Boolean(metamaskAccount || latestMarketData?.wallet?.wallet_address);
     const payload = {
         chain_id: parseInt(document.getElementById("cfgChainId")?.value || String(currentSelectedChainId || 42161), 10),
         trading_mode: document.getElementById("cfgTradingMode")?.value || "MOCK",
-        rpc_url: document.getElementById("cfgRpcUrl")?.value || "",
-        ...(cfgWalletAddrVal || !hasActiveWallet ? { wallet_address: cfgWalletAddrVal } : {}),
-        contract_address: document.getElementById("cfgContractAddress")?.value || "",
-        uniswap_v3_adapter_address: (document.getElementById("cfgUniswapV3AdapterAddress")?.value || "").trim(),
-        pancakeswap_v3_adapter_address: (document.getElementById("cfgPancakeV3AdapterAddress")?.value || "").trim(),
+        ...(rpcEl && rpcEl.dataset.masked !== "1" ? { rpc_url: rpcEl.value || "" } : {}),
+        ...(walletEl && walletEl.dataset.masked !== "1" && (cfgWalletAddrVal || !hasActiveWallet) ? { wallet_address: cfgWalletAddrVal } : {}),
+        ...(contractEl && contractEl.dataset.masked !== "1" ? { contract_address: contractEl.value || "" } : {}),
+        ...(uniAdapterEl && uniAdapterEl.dataset.masked !== "1" ? { uniswap_v3_adapter_address: (uniAdapterEl.value || "").trim() } : {}),
+        ...(cakeAdapterEl && cakeAdapterEl.dataset.masked !== "1" ? { pancakeswap_v3_adapter_address: (cakeAdapterEl.value || "").trim() } : {}),
         trade_amount: Number.isFinite(tradeAmountValRaw) ? tradeAmountValRaw : Number(selectedTradeAmount || 5.0),
         min_profit: Number.isFinite(minProfitValRaw) ? minProfitValRaw : Number(_userMinProfitUsdt || 0.0003),
         min_net_profit_pct: (() => {
@@ -5419,8 +5674,9 @@ async function saveSettings(event) {
         payload.max_daily_loss = parseFloat(maxLossEl.value);
     }
 
-    const pkVal = document.getElementById("cfgPrivateKey")?.value;
-    if (pkVal !== undefined && pkVal.trim() !== "") {
+    const pkEl = document.getElementById("cfgPrivateKey");
+    const pkVal = pkEl ? pkEl.value : undefined;
+    if (pkEl && !pkEl.readOnly && pkVal !== undefined && pkVal.trim() !== "") {
         payload.private_key = pkVal.trim();
     }
 
