@@ -4154,5 +4154,30 @@ html[data-theme="light"] .robot-welcome-sub {
     color: #475569;
 }
 
+/* Execution Plan Highlight Semantic States (v4.58) */
+.plan-item-row.highlight.is-loss {
+    background: rgba(244, 63, 94, 0.1) !important;
+    border-color: rgba(244, 63, 94, 0.42) !important;
+    color: #fda4af !important;
+}
+
+.plan-item-row.highlight.is-neutral {
+    background: rgba(148, 163, 184, 0.08) !important;
+    border-color: rgba(148, 163, 184, 0.28) !important;
+    color: var(--text-muted) !important;
+}
+
+html[data-theme="light"] .plan-item-row.highlight.is-loss {
+    background: #fff1f2 !important;
+    border-color: #fda4af !important;
+    color: #be123c !important;
+}
+
+html[data-theme="light"] .plan-item-row.highlight.is-neutral {
+    background: #f8fafc !important;
+    border-color: #cbd5e1 !important;
+    color: #334155 !important;
+}
+
 
 

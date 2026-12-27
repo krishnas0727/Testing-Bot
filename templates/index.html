@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.57">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.58">
     <script>
         (function() {
             try {
@@ -724,39 +724,38 @@
                 <!-- ROUTE AUDIT & EXECUTION -->
                 <div class="execution-plan-box">
                     <div>
-                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-                            <h3 style="margin:0; font-size:15px; color:var(--text-bright);">Execution Plan <span id="arbPlanTypeTag" style="font-size:11px; font-weight:normal; color:var(--text-muted); margin-left:6px;">(Simulation Quote — MOCK)</span></h3>
+                        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                            <h3 style="margin:0; font-size:15px; color:var(--text-bright);">Execution Plan <span id="arbPlanTypeTag" style="font-size:11px; font-weight:normal; color:var(--text-muted); margin-left:6px;">(Live Preview Only)</span></h3>
                             <span id="arbPlanBadge" class="badge badge-yellow">STANDBY</span>
                         </div>
+                        <div style="font-size:11.5px; color:var(--text-muted); font-family:var(--font-mono); margin-bottom:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">
+                            Route: <strong id="arbRouteText" style="color:var(--text-bright);">—</strong>
+                        </div>
 
-                        <div style="display:flex; flex-direction:column; gap:12px;">
+                        <div style="display:flex; flex-direction:column; gap:11px; font-variant-numeric:tabular-nums;">
                             <div class="plan-item-row">
-                                <span style="color:var(--text-muted);">Route:</span>
-                                <strong id="arbRouteText">--</strong>
+                                <span style="color:var(--text-muted);">1. You Put (Trade Amount):</span>
+                                <strong id="arbAmountIn" style="font-family:var(--font-mono);">—</strong>
                             </div>
                             <div class="plan-item-row">
-                                <span style="color:var(--text-muted);">Trade Amount:</span>
-                                <strong id="arbAmountIn">$5.00 USD</strong>
+                                <span style="color:var(--text-muted);">2. Swap Gives (<span id="arbSwapGivesLabel">After DEX Fee $0.0000</span>):</span>
+                                <strong id="arbAmountOut" style="font-family:var(--font-mono);">—</strong>
                             </div>
                             <div class="plan-item-row">
-                                <span style="color:var(--text-muted);">Expected Output:</span>
-                                <strong id="arbAmountOut">--</strong>
+                                <span style="color:var(--text-muted);">3. Swap Difference:</span>
+                                <strong id="arbSwapDiff" style="font-family:var(--font-mono); color:var(--text-muted);">—</strong>
                             </div>
                             <div class="plan-item-row">
-                                <span style="color:var(--text-muted);">Price Impact:</span>
-                                <strong id="arbPriceImpact">--</strong>
+                                <span style="color:var(--text-muted);" id="arbGasCostLabel">4. Arbitrum Gas Fee:</span>
+                                <strong id="arbGasCost" style="font-family:var(--font-mono);">—</strong>
                             </div>
                             <div class="plan-item-row">
-                                <span style="color:var(--text-muted);" id="arbGasCostLabel">Estimated Gas:</span>
-                                <strong id="arbGasCost">--</strong>
+                                <span style="color:var(--text-muted);">5. Gap to Profit:<span id="arbMinNetLabel" style="font-size:10.5px; color:var(--text-muted); margin-left:6px;">(Min Net: —)</span></span>
+                                <strong id="arbGapToProfit" style="font-family:var(--font-mono); color:var(--text-muted);">—</strong>
                             </div>
-                            <div class="plan-item-row">
-                                <span id="arbDexFeesLabel" style="color:var(--text-muted);">DEX Protocol Fees (0.30% × 2):</span>
-                                <strong id="arbDexFees">Included in Expected Output</strong>
-                            </div>
-                            <div class="plan-item-row highlight">
-                                <span style="color:var(--text-bright); font-weight:700;">Net Profit:<span id="arbMinNetLabel" style="font-size:11px; font-weight:500; color:var(--text-muted); margin-left:6px;">(Min Net: $0.0050)</span></span>
-                                <strong id="arbNetProfit" style="color:var(--text-muted); font-size:16px;">--</strong>
+                            <div id="arbNetHighlightBox" class="plan-item-row highlight is-neutral">
+                                <span id="arbNetExecLabel" style="font-weight:700;">If Executed Now:</span>
+                                <strong id="arbNetProfit" style="color:var(--text-muted); font-size:15px; font-family:var(--font-mono);">—</strong>
                             </div>
                         </div>
                     </div>
@@ -1552,6 +1551,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.57"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.58"></script>
 </body>
 </html>

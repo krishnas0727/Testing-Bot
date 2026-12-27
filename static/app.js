@@ -3804,26 +3804,36 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
     );
     const availFlag = marketMeta?.arbitrage_available !== undefined ? marketMeta.arbitrage_available : latestMarketData?.arbitrage_available;
 
-    setText("arbAmountIn", `$${amt.toFixed(2)} ${quoteSym}`);
+    setText("arbAmountIn", `$${amt.toFixed(4)} ${quoteSym}`);
     setText("customTradeNotionalToken", quoteSym);
+
+    const netHighlightBox = document.getElementById("arbNetHighlightBox");
+    const netProfEl = document.getElementById("arbNetProfit");
+    const swapDiffEl = document.getElementById("arbSwapDiff");
+    const gapEl = document.getElementById("arbGapToProfit");
 
     if (!bestRoute || !bestRoute.buy_dex || !bestRoute.sell_dex || availFlag === false || isStale) {
         _latestExecutionPlanState = null;
-        setText("arbPlanTypeTag", isStale ? "(Quote Stale)" : "(Quote Unavailable)");
-        setText("arbRouteText", isStale ? "Quote stale (re-fetching...)" : "Quote unavailable");
-        setText("arbAmountOut", "--");
-        setText("arbPriceImpact", "--");
-        setText("arbGasCost", "--");
-        setText("arbDexFeesLabel", "DEX Protocol Fees:");
-        setText("arbDexFees", "--");
-        const netProfEl = document.getElementById("arbNetProfit");
-        if (netProfEl) {
-            netProfEl.innerText = isStale ? "Quote stale" : "Quote unavailable";
-            netProfEl.style.color = "var(--text-muted)";
+        setText("arbPlanTypeTag", "(Live Preview Only)");
+        setText("arbRouteText", isStale ? "Quote stale (re-fetching...)" : "Scanning best route...");
+        setText("arbSwapGivesLabel", "After DEX Fee $0.0000");
+        setText("arbAmountOut", "—");
+        setText("arbSwapDiff", "—");
+        if (swapDiffEl) swapDiffEl.style.color = "var(--text-muted)";
+        setText("arbGasCost", "—");
+        setText("arbGapToProfit", "—");
+        if (gapEl) gapEl.style.color = "var(--text-muted)";
+        setText("arbNetExecLabel", "If Executed Now:");
+        setText("arbNetProfit", isStale ? "Quote stale" : "—");
+        if (netProfEl) netProfEl.style.color = "var(--text-muted)";
+        if (netHighlightBox) {
+            netHighlightBox.classList.remove("is-loss");
+            netHighlightBox.classList.add("is-neutral");
         }
         const planBadge = document.getElementById("arbPlanBadge");
         if (planBadge) {
-            planBadge.innerText = isStale ? "QUOTE STALE" : "QUOTE UNAVAILABLE";
+            const nextB = isStale ? "QUOTE STALE" : "STANDBY";
+            if (planBadge.textContent !== nextB) planBadge.textContent = nextB;
             planBadge.className = "badge badge-yellow";
         }
         return;
@@ -3832,7 +3842,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
     const activePair = bestRoute.token_pair || bestRoute.pair || currentSelectedSymbol || "";
     const pairPrefix = activePair ? `${activePair} • ` : "";
     setText("arbRouteText", `${pairPrefix}${bestRoute.buy_dex.replace("_", " ")} ➔ ${bestRoute.sell_dex.replace("_", " ")} (${formatTokenFlow(activePair || quoteSym, false)})`);
-    setText("arbPlanTypeTag", getExecutionPlanProvenance(bestRoute, amt, isStale));
+    setText("arbPlanTypeTag", "(Live Preview Only)");
 
     const buyFeePct = Number(bestRoute.buy_fee_pct !== undefined ? bestRoute.buy_fee_pct : 0.30);
     const sellFeePct = Number(bestRoute.sell_fee_pct !== undefined ? bestRoute.sell_fee_pct : 0.30);
@@ -3857,21 +3867,50 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         dexFeesVal = amt * feeTotalRatio;
     }
 
-    const modeVal = marketMeta?.trading_mode || latestMarketData?.trading_mode || bestRoute.trading_mode || "MOCK";
-    const isMockGas = (modeVal === "MOCK" || bestRoute.gas_mode === "MOCK_SIMULATION");
-    const gasCostSuffix = isMockGas ? "(Simulated MOCK gas)" : "(Incl. L1 calldata)";
+    const swapDiff = grossOut - amt;
+    const reqMinNet = Number(bestRoute.required_net_profit_usdt || marketMeta?.required_net_profit_usdt || computeRequiredNetProfitUsdt(amt));
+    const gapNeeded = netProf - reqMinNet;
 
+    setText("arbSwapGivesLabel", `After DEX Fee $${dexFeesVal.toFixed(4)}`);
     setText("arbAmountOut", `$${grossOut.toFixed(4)} ${quoteSym}`);
-    setText("arbPriceImpact", `${Number(bestRoute.max_price_impact_pct || 0.01).toFixed(2)}%`);
-    setText("arbGasCost", `$${gasCost.toFixed(4)} ${quoteSym} ${gasCostSuffix}`);
-    setText("arbDexFeesLabel", formatDexProtocolFeesLabel(buyFeePct, sellFeePct, Boolean(bestRoute.is_v3_route || buyFeePct < 0.30 || sellFeePct < 0.30)));
-    setText("arbDexFees", `$${dexFeesVal.toFixed(4)} ${quoteSym} (Included in output)`);
+    setText("arbSwapDiff", `${swapDiff >= 0 ? "+" : "-"}$${Math.abs(swapDiff).toFixed(4)} ${quoteSym}`);
+    if (swapDiffEl) {
+        swapDiffEl.style.color = swapDiff > 0 ? "var(--profit-color)" : (swapDiff < 0 ? "var(--loss-color)" : "var(--text-muted)");
+    }
+    setText("arbGasCost", `-$${Math.abs(gasCost).toFixed(4)} ${quoteSym}`);
+    setText("arbMinNetLabel", `(Min Net: $${reqMinNet.toFixed(4)} ${quoteSym})`);
 
-    const netProfEl = document.getElementById("arbNetProfit");
-    if (netProfEl) {
-        const sign = netProf >= 0 ? "+" : "";
-        netProfEl.innerText = `${sign}$${netProf.toFixed(4)} ${quoteSym} (${sign}${netPct.toFixed(2)}%)`;
-        netProfEl.style.color = netProf > 0 ? "var(--profit-color)" : (netProf < 0 ? "var(--loss-color)" : "var(--text-muted)");
+    if (netProf >= reqMinNet) {
+        setText("arbGapToProfit", "Target Reached");
+        if (gapEl) gapEl.style.color = "var(--profit-color)";
+    } else {
+        setText("arbGapToProfit", `-$${Math.abs(gapNeeded).toFixed(4)} ${quoteSym} needed`);
+        if (gapEl) gapEl.style.color = "var(--loss-color)";
+    }
+
+    const netSign = netProf >= 0 ? "+" : "-";
+    const pctSign = netPct >= 0 ? "+" : "-";
+    setText("arbNetProfit", `${netSign}$${Math.abs(netProf).toFixed(4)} ${quoteSym} (${pctSign}${Math.abs(netPct).toFixed(2)}%)`);
+    if (netProf > 0) {
+        setText("arbNetExecLabel", "If Executed Now (Est. Profit):");
+        if (netProfEl) netProfEl.style.color = "var(--profit-color)";
+        if (netHighlightBox) {
+            netHighlightBox.classList.remove("is-loss", "is-neutral");
+        }
+    } else if (netProf < 0) {
+        setText("arbNetExecLabel", "If Executed Now (Preview Loss):");
+        if (netProfEl) netProfEl.style.color = "var(--loss-color)";
+        if (netHighlightBox) {
+            netHighlightBox.classList.remove("is-neutral");
+            netHighlightBox.classList.add("is-loss");
+        }
+    } else {
+        setText("arbNetExecLabel", "If Executed Now:");
+        if (netProfEl) netProfEl.style.color = "var(--text-muted)";
+        if (netHighlightBox) {
+            netHighlightBox.classList.remove("is-loss");
+            netHighlightBox.classList.add("is-neutral");
+        }
     }
 
     const activeSlipPct = Number(bestRoute?.slippage_pct ?? getActiveSlippagePct() ?? 0.5);
@@ -3884,7 +3923,7 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         sell_dex: String(bestRoute.sell_dex || ""),
         amount_usdt: amt,
         gross_return_usdt: grossOut,
-        gross_profit_usdt: grossOut - amt,
+        gross_profit_usdt: swapDiff,
         gas_cost_usdt: gasCost,
         dex_fees_usdt: dexFeesVal,
         slippage_pct: activeSlipPct,
@@ -3896,19 +3935,14 @@ function renderExecutionPlanFromRoute(bestRoute, targetAmount, marketMeta = null
         best_route: { ...bestRoute, amount_in: amt, gross_return_usdt: grossOut, gas_cost_usdt: gasCost, net_profit_usdt: netProf, slippage_pct: activeSlipPct },
     };
 
-    const reqMinNet = Number(bestRoute.required_net_profit_usdt || marketMeta?.required_net_profit_usdt || computeRequiredNetProfitUsdt(amt));
-    const minNetLblEl = document.getElementById("arbMinNetLabel");
-    if (minNetLblEl) {
-        const planQuoteSym = getActiveQuoteCurrency(bestRoute);
-        minNetLblEl.innerText = `(Min Net: $${reqMinNet.toFixed(4)} ${planQuoteSym})`;
-    }
     const planBadge = document.getElementById("arbPlanBadge");
     if (planBadge) {
         if (bestRoute.execution_status === "QUOTE_ONLY") {
-            planBadge.innerText = "QUOTE_ONLY";
+            if (planBadge.textContent !== "QUOTE_ONLY") planBadge.textContent = "QUOTE_ONLY";
             planBadge.className = "badge badge-yellow";
         } else {
-            planBadge.innerText = netProf >= reqMinNet ? "OPTIMAL ROUTE" : `STANDBY (< $${reqMinNet.toFixed(4)})`;
+            const nextBadge = netProf >= reqMinNet ? "OPTIMAL ROUTE" : `STANDBY (< $${reqMinNet.toFixed(4)})`;
+            if (planBadge.textContent !== nextBadge) planBadge.textContent = nextBadge;
             planBadge.className = "badge " + (netProf >= reqMinNet ? "badge-green" : "badge-yellow");
         }
     }
