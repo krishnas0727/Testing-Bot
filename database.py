@@ -1799,9 +1799,9 @@ def get_spread_log_days_summary(
             """
             SELECT ist_date,
                    COUNT(*) AS total_logs,
-                   MAX(max_spread_pct) AS peak_spread_pct,
-                   SUM(CASE WHEN est_net_usdt > 0 THEN 1 ELSE 0 END) AS positive_count,
-                   MAX(CASE WHEN est_net_usdt > 0 THEN est_net_usdt ELSE 0 END) AS best_positive_net_usdt
+                   MAX(CASE WHEN UPPER(COALESCE(pair, '')) != 'WARMING_UP' THEN max_spread_pct ELSE NULL END) AS peak_spread_pct,
+                   SUM(CASE WHEN UPPER(COALESCE(pair, '')) != 'WARMING_UP' AND est_net_usdt > 0 THEN 1 ELSE 0 END) AS positive_count,
+                   MAX(CASE WHEN UPPER(COALESCE(pair, '')) != 'WARMING_UP' AND est_net_usdt > 0 THEN est_net_usdt ELSE 0 END) AS best_positive_net_usdt
             FROM spread_logs_24h
             WHERE ist_date != '' AND ist_date >= ?
             GROUP BY ist_date
@@ -1818,7 +1818,7 @@ def get_spread_log_days_summary(
                 """
                 SELECT pair
                 FROM spread_logs_24h
-                WHERE ist_date = ?
+                WHERE ist_date = ? AND UPPER(COALESCE(pair, '')) != 'WARMING_UP'
                 ORDER BY est_net_usdt DESC, max_spread_pct DESC, id DESC
                 LIMIT 1
                 """,

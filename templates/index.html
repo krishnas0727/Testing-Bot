@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.59">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.60">
     <script>
         (function() {
             try {
@@ -851,7 +851,6 @@
             <div class="panel-header" style="margin-bottom:12px; gap:10px; flex-wrap:wrap;">
                 <div>
                     <h2>24/7 Max Spread Logs <span class="badge badge-blue" style="font-size:10px; margin-left:6px; font-weight:700;">5-DAY IST ARCHIVE</span></h2>
-                    <p><span id="spreadLogsRetentionNote" class="retention-note">Auto-retains last 5 IST days (max 86,400 logs/day); older days auto-delete.</span></p>
                 </div>
                 <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
                     <label for="spreadLogsPairFilter" style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.4px; margin:0;">Pair</label>
@@ -871,22 +870,18 @@
                 </div>
             </div>
 
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-bottom:16px;">
+            <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin-bottom:16px;">
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
-                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Today's IST Logs</div>
-                    <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#f8fafc;">0 / 86,400 (1 log/sec)</div>
-                </div>
-                <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
-                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Retained 5-Day Logs</div>
-                    <div id="spreadLogsTotalPermanent" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#a855f7;">0</div>
+                    <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Today's Logs</div>
+                    <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:#f8fafc;">0 / 86,400</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Spread</div>
-                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:var(--text-muted); font-variant-numeric:tabular-nums;">—</div>
+                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-muted);">—</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair</div>
-                    <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">--</div>
+                    <div id="spreadLogsPeakPair" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#38bdf8;">—</div>
                 </div>
             </div>
 
@@ -1551,6 +1546,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.59"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.60"></script>
 </body>
 </html>

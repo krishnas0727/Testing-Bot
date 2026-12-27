@@ -2518,9 +2518,26 @@ function renderSpreadLogsDailyBar(data) {
     const bar = document.getElementById("spreadLogs5DayBar");
     if (!bar) return;
     const buckets = Array.isArray(data.daily_buckets) ? data.daily_buckets : [];
-    const totalRetained = Number(data.total_count !== undefined ? data.total_count : 0);
-    const allPeak = buckets.length ? Math.max(...buckets.map(b => Number(b.peak_spread_pct || 0))) : Number(data.peak_spread_pct || 0);
+    let bestBucket = null;
+    buckets.forEach(b => {
+        const pk = Number(b.peak_spread_pct || 0);
+        const pair = String(b.peak_pair || "");
+        if (pair && pair.toUpperCase() !== "WARMING_UP" && pair !== "--") {
+            if (!bestBucket || pk > Number(bestBucket.peak_spread_pct || 0)) {
+                bestBucket = b;
+            }
+        }
+    });
+    const allPeak = bestBucket ? Number(bestBucket.peak_spread_pct || 0) : Number(data.peak_spread_pct || 0);
+    const allPeakPair = bestBucket
+        ? String(bestBucket.peak_pair).replace(/</g, "&lt;")
+        : (data.peak_pair && String(data.peak_pair).toUpperCase() !== "WARMING_UP" ? String(data.peak_pair).replace(/</g, "&lt;") : "");
+    const allPeakLabel = allPeakPair ? `+${allPeak.toFixed(4)}% · ${allPeakPair}` : `+${allPeak.toFixed(4)}%`;
     const totalPos5d = buckets.reduce((acc, b) => acc + Number(b.positive_count || 0), 0);
+    const bestPos5d = buckets.reduce((acc, b) => Math.max(acc, Number(b.best_positive_net_usdt || 0)), 0);
+    const allPosLabel = totalPos5d > 0
+        ? `<span style="color:#10b981; font-weight:700;">${totalPos5d.toLocaleString("en-US")} +net${bestPos5d > 0 ? ` (+$${bestPos5d.toFixed(4)})` : ""}</span>`
+        : '<span style="color:#64748b;">0 +net</span>';
     const isAllActive = (!_spreadLogsDate || _spreadLogsDate.toUpperCase() === "ALL");
 
     const allCard = `
@@ -2529,39 +2546,40 @@ function renderSpreadLogsDailyBar(data) {
                 <span class="day-bucket-date">All ${buckets.length || 5} Days</span>
                 <span class="badge badge-blue" style="font-size:9px; padding:1px 6px;">5D</span>
             </div>
-            <div class="day-bucket-meta">
-                <span>${totalRetained.toLocaleString("en-US")} logs · <span style="color:${totalPos5d > 0 ? "#10b981" : "#64748b"};">${totalPos5d.toLocaleString("en-US")} +net</span></span>
-                <strong style="color:#fbbf24;">+${allPeak.toFixed(4)}%</strong>
+            <div class="day-bucket-meta" style="font-variant-numeric:tabular-nums;">
+                <strong style="color:${allPeak >= 0.33 ? "#10b981" : "#fbbf24"};">${allPeakLabel}</strong>
             </div>
-            <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('all')">⬇️ CSV (5D)</button>
+            <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; margin-bottom:2px;">${allPosLabel}</div>
+            <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('all')">⬇️ CSV</button>
         </div>
     `;
 
     const dayCards = buckets.map(b => {
         const dStr = String(b.ist_date || "").replace(/</g, "&lt;");
-        const cnt = Number(b.total_logs || 0);
-        const cap = Number(b.max_logs || 86400);
         const pk = Number(b.peak_spread_pct || 0);
         const posCnt = Number(b.positive_count || 0);
         const bestPosNet = Number(b.best_positive_net_usdt || 0);
-        const pkPair = String(b.peak_pair || "--").replace(/</g, "&lt;");
+        const rawPair = String(b.peak_pair || "").trim();
+        const pkPair = (rawPair && rawPair.toUpperCase() !== "WARMING_UP" && rawPair !== "--")
+            ? rawPair.replace(/</g, "&lt;")
+            : "";
+        const peakLabel = pkPair ? `+${pk.toFixed(4)}% · ${pkPair}` : `+${pk.toFixed(4)}%`;
         const isActive = _spreadLogsDate === b.ist_date;
         const todayBadge = b.is_today ? '<span class="day-today-badge">TODAY</span>' : "";
         const posLabel = posCnt > 0
-            ? `<span style="color:#10b981; font-weight:700;">${posCnt.toLocaleString("en-US")} +net (+$${bestPosNet.toFixed(4)})</span>`
+            ? `<span style="color:#10b981; font-weight:700;">${posCnt.toLocaleString("en-US")} +net${bestPosNet > 0 ? ` (+$${bestPosNet.toFixed(4)})` : ""}</span>`
             : '<span style="color:#64748b;">0 +net</span>';
         return `
-            <div class="day-bucket-card${isActive ? " active" : ""}" onclick="selectSpreadLogsDate('${dStr}')" title="Filter table to ${dStr} (Peak pair: ${pkPair}, Positive opportunities: ${posCnt})">
+            <div class="day-bucket-card${isActive ? " active" : ""}" onclick="selectSpreadLogsDate('${dStr}')" title="Filter table to ${dStr}">
                 <div class="day-bucket-top">
                     <span class="day-bucket-date">${dStr}</span>
                     ${todayBadge}
                 </div>
-                <div class="day-bucket-meta">
-                    <span>${cnt.toLocaleString("en-US")} / ${cap.toLocaleString("en-US")}</span>
-                    <strong style="color:${pk >= 0.33 ? "#10b981" : "#fbbf24"};">+${pk.toFixed(4)}%</strong>
+                <div class="day-bucket-meta" style="font-variant-numeric:tabular-nums;">
+                    <strong style="color:${pk >= 0.33 ? "#10b981" : "#fbbf24"};">${peakLabel}</strong>
                 </div>
-                <div style="font-size:10px; font-family:var(--font-mono); margin-bottom:2px;">${posLabel}</div>
-                <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('${dStr}')">⬇️ Download CSV</button>
+                <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; margin-bottom:2px;">${posLabel}</div>
+                <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('${dStr}')">⬇️ CSV</button>
             </div>
         `;
     }).join("");
@@ -2579,14 +2597,8 @@ function isSpreadLogPeakOrThresholdRow(item) {
 function renderSpreadLogsSummaryAndRows(data) {
     _lastSpreadLogsData = data;
     renderSpreadLogsDailyBar(data);
-    const countEl = document.getElementById("spreadLogsCountBadge");
-    const totalPermEl = document.getElementById("spreadLogsTotalPermanent");
     const peakSpreadEl = document.getElementById("spreadLogsPeakSpread");
-    const peakPairEl = document.getElementById("spreadLogsPeakPair");
-    const chipPairEl = document.getElementById("spreadLogsChipPair");
     const chipSpreadEl = document.getElementById("spreadLogsChipSpread");
-    const chipRouteEl = document.getElementById("spreadLogsChipRoute");
-    const chipTimeEl = document.getElementById("spreadLogsChipTime");
     const pageInfoEl = document.getElementById("spreadLogsPageInfo");
     const prevBtn = document.getElementById("spreadLogsPrevBtn");
     const nextBtn = document.getElementById("spreadLogsNextBtn");
@@ -2598,14 +2610,7 @@ function renderSpreadLogsSummaryAndRows(data) {
     const filteredCount = Number(data.filtered_count || 0);
     _spreadLogsTotalFiltered = filteredCount;
 
-    if (countEl) {
-        countEl.innerText = data.today_label
-            ? String(data.today_label)
-            : `${todayCount.toLocaleString("en-US")} / ${maxRows.toLocaleString("en-US")} (1 log/sec)`;
-    }
-    if (totalPermEl) {
-        totalPermEl.innerText = totalCount.toLocaleString("en-US");
-    }
+    setText("spreadLogsCountBadge", `${todayCount.toLocaleString("en-US")} / ${maxRows.toLocaleString("en-US")}`);
     updateEstNetColumnHeaders(data.trade_amount !== undefined ? data.trade_amount : selectedTradeAmount);
 
     const rawLogs = Array.isArray(data.logs) ? data.logs.filter(item => item && String(item.pair || "").toUpperCase() !== "WARMING_UP") : [];
@@ -2638,26 +2643,22 @@ function renderSpreadLogsSummaryAndRows(data) {
         ? String(bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "--")
         : String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
 
+    const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
+    setText("spreadLogsPeakSpread", hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—");
     if (peakSpreadEl) {
-        const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
-        peakSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
         peakSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8"));
     }
-    if (peakPairEl) {
-        peakPairEl.innerText = peakPairStr !== "--" ? `${peakPairStr} (${formatTokenFlow(peakPairStr, false)})` : "—";
-    }
-    if (chipPairEl) chipPairEl.innerText = peakPairStr !== "--" ? peakPairStr : "—";
+    setText("spreadLogsPeakPair", hasPeak ? peakPairStr : "—");
+    setText("spreadLogsChipPair", hasPeak ? peakPairStr : "—");
+    setText("spreadLogsChipSpread", hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—");
     if (chipSpreadEl) {
-        const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
-        chipSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
         chipSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : "#fbbf24");
     }
-    if (chipRouteEl) {
-        chipRouteEl.innerText = (peakRouteStr !== "--" && peakPairStr !== "--")
-            ? `${peakRouteStr} • ${formatTokenFlow(peakPairStr, true)}`
-            : peakRouteStr;
-    }
-    if (chipTimeEl) chipTimeEl.innerText = peakTimeStr;
+    setText(
+        "spreadLogsChipRoute",
+        (peakRouteStr !== "--" && hasPeak) ? `${peakRouteStr} • ${formatTokenFlow(peakPairStr, true)}` : peakRouteStr
+    );
+    setText("spreadLogsChipTime", peakTimeStr);
 
     let logs = _spreadLogsPeaksOnly
         ? rawLogs.filter((item, idx) => idx === bestLoadedIdx || isSpreadLogPeakOrThresholdRow(item))
