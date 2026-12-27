@@ -63,17 +63,12 @@ def test_database_schema_sql_exists():
         assert tbl in content, f"Required table {tbl} missing from migrations.py"
 
 
-def test_render_yaml_validity():
-    """Verify render.yaml specifies correct commands and health checks."""
-    render_path = os.path.join(os.path.dirname(__file__), "../render.yaml")
-    assert os.path.exists(render_path), "render.yaml missing!"
-
-    with open(render_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    assert "healthCheckPath: /api/health" in content
-    assert "autoDeploy: false" in content
-    assert "gunicorn app:app" in content
+def test_ec2_docker_workflow_without_legacy_render():
+    """Verify legacy Render/Heroku deploy files are removed in favor of EC2 Docker CI/CD."""
+    root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+    assert not os.path.exists(os.path.join(root_dir, "render.yaml"))
+    assert not os.path.exists(os.path.join(root_dir, "Procfile"))
+    assert os.path.exists(os.path.join(root_dir, ".github", "workflows", "deploy.yml"))
 
 
 def test_dockerfile_security_standards():
