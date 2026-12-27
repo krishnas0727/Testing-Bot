@@ -219,6 +219,7 @@ function updateAuthHeaderUI() {
     const sbDropUid = document.getElementById("sidebarDropdownUserId");
 
     if (currentAuthUser) {
+        document.body.classList.remove("auth-locked");
         const uname = String(currentAuthUser.username || "User");
         const initial = uname.trim().charAt(0).toUpperCase() || "U";
         const rawUid = currentAuthUser.id ?? currentAuthUser.user_id;
@@ -231,13 +232,16 @@ function updateAuthHeaderUI() {
         if (sbUser) sbUser.textContent = uname;
         if (sbDropAvatar) sbDropAvatar.textContent = initial;
         if (sbDropUid) sbDropUid.textContent = `ID: ${uidVal}`;
+        closeAuthModal();
     } else {
+        document.body.classList.add("auth-locked");
         if (loginBtn) loginBtn.style.display = "inline-flex";
         if (userPill) userPill.style.display = "none";
         if (sidebarCard) sidebarCard.style.display = "none";
         if (sbUser) sbUser.textContent = "User";
         if (sbDropUid) sbDropUid.textContent = "ID: --";
         closeSidebarProfileDropdown();
+        showAuthModal("login");
     }
 }
 
@@ -281,10 +285,64 @@ function showAuthModal(mode) {
 }
 
 function closeAuthModal() {
+    if (!currentAuthUser) return;
     const modal = document.getElementById("authModal");
     if (modal) modal.style.display = "none";
     const alertEl = document.getElementById("authAlert");
     if (alertEl) alertEl.style.display = "none";
+}
+
+function toggleAuthPasswordVisibility() {
+    const pwdInput = document.getElementById("authPassword");
+    if (!pwdInput) return;
+    const isHidden = pwdInput.type === "password";
+    pwdInput.type = isHidden ? "text" : "password";
+}
+
+let _robotWelcomeTimer = null;
+let _robotWelcomeFadeTimer = null;
+function showRobotWelcome(username) {
+    const overlay = document.getElementById("robotWelcomeOverlay");
+    const titleEl = document.getElementById("robotWelcomeTitle");
+    if (!overlay) return;
+    if (titleEl) {
+        const cleanName = String(username || "Operator").trim() || "Operator";
+        titleEl.textContent = `Welcome, ${cleanName}!`;
+    }
+    if (_robotWelcomeTimer) clearTimeout(_robotWelcomeTimer);
+    if (_robotWelcomeFadeTimer) clearTimeout(_robotWelcomeFadeTimer);
+    overlay.classList.remove("is-leaving");
+    overlay.style.display = "flex";
+    _robotWelcomeTimer = setTimeout(() => {
+        dismissRobotWelcome();
+    }, 2500);
+}
+
+function dismissRobotWelcome() {
+    const overlay = document.getElementById("robotWelcomeOverlay");
+    if (!overlay || overlay.style.display === "none") return;
+    if (_robotWelcomeTimer) {
+        clearTimeout(_robotWelcomeTimer);
+        _robotWelcomeTimer = null;
+    }
+    overlay.classList.add("is-leaving");
+    if (_robotWelcomeFadeTimer) clearTimeout(_robotWelcomeFadeTimer);
+    _robotWelcomeFadeTimer = setTimeout(() => {
+        overlay.style.display = "none";
+        overlay.classList.remove("is-leaving");
+    }, 380);
+}
+
+function handleAltLoginPlaceholder(provider) {
+    const alertEl = document.getElementById("authAlert");
+    if (alertEl) {
+        alertEl.style.display = "block";
+        alertEl.className = "auth-alert auth-alert-info";
+        alertEl.textContent = `${provider} sign-in is coming soon (not configured yet). Please sign in with your Username and Password.`;
+    }
+    if (typeof showToast === "function") {
+        showToast(`${provider} login is coming soon.`, "info");
+    }
 }
 
 function switchAuthTab(mode) {
@@ -293,22 +351,25 @@ function switchAuthTab(mode) {
     const tabReg = document.getElementById("authTabRegister");
     const titleEl = document.getElementById("authModalTitle");
     const emailGrp = document.getElementById("authEmailGroup");
+    const submitBtnText = document.getElementById("authSubmitBtnText");
     const submitBtn = document.getElementById("authSubmitBtn");
     const alertEl = document.getElementById("authAlert");
     if (alertEl) alertEl.style.display = "none";
 
     if (mode === "login") {
-        if (tabLogin) { tabLogin.style.background = "#2563eb"; tabLogin.style.color = "#fff"; }
-        if (tabReg) { tabReg.style.background = "#1e293b"; tabReg.style.color = "#94a3b8"; }
-        if (titleEl) titleEl.textContent = "Account Login";
+        if (tabLogin) tabLogin.classList.add("active");
+        if (tabReg) tabReg.classList.remove("active");
+        if (titleEl) titleEl.textContent = "GET STARTED";
         if (emailGrp) emailGrp.style.display = "none";
-        if (submitBtn) submitBtn.textContent = "Sign In";
+        if (submitBtnText) submitBtnText.textContent = "Sign In";
+        else if (submitBtn) submitBtn.textContent = "Sign In";
     } else {
-        if (tabReg) { tabReg.style.background = "#2563eb"; tabReg.style.color = "#fff"; }
-        if (tabLogin) { tabLogin.style.background = "#1e293b"; tabLogin.style.color = "#94a3b8"; }
-        if (titleEl) titleEl.textContent = "Create Account";
+        if (tabReg) tabReg.classList.add("active");
+        if (tabLogin) tabLogin.classList.remove("active");
+        if (titleEl) titleEl.textContent = "CREATE ACCOUNT";
         if (emailGrp) emailGrp.style.display = "block";
-        if (submitBtn) submitBtn.textContent = "Register";
+        if (submitBtnText) submitBtnText.textContent = "Register";
+        else if (submitBtn) submitBtn.textContent = "Register";
     }
 }
 
@@ -318,10 +379,20 @@ async function handleAuthSubmit(e) {
     const usernameInput = document.getElementById("authUsername");
     const emailInput = document.getElementById("authEmail");
     const passwordInput = document.getElementById("authPassword");
+    const submitBtn = document.getElementById("authSubmitBtn");
+    const submitBtnText = document.getElementById("authSubmitBtnText");
 
     const username = usernameInput ? usernameInput.value.trim() : "";
     const email = emailInput ? emailInput.value.trim() : "";
     const password = passwordInput ? passwordInput.value : "";
+
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.classList.add("loading");
+    }
+    if (submitBtnText) {
+        submitBtnText.textContent = authMode === "login" ? "Signing in..." : "Registering...";
+    }
 
     // Pre-auth endpoints require a nonce:sig pre-auth CSRF token
     if (!currentCsrfToken || currentCsrfToken.indexOf(":") === -1) {
@@ -368,6 +439,7 @@ async function handleAuthSubmit(e) {
                 currentAuthUser = data.user;
                 updateAuthHeaderUI();
                 closeAuthModal();
+                showRobotWelcome(currentAuthUser.username);
                 if (typeof showToast === "function") showToast("Welcome back, " + currentAuthUser.username, "success");
                 if (metamaskAccount && typeof _syncWalletConnectToBackend === "function") {
                     await _syncWalletConnectToBackend(metamaskAccount, currentSelectedChainId);
@@ -383,9 +455,7 @@ async function handleAuthSubmit(e) {
                 switchAuthTab("login");
                 if (alertEl) {
                     alertEl.style.display = "block";
-                    alertEl.style.background = "rgba(16,185,129,0.18)";
-                    alertEl.style.color = "#34d399";
-                    alertEl.style.border = "1px solid #10b981";
+                    alertEl.className = "auth-alert auth-alert-success";
                     alertEl.textContent = "Registration successful! Sign in with your new account.";
                 }
             }
@@ -395,19 +465,23 @@ async function handleAuthSubmit(e) {
             }
             if (alertEl) {
                 alertEl.style.display = "block";
-                alertEl.style.background = "rgba(239,68,68,0.2)";
-                alertEl.style.color = "#ef4444";
-                alertEl.style.border = "1px solid #ef4444";
+                alertEl.className = "auth-alert auth-alert-error";
                 alertEl.textContent = data.message || "Authentication failed.";
             }
         }
     } catch (err) {
         if (alertEl) {
             alertEl.style.display = "block";
-            alertEl.style.background = "rgba(239,68,68,0.2)";
-            alertEl.style.color = "#ef4444";
-            alertEl.style.border = "1px solid #ef4444";
+            alertEl.className = "auth-alert auth-alert-error";
             alertEl.textContent = "Network error during authentication.";
+        }
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.classList.remove("loading");
+        }
+        if (submitBtnText) {
+            submitBtnText.textContent = authMode === "login" ? "Sign In" : "Register";
         }
     }
 }
@@ -1241,6 +1315,39 @@ function formatSignedNetWithToken(netVal, pairStr, decimals = 4) {
     return `${sign}$${Math.abs(num).toFixed(decimals)} ${quote}`;
 }
 
+function updateAtomicRoutePreviewBoxes(routeObj, pairStr) {
+    const effectivePair = pairStr || routeObj?.token_pair || routeObj?.pair || (typeof currentSelectedSymbol !== "undefined" ? currentSelectedSymbol : "") || "WETH/USDC";
+    const { base, quote } = getPairTokens(effectivePair);
+    const buyDex = String(routeObj?.buy_dex || "Uniswap_V3").replace(/_/g, " ");
+    const sellDex = String(routeObj?.sell_dex || "Camelot_V3").replace(/_/g, " ");
+    const netVal = routeObj?.net_profit_usdt;
+    const profitTop = (netVal !== undefined && netVal !== null && Number.isFinite(Number(netVal)))
+        ? `${Number(netVal) >= 0 ? "+" : "-"}$${Math.abs(Number(netVal)).toFixed(4)} ${quote}`
+        : `+${quote}`;
+
+    const sets = [
+        ["authFlowBuyToken", quote],
+        ["authFlowBuySub", `Buy Leg • ${buyDex}`],
+        ["authFlowBridgeToken", base],
+        ["authFlowBridgeSub", `Bridge • ${sellDex}`],
+        ["authFlowProfitToken", quote],
+        ["authFlowProfitSub", `Sell • ${sellDex}`],
+        ["dashFlowBuyToken", quote],
+        ["dashFlowBuySub", `Buy Leg • ${buyDex}`],
+        ["dashFlowBridgeToken", base],
+        ["dashFlowBridgeSub", `Bridge • ${sellDex}`],
+        ["dashFlowProfitToken", profitTop],
+    ];
+    sets.forEach(([id, val]) => {
+        const el = document.getElementById(id);
+        if (el && el.textContent !== val) el.textContent = val;
+    });
+
+    const isNeg = (netVal !== undefined && netVal !== null && Number.isFinite(Number(netVal)) && Number(netVal) < 0);
+    const dashBox = document.getElementById("dashFlowProfitBox");
+    if (dashBox) dashBox.classList.toggle("is-negative", isNeg);
+}
+
 // Web Audio API State & Synthesizer (Subtle Trading-Terminal Alerts)
 let terminalAudioCtx = null;
 let terminalSoundEnabled = safeStorage.getItem("terminalSoundEnabled") !== "false";
@@ -2009,13 +2116,16 @@ function renderLiveSpreadsTable() {
         const isAmber = !isGreen && (isIlliquid || statusStr === "NEAR" || (netNum > -0.05 && gapNum >= -0.10));
         const spreadColor = isGreen ? "#10b981" : (isAmber ? "#f59e0b" : "#94a3b8");
         const gapColor = isIlliquid ? "#f59e0b" : (gapNum >= 0 ? "#10b981" : (gapNum >= -0.10 ? "#f59e0b" : "#64748b"));
-        const netColor = netNum >= liveMinProfit ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171");
+        const isNoV3 = Boolean(row.no_v3_route) || routeEsc === "NO V3 ROUTE" || routeEsc === "N/A";
+        const netColor = (isNoV3 || isIlliquid || row.unrealistic_spread_guard)
+            ? "var(--text-muted)"
+            : (netNum >= liveMinProfit ? "#10b981" : (netNum > 0 ? "#34d399" : "#f87171"));
         const badgeStyle = isGreen
             ? "background:rgba(16,185,129,0.18); color:#10b981; border:1px solid rgba(16,185,129,0.45);"
             : (isAmber
                 ? "background:rgba(245,158,11,0.18); color:#f59e0b; border:1px solid rgba(245,158,11,0.45);"
                 : "background:rgba(148,163,184,0.12); color:#94a3b8; border:1px solid rgba(148,163,184,0.28);");
-        const netFormatted = formatSignedNetWithToken(netNum, pairEsc, 4);
+        const netFormatted = (isNoV3 || row.unrealistic_spread_guard) ? "—" : formatSignedNetWithToken(netNum, pairEsc, 4);
         const spreadFormatted = `${spreadNum >= 0 ? "+" : ""}${spreadNum.toFixed(4)}%`;
         const reqFormatted = `${beNum.toFixed(4)}%`;
         const gapFormatted = `${gapNum >= 0 ? "+" : ""}${gapNum.toFixed(4)}%`;
@@ -2049,6 +2159,8 @@ function renderLiveSpreadsTable() {
         </tr>`;
     }).join("");
     _setDomHtmlIfChanged(tbody, rowsHtml);
+    const bestLiveRow = visibleRows.find(r => r.pair === highlightedPair) || visibleRows[0];
+    if (bestLiveRow) updateAtomicRoutePreviewBoxes(bestLiveRow, bestLiveRow.pair);
     const positiveLiveRow = visibleRows.find(r => !r.is_illiquid && !r.unrealistic_spread_guard && Number(r.net_profit_usdt || 0) > 0);
     if (positiveLiveRow) {
         playPositiveSpreadChime(`${positiveLiveRow.pair}:${positiveLiveRow.route}`);
@@ -2527,16 +2639,18 @@ function renderSpreadLogsSummaryAndRows(data) {
         : String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
 
     if (peakSpreadEl) {
-        peakSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
-        peakSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8");
+        const hasPeak = peakPairStr !== "--" && Math.abs(peakSpread) > 0;
+        peakSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
+        peakSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8"));
     }
     if (peakPairEl) {
-        peakPairEl.innerText = peakPairStr !== "--" ? `${peakPairStr} (${formatTokenFlow(peakPairStr, false)})` : "--";
+        peakPairEl.innerText = peakPairStr !== "--" ? `${peakPairStr} (${formatTokenFlow(peakPairStr, false)})` : "—";
     }
-    if (chipPairEl) chipPairEl.innerText = peakPairStr;
+    if (chipPairEl) chipPairEl.innerText = peakPairStr !== "--" ? peakPairStr : "—";
     if (chipSpreadEl) {
-        chipSpreadEl.innerText = `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%`;
-        chipSpreadEl.style.color = peakSpread >= 0.33 ? "#10b981" : "#fbbf24";
+        const hasPeak = peakPairStr !== "--" && Math.abs(peakSpread) > 0;
+        chipSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
+        chipSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : "#fbbf24");
     }
     if (chipRouteEl) {
         chipRouteEl.innerText = (peakRouteStr !== "--" && peakPairStr !== "--")
@@ -3161,19 +3275,30 @@ function updateDashboardUI(payload) {
     const totalTrades = Number(summary.total_trades || 0);
     const isEmergency = Boolean(settings.emergency_stop);
 
-    setText("kpiBalance", `$${totalBal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-    setText("kpiProfit", `${totalProf >= 0 ? "+" : ""}$${totalProf.toFixed(4)}`);
-    setText("kpiTrades", totalTrades);
+    const hasSummary = Boolean(payload && (payload.success || payload.summary || payload.data));
+    setText("kpiBalance", hasSummary ? `$${totalBal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "—");
+    setText("kpiProfit", hasSummary ? `${totalProf >= 0 ? "+" : "-"}$${Math.abs(totalProf).toFixed(4)}` : "—");
+    const kpiProfEl = document.getElementById("kpiProfit");
+    if (kpiProfEl) {
+        kpiProfEl.style.color = (!hasSummary || totalProf === 0)
+            ? "var(--text-muted)"
+            : (totalProf > 0 ? "var(--profit-color)" : "var(--loss-color)");
+    }
+    setText("kpiTrades", hasSummary ? totalTrades : "—");
 
-    const winRate = Number(summary.win_rate != null ? summary.win_rate : 100);
+    const winRate = Number(summary.win_rate != null ? summary.win_rate : 0);
     const roiVal = Number(summary.roi || 0);
     const gasSpent = Number(summary.total_gas_spent || 0);
     const treasAlloc = Number(summary.treasury_buckets?.total_allocated || (totalProf > 0 ? totalProf : 0));
 
-    setText("kpiWinRate", `${winRate.toFixed(1)}%`);
-    setText("kpiRoi", `${roiVal >= 0 ? "+" : ""}${roiVal.toFixed(2)}%`);
-    setText("kpiGasSpent", `$${gasSpent.toFixed(4)}`);
-    setText("kpiTreasuryAllocated", `$${treasAlloc.toFixed(4)}`);
+    setText("kpiWinRate", (hasSummary && totalTrades > 0) ? `${winRate.toFixed(1)}%` : "—");
+    const kpiWinEl = document.getElementById("kpiWinRate");
+    if (kpiWinEl) {
+        kpiWinEl.style.color = (hasSummary && totalTrades > 0) ? "var(--profit-color)" : "var(--text-muted)";
+    }
+    setText("kpiRoi", hasSummary ? `${roiVal >= 0 ? "+" : ""}${roiVal.toFixed(2)}%` : "—");
+    setText("kpiGasSpent", hasSummary ? `$${gasSpent.toFixed(4)}` : "—");
+    setText("kpiTreasuryAllocated", hasSummary ? `$${treasAlloc.toFixed(4)}` : "—");
 
     const bestOppObjPre = payload.data?.best_route || payload.best_route || null;
     const activeDiagQuoteSym = getActiveQuoteCurrency(bestOppObjPre || { token_pair: payload.symbol });
@@ -3385,6 +3510,7 @@ function updateDashboardUI(payload) {
         setText("oppBuyPrice", `$${Number(best.buy_price || 0).toFixed(priceDec)}`);
         setText("oppSellDex", `${best.sell_dex.replace("_", " ")} (${oppBase}→${oppQuote})`);
         setText("oppSellPrice", `$${Number(best.sell_price || 0).toFixed(priceDec)}`);
+        updateAtomicRoutePreviewBoxes(best, oppPair);
         const spreadSign = best.spread_usdt >= 0 ? "+" : "";
         setText("oppSpread", `${spreadSign}$${Number(best.spread_usdt || 0).toFixed(priceDec)} (${spreadSign}${Number(best.spread_pct || 0).toFixed(2)}%)`);
         setText("oppImpact", `${Number(best.max_price_impact_pct || 0).toFixed(2)}%`);
@@ -3856,7 +3982,10 @@ async function fetchUnifiedArbitrageQuote(force = false) {
 
 function setText(id, text) {
     const el = document.getElementById(id);
-    if (el) el.innerText = text;
+    const next = String(text ?? "");
+    if (el && el.textContent !== next) {
+        el.textContent = next;
+    }
 }
 
 // ============================================================
@@ -5428,6 +5557,8 @@ async function loadTrades() {
 
             const tradePairStr = t.token_pair || "WETH/USDT";
             const tradeQuoteSym = getPairTokens(tradePairStr).quote;
+            const grossVal = Number(t.gross_profit || 0);
+            const grossColor = grossVal > 0 ? "var(--profit-color)" : "var(--text-muted)";
             return `
                 <tr>
                     <td style="font-family:var(--font-mono); font-size:11px;">${hashLink}</td>
@@ -5438,10 +5569,10 @@ async function loadTrades() {
                     </td>
                     <td>${tradePairStr}</td>
                     <td class="num">$${Number(t.amount_in || 0).toFixed(2)} ${tradeQuoteSym}</td>
-                    <td class="num" style="color:var(--profit-color);">+$${Number(t.gross_profit || 0).toFixed(4)} ${tradeQuoteSym}</td>
+                    <td class="num" style="color:${grossColor};">${grossVal > 0 ? "+" : ""}$${grossVal.toFixed(4)} ${tradeQuoteSym}</td>
                     <td class="num" style="color:var(--text-muted);">$${Number(t.gas_cost_usdt || 0).toFixed(4)} ${tradeQuoteSym}</td>
-                    <td class="num" style="font-weight:700; color:${netProf >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${formatSignedNetWithToken(netProf, tradePairStr, 4)}</td>
-                    <td class="num" style="font-weight:700; color:${roiVal >= 0 ? "var(--profit-color)" : "var(--loss-color)"};">${roiSign}${roiVal.toFixed(2)}%</td>
+                    <td class="num" style="font-weight:700; color:${netProf > 0 ? "var(--profit-color)" : (netProf < 0 ? "var(--loss-color)" : "var(--text-muted)")};">${formatSignedNetWithToken(netProf, tradePairStr, 4)}</td>
+                    <td class="num" style="font-weight:700; color:${roiVal > 0 ? "var(--profit-color)" : (roiVal < 0 ? "var(--loss-color)" : "var(--text-muted)")};">${roiSign}${roiVal.toFixed(2)}%</td>
                     <td>${tradeStatusCell}</td>
                     <td style="font-size:11px; color:var(--text-muted);">${AppTime.formatDateTime(t.created_at)}</td>
                 </tr>
@@ -7132,10 +7263,10 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
     }
     if (!listEl) return;
     if (!Array.isArray(opps) || opps.length === 0) {
-        listEl.innerHTML = `<div style="font-size:11px; color:var(--text-muted);">No ranked DEX routes available yet.</div>`;
+        _setDomHtmlIfChanged(listEl, `<div style="font-size:11px; color:var(--text-muted);">No ranked DEX routes available yet.</div>`);
         return;
     }
-    listEl.innerHTML = opps.slice(0, 10).map((opp, idx) => {
+    const oppsHtml = opps.slice(0, 10).map((opp, idx) => {
         const isTri = Boolean(opp.is_triangular || opp.route_type === "TRIANGULAR");
         const pair = opp.token_pair || activeSym;
         const buyDex = opp.buy_dex || "";
@@ -7151,7 +7282,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
             bestRoute.sell_dex === sellDex
         );
         const isQuoteOnly = opp.execution_status === "QUOTE_ONLY";
-        const profColor = netP > 0 ? "var(--profit-color)" : "var(--text-muted)";
+        const profColor = (netP > 0 && !isQuoteOnly && !opp.is_illiquid && !opp.unrealistic_spread_guard) ? "var(--profit-color)" : "var(--text-muted)";
         const borderStyle = isCurrent ? "1px solid #38bdf8" : (isQuoteOnly ? "1px solid rgba(245,158,11,0.35)" : (isTri ? "1px solid rgba(192,132,252,0.35)" : "1px solid rgba(148,163,184,0.18)"));
         const bgStyle = isCurrent ? "rgba(56,189,248,0.12)" : (isTri ? "rgba(192,132,252,0.08)" : "rgba(30,41,59,0.5)");
         const targetPair = isTri ? (opp.underlying_pair || "WETH/USDT") : pair;
@@ -7191,6 +7322,7 @@ function renderTopOpportunitiesList(opps, pairMode, activeSym, bestRoute) {
             </div>
         `;
     }).join("");
+    _setDomHtmlIfChanged(listEl, oppsHtml);
 }
 
 async function selectOpportunity(pair, buyDex, sellDex) {

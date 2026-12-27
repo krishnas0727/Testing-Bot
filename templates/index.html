@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.51">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.57">
     <script>
         (function() {
             try {
@@ -62,7 +62,14 @@
     </script>
 </head>
 
-<body>
+<body class="auth-locked">
+
+<div class="ambient-clouds" aria-hidden="true">
+    <div class="ambient-cloud cloud-1"></div>
+    <div class="ambient-cloud cloud-2"></div>
+    <div class="ambient-cloud cloud-3"></div>
+</div>
+<div class="ambient-mist-particles" aria-hidden="true"></div>
 
 <aside class="sidebar" id="appSidebar">
     <div class="logo">
@@ -414,7 +421,7 @@
                     <span class="label">Total Wallet Equity</span>
                     <span style="font-size:14px; opacity:0.8;">💼</span>
                 </div>
-                <span class="value" id="kpiBalance">$0.00</span>
+                <span class="value" id="kpiBalance" style="font-variant-numeric:tabular-nums;">—</span>
                 <span class="sub" id="kpiBalanceSub">Non-Custodial Web3 Wallet</span>
             </div>
             <div class="stat-card" style="position:relative;">
@@ -422,7 +429,7 @@
                     <span class="label">Total Net Profit</span>
                     <button type="button" class="btn btn-primary" style="padding:2px 8px; font-size:10px; font-weight:700; background:linear-gradient(135deg, #10b981 0%, #059669 100%); border:none; color:#fff; border-radius:4px; cursor:pointer;" onclick="showTreasuryModal()" title="Open Treasury & Withdraw Profit">💸 Withdraw</button>
                 </div>
-                <span class="value text-profit" id="kpiProfit">+$0.00</span>
+                <span class="value" id="kpiProfit" style="color:var(--text-muted); font-variant-numeric:tabular-nums;">—</span>
                 <span class="sub" id="kpiProfitSub">After Gas & Protocol Fees</span>
             </div>
             <div class="stat-card">
@@ -448,7 +455,7 @@
             <div style="background:#0f172a; border:1px solid #1e293b; border-radius:10px; padding:12px 14px; display:flex; align-items:center; justify-content:space-between;">
                 <div>
                     <div style="font-size:11px; color:var(--text-muted); font-weight:600; text-transform:uppercase;">Win Rate</div>
-                    <div id="kpiWinRate" style="font-size:16px; font-weight:800; color:var(--profit-color); font-family:var(--font-mono);">100.0%</div>
+                    <div id="kpiWinRate" style="font-size:16px; font-weight:800; color:var(--text-muted); font-family:var(--font-mono); font-variant-numeric:tabular-nums;">—</div>
                 </div>
                 <span style="font-size:18px;">🎯</span>
             </div>
@@ -559,6 +566,23 @@
                     <span id="dashLiveArmBadge" class="badge badge-yellow">DISARMED</span>
                     <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="switchTab(event, 'settings')">🛡️ Manage Arming</button>
                     <button type="button" class="btn btn-secondary" style="font-size:11px; padding:4px 10px;" onclick="switchTab(event, 'arbitrage')">⚡ Open Execution Plan</button>
+                </div>
+            </div>
+
+            <div class="atomic-flow-grid atomic-flow-dashboard" id="dashAtomicFlowPreview">
+                <div class="atomic-flow-box">
+                    <div class="atomic-flow-token" id="dashFlowBuyToken">USDC</div>
+                    <div class="atomic-flow-sub" id="dashFlowBuySub">Buy Leg • Uniswap V3</div>
+                </div>
+                <svg class="atomic-flow-connector" viewBox="0 0 40 16" aria-hidden="true"><line class="atomic-flow-dash" x1="0" y1="8" x2="34" y2="8" /><polygon points="33,4 40,8 33,12" fill="#22d3ee"/></svg>
+                <div class="atomic-flow-box bridge">
+                    <div class="atomic-flow-token" id="dashFlowBridgeToken">WETH</div>
+                    <div class="atomic-flow-sub" id="dashFlowBridgeSub">Bridge • Camelot V3</div>
+                </div>
+                <svg class="atomic-flow-connector" viewBox="0 0 40 16" aria-hidden="true"><line class="atomic-flow-dash" x1="0" y1="8" x2="34" y2="8" /><polygon points="33,4 40,8 33,12" fill="#10b981"/></svg>
+                <div class="atomic-flow-box profit" id="dashFlowProfitBox">
+                    <div class="atomic-flow-token" id="dashFlowProfitToken">+USDC</div>
+                    <div class="atomic-flow-sub" id="dashFlowProfitSub">Net Profit Guarded</div>
                 </div>
             </div>
 
@@ -859,7 +883,7 @@
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Spread</div>
-                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:#10b981;">+0.0000%</div>
+                    <div id="spreadLogsPeakSpread" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); color:var(--text-muted); font-variant-numeric:tabular-nums;">—</div>
                 </div>
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Peak Pair</div>
@@ -1355,37 +1379,179 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<!-- USER AUTHENTICATION MODAL (LOGIN & REGISTRATION) -->
-<div id="authModal" class="modal-overlay" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.8); z-index:99999; justify-content:center; align-items:center;">
-    <div class="modal-content" style="background:#0f172a; border:1px solid #334155; border-radius:12px; width:380px; max-width:90%; padding:24px; box-shadow:0 10px 25px rgba(0,0,0,0.5); color:#f8fafc; font-family:var(--font-sans, sans-serif);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
-            <h3 id="authModalTitle" style="margin:0; font-size:16px; font-weight:700; color:#38bdf8;">Account Login</h3>
-            <button onclick="closeAuthModal()" style="background:transparent; border:none; color:#94a3b8; font-size:18px; cursor:pointer;">✕</button>
-        </div>
-        <div style="display:flex; gap:8px; margin-bottom:16px;">
-            <button id="authTabLogin" onclick="switchAuthTab('login')" style="flex:1; padding:8px; background:#2563eb; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer;">Login</button>
-            <button id="authTabRegister" onclick="switchAuthTab('register')" style="flex:1; padding:8px; background:#1e293b; color:#94a3b8; border:1px solid #334155; border-radius:6px; font-weight:700; font-size:12px; cursor:pointer; {% if not allow_registration %}display:none;{% endif %}">Register</button>
-        </div>
-        <div id="authAlert" style="display:none; padding:8px 12px; border-radius:6px; font-size:11px; margin-bottom:12px;"></div>
-        <form id="authForm" onsubmit="handleAuthSubmit(event)">
-            <div style="margin-bottom:12px;">
-                <label style="display:block; font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:4px;">Username</label>
-                <input type="text" id="authUsername" required minlength="3" maxlength="30" autocomplete="username" style="width:100%; box-sizing:border-box; padding:10px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-size:13px; outline:none;" />
+<!-- FULL-PAGE DEDICATED LOGIN SCREEN (100VH AUTH GATE) -->
+<div id="authModal" class="modal-overlay auth-fullpage-overlay" style="display:flex;">
+    <div class="auth-split-shell">
+        <!-- Left Panel: Brand & Live Stream Card -->
+        <section class="auth-hero-panel">
+            <div class="auth-brand-row">
+                <div class="auth-brand-icon">⚡</div>
+                <div>
+                    <div class="auth-brand-name">ArbiPulse</div>
+                    <div class="auth-brand-tagline">Arbitrum L2 Arbitrage Bot</div>
+                </div>
             </div>
-            <div id="authEmailGroup" style="display:none; margin-bottom:12px;">
-                <label style="display:block; font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:4px;">Email (Optional)</label>
-                <input type="email" id="authEmail" autocomplete="email" style="width:100%; box-sizing:border-box; padding:10px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-size:13px; outline:none;" />
+
+            <h1 class="auth-hero-title">Track. Spot. Execute.</h1>
+            <p class="auth-hero-sub">Multi-DEX price scanning on Arbitrum.</p>
+
+            <div class="auth-stream-card">
+                <div class="auth-stream-top">
+                    <span class="auth-stream-label">LIVE ARBITRAGE STREAM</span>
+                    <span class="auth-stream-live"><span class="auth-live-dot"></span>ACTIVE</span>
+                </div>
+                <div class="atomic-flow-grid" id="authAtomicFlowPreview">
+                    <div class="atomic-flow-box">
+                        <div class="atomic-flow-token" id="authFlowBuyToken">USDC</div>
+                        <div class="atomic-flow-sub" id="authFlowBuySub">Buy Leg • Uniswap V3</div>
+                    </div>
+                    <svg class="atomic-flow-connector" viewBox="0 0 40 16" aria-hidden="true"><line class="atomic-flow-dash" x1="0" y1="8" x2="34" y2="8" /><polygon points="33,4 40,8 33,12" fill="#22d3ee"/></svg>
+                    <div class="atomic-flow-box bridge">
+                        <div class="atomic-flow-token" id="authFlowBridgeToken">WETH</div>
+                        <div class="atomic-flow-sub" id="authFlowBridgeSub">Bridge • Camelot V3</div>
+                    </div>
+                    <svg class="atomic-flow-connector" viewBox="0 0 40 16" aria-hidden="true"><line class="atomic-flow-dash" x1="0" y1="8" x2="34" y2="8" /><polygon points="33,4 40,8 33,12" fill="#10b981"/></svg>
+                    <div class="atomic-flow-box profit" id="authFlowProfitBox">
+                        <div class="atomic-flow-token" id="authFlowProfitToken">USDC</div>
+                        <div class="atomic-flow-sub" id="authFlowProfitSub">Sell • Camelot V3</div>
+                    </div>
+                </div>
+                <div class="auth-spark-wrap">
+                    <svg viewBox="0 0 420 48" width="100%" height="48" preserveAspectRatio="none">
+                        <defs>
+                            <linearGradient id="authSparkFill" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stop-color="rgba(56,189,248,0.26)" />
+                                <stop offset="100%" stop-color="rgba(56,189,248,0)" />
+                            </linearGradient>
+                        </defs>
+                        <path d="M0 40 L40 34 L82 36 L124 25 L168 29 L210 17 L252 22 L294 12 L338 18 L380 9 L420 6 L420 48 L0 48 Z" fill="url(#authSparkFill)" />
+                        <path class="auth-spark-line" d="M0 40 L40 34 L82 36 L124 25 L168 29 L210 17 L252 22 L294 12 L338 18 L380 9 L420 6" />
+                    </svg>
+                </div>
+                <div class="auth-stream-pills">
+                    <span class="auth-pill"><span class="auth-pill-dot green"></span>Chain 42161</span>
+                    <span class="auth-pill"><span class="auth-pill-dot"></span>Uniswap • PancakeSwap • Camelot</span>
+                    <span class="auth-pill"><span class="auth-pill-dot green"></span>Profit Guard Protected</span>
+                </div>
             </div>
-            <div style="margin-bottom:16px;">
-                <label style="display:block; font-size:11px; font-weight:700; color:#94a3b8; margin-bottom:4px;">Password</label>
-                <input type="password" id="authPassword" required minlength="8" autocomplete="current-password" style="width:100%; box-sizing:border-box; padding:10px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-size:13px; outline:none;" />
-                <small style="display:block; color:#64748b; font-size:10px; margin-top:3px;">Minimum 8 characters (passphrases supported; cannot include your username).</small>
+        </section>
+
+        <!-- Right Panel: Frosted Glass Login Card -->
+        <section class="auth-card-panel">
+            <div class="auth-card-border">
+                <div class="modal-content auth-glass-card">
+                    <div class="auth-card-header">
+                        <div>
+                            <div id="authModalTitle" class="auth-card-kicker">GET STARTED</div>
+                            <p class="auth-card-subtitle">Connect to your trading workspace.</p>
+                        </div>
+                        <div class="theme-segmented-control auth-theme-switcher" role="group" aria-label="Theme Switcher">
+                            <button type="button" class="theme-seg-btn" data-theme-option="default" onclick="setAppTheme('default')" title="System Default">🖥️</button>
+                            <button type="button" class="theme-seg-btn" data-theme-option="dark" onclick="setAppTheme('dark')" title="Dark Mode">🌙</button>
+                            <button type="button" class="theme-seg-btn" data-theme-option="light" onclick="setAppTheme('light')" title="Light Mode">☀️</button>
+                        </div>
+                    </div>
+
+                    <div id="authModeTabsRow" class="auth-mode-tabs" {% if not allow_registration %}style="display:none;"{% endif %}>
+                        <button id="authTabLogin" type="button" onclick="switchAuthTab('login')" class="auth-tab-btn active">Login</button>
+                        <button id="authTabRegister" type="button" onclick="switchAuthTab('register')" class="auth-tab-btn" style="{% if not allow_registration %}display:none;{% endif %}">Register</button>
+                    </div>
+
+                    <div id="authAlert" class="auth-alert" style="display:none;"></div>
+
+                    <form id="authForm" onsubmit="handleAuthSubmit(event)">
+                        <div class="auth-field-group">
+                            <label class="auth-field-label" for="authUsername">Username</label>
+                            <input type="text" id="authUsername" class="auth-input" required minlength="3" maxlength="30" autocomplete="username" placeholder="Enter your username" />
+                        </div>
+
+                        <div id="authEmailGroup" class="auth-field-group" style="display:none;">
+                            <label class="auth-field-label" for="authEmail">Email (Optional)</label>
+                            <input type="email" id="authEmail" class="auth-input" autocomplete="email" placeholder="you@example.com" />
+                        </div>
+
+                        <div class="auth-field-group">
+                            <label class="auth-field-label" for="authPassword">Password</label>
+                            <div class="auth-input-wrap">
+                                <input type="password" id="authPassword" class="auth-input has-eye" required minlength="8" autocomplete="current-password" placeholder="••••••••••••" />
+                                <button type="button" id="btnToggleAuthPassword" class="auth-eye-btn" onclick="toggleAuthPasswordVisibility()" title="Show / Hide Password" aria-label="Show or hide password">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+                                    </svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <button type="submit" id="authSubmitBtn" class="auth-submit-btn">
+                            <span class="auth-btn-spinner" aria-hidden="true"></span>
+                            <span id="authSubmitBtnText">Sign In</span>
+                        </button>
+                    </form>
+
+                    <div class="auth-alt-divider"><span>Or sign in with</span></div>
+
+                    <div class="auth-alt-buttons">
+                        <button type="button" class="auth-alt-btn" onclick="handleAltLoginPlaceholder('Google')">
+                            <span>G</span> <span>Continue with Google</span>
+                        </button>
+                        <button type="button" class="auth-alt-btn" onclick="handleAltLoginPlaceholder('Mobile')">
+                            <span>📱</span> <span>Sign in with Mobile</span>
+                        </button>
+                        <button type="button" class="auth-alt-btn" onclick="handleAltLoginPlaceholder('Email / OTP')">
+                            <span>✉️</span> <span>Sign in with Email / OTP</span>
+                        </button>
+                    </div>
+
+                    {% if not allow_registration %}
+                    <div class="auth-locked-footer">
+                        <span>🔒</span>
+                        <span>Registration Temporarily Closed (Registration Disabled)</span>
+                    </div>
+                    {% else %}
+                    <div class="auth-locked-footer">
+                        <span>🛡️</span>
+                        <span>Protected Terminal • Arbitrum L2</span>
+                    </div>
+                    {% endif %}
+                </div>
             </div>
-            <button type="submit" id="authSubmitBtn" style="width:100%; padding:12px; background:#2563eb; color:#fff; border:none; border-radius:6px; font-weight:700; font-size:13px; cursor:pointer;">Sign In</button>
-        </form>
+        </section>
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.51"></script>
+<!-- MINI ROBOT WELCOME OVERLAY (POST-LOGIN ONLY) -->
+<div id="robotWelcomeOverlay" class="robot-welcome-overlay" style="display:none;" onclick="dismissRobotWelcome()" role="dialog" aria-live="polite" aria-label="Welcome">
+    <div class="robot-welcome-card">
+        <svg class="robot-svg" viewBox="0 0 120 120" width="96" height="96" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <!-- Antenna -->
+            <line x1="60" y1="14" x2="60" y2="26" stroke="#22d3ee" stroke-width="3" stroke-linecap="round"/>
+            <circle class="robot-antenna-glow" cx="60" cy="11" r="5" fill="#22d3ee"/>
+            <!-- Head -->
+            <rect x="30" y="26" width="60" height="38" rx="14" fill="#0f172a" stroke="#22d3ee" stroke-width="2.5"/>
+            <rect x="36" y="33" width="48" height="24" rx="8" fill="#020617"/>
+            <!-- Glowing Eyes -->
+            <circle class="robot-eye" cx="48" cy="45" r="4.5" fill="#38bdf8"/>
+            <circle class="robot-eye" cx="72" cy="45" r="4.5" fill="#38bdf8"/>
+            <!-- Smile -->
+            <path d="M52 52 Q60 57 68 52" stroke="#10b981" stroke-width="2.2" stroke-linecap="round" fill="none"/>
+            <!-- Body -->
+            <rect x="34" y="68" width="52" height="36" rx="12" fill="#0f172a" stroke="#14b8a6" stroke-width="2.5"/>
+            <rect x="47" y="77" width="26" height="14" rx="5" fill="rgba(34,211,238,0.16)" stroke="#22d3ee" stroke-width="1.5"/>
+            <circle cx="60" cy="84" r="3" fill="#10b981"/>
+            <!-- Left Arm -->
+            <path d="M34 76 L21 86" stroke="#22d3ee" stroke-width="4" stroke-linecap="round"/>
+            <circle cx="19" cy="88" r="4" fill="#38bdf8"/>
+            <!-- Waving Right Arm -->
+            <g class="robot-arm-wave">
+                <path d="M86 74 L103 54" stroke="#22d3ee" stroke-width="4" stroke-linecap="round"/>
+                <circle cx="105" cy="51" r="4.5" fill="#10b981"/>
+            </g>
+        </svg>
+        <h2 id="robotWelcomeTitle" class="robot-welcome-title">Welcome!</h2>
+        <p class="robot-welcome-sub">ArbiPulse is ready. Scanning live routes...</p>
+    </div>
+</div>
+
+<script src="{{ url_for('static', filename='app.js') }}?v=4.57"></script>
 </body>
 </html>
