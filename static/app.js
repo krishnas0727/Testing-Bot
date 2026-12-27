@@ -1714,7 +1714,7 @@ function switchTab(event, tabName) {
         dashboard: { title: "ArbiPulse — Arbitrum L2 Terminal", sub: "100% Decentralized On-Chain Arbitrage Monitor (Multi-DEX Real-Time Scanner)" },
         prices: { title: "DEX Pools & Liquidity Reserves", sub: "Live On-Chain Constant-Product Pool Reserves via Web3 JSON-RPC" },
         arbitrage: { title: "DEX-to-DEX Atomic Execution", sub: "Atomic Multi-Hop Arbitrage Execution via DexArbitrage.sol" },
-        trades: { title: "On-Chain & Simulated Trade Audit Log", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
+        trades: { title: "Trade History", sub: "Immutable Execution History, Transaction Hashes, and Gas Receipts" },
         "spread-logs": { title: "24/7 Max Spread Logs", sub: "Rolling 86,400 One-Second Peak Spread Snapshots Across Arbitrum V3 Pairs" },
         settings: { title: "Web3 & Protocol Settings", sub: "Blockchain JSON-RPC Endpoints, Non-Custodial Wallet, and Execution Controls" },
     };
@@ -5856,6 +5856,11 @@ async function loadTrades() {
     const tbody = document.getElementById("tradesTableBody");
     if (!tbody) return;
 
+    const tradesTable = document.getElementById("tradesTable");
+    if (tradesTable) {
+        tradesTable.classList.toggle("hide-mode-col", currentTradeFilter === "LIVE");
+    }
+
     try {
         const filterParam = currentTradeFilter ? `?mode=${currentTradeFilter}` : "";
         const res = await fetch(`/api/trades${filterParam}`);
@@ -5865,11 +5870,12 @@ async function loadTrades() {
 
         if (trades.length === 0) {
             const emptyMsg = currentTradeFilter === "LIVE"
-                ? "No confirmed live on-chain trades yet. Connect funded wallet to begin live execution."
+                ? "No live trades yet."
                 : (currentTradeFilter === "SIMULATION"
-                    ? "No simulation trades recorded. Click '🔬 Simulate' to test execution."
+                    ? "No simulation trades recorded."
                     : "No trade history recorded yet.");
-            _setDomHtmlIfChanged(tbody, `<tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:30px;">${emptyMsg}</td></tr>`);
+            const colSpan = currentTradeFilter === "LIVE" ? 10 : 11;
+            _setDomHtmlIfChanged(tbody, `<tr><td colspan="${colSpan}" style="text-align:center; color:var(--text-muted); padding:30px;">${emptyMsg}</td></tr>`);
             return;
         }
 
@@ -5905,7 +5911,7 @@ async function loadTrades() {
             return `
                 <tr>
                     <td style="font-family:var(--font-mono); font-size:11px;">${hashLink}</td>
-                    <td><span class="badge ${badgeClass}">${modeLabel}</span></td>
+                    <td class="trades-mode-col"><span class="badge ${badgeClass}">${modeLabel}</span></td>
                     <td style="font-weight:600;">
                         <div>${(t.buy_dex || "").replace("_", " ")} ➔ ${(t.sell_dex || "").replace("_", " ")}</div>
                         <div style="font-size:10px; color:var(--text-muted); font-weight:500;">${formatTokenFlow(tradePairStr, false)}</div>

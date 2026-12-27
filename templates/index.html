@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.63">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.64">
     <script>
         (function() {
             try {
@@ -183,7 +183,7 @@
             <h1 id="pageTitle">ArbiPulse — Arbitrum L2 Terminal</h1>
         </div>
         <div class="header-status-strip">
-            <div class="toggle-pill">
+            <div class="toggle-pill header-autotrade-pill">
                 <span class="toggle-label">Chain</span>
                 <select id="headerChainSelect" class="chain-dropdown" onchange="quickSwitchChain(this.value)" style="background:#0f172a; color:#38bdf8; border:1px solid #0284c7; border-radius:6px; font-weight:700; font-size:11px; padding:3px 8px; cursor:pointer; outline:none; box-shadow:0 0 10px rgba(56, 189, 248, 0.2); width:134px; min-width:134px; max-width:134px; box-sizing:border-box;">
                     <option value="8453" selected>🔵 Base L2</option>
@@ -194,7 +194,7 @@
                     <option value="11155111">🟡 SepoliaETH</option>
                 </select>
             </div>
-            <div class="toggle-pill">
+            <div class="toggle-pill header-autotrade-pill">
                 <span class="toggle-label">Pair</span>
                 <select id="headerPairSelect" class="chain-dropdown" onchange="quickSwitchPair(this.value)" style="background:#0f172a; color:#22c55e; border:1px solid rgba(34, 197, 94, 0.45); border-radius:6px; font-weight:700; font-size:11px; padding:3px 8px; cursor:pointer; outline:none; width:136px; min-width:136px; max-width:136px; box-sizing:border-box;">
                     <option value="AUTO">⚡ AUTO (Best)</option>
@@ -206,7 +206,7 @@
                     <option value="PENDLE/USDC">PENDLE/USDC</option>
                 </select>
             </div>
-            <div class="toggle-pill">
+            <div class="toggle-pill header-autotrade-pill">
                 <span class="toggle-label">Mode</span>
                 <select id="headerTradingModeSelect" class="mode-dropdown" onchange="quickSwitchMode(this.value)" style="background:#dc2626; color:#ffffff; border:1px solid rgba(255,255,255,0.25); border-radius:6px; font-weight:700; font-size:11px; padding:3px 8px; cursor:pointer; outline:none; box-shadow:0 0 10px rgba(220, 38, 38, 0.4); width:154px; min-width:154px; max-width:154px; box-sizing:border-box;">
                     <option value="LIVE" selected>🔴 LIVE (ON-CHAIN)</option>
@@ -214,7 +214,7 @@
                     <option value="TESTNET">🟡 TESTNET (SEPOLIA)</option>
                 </select>
             </div>
-            <div class="toggle-pill">
+            <div class="toggle-pill header-autotrade-pill">
                 <span class="toggle-label">Auto Trade</span>
                 <label class="switch">
                     <input type="checkbox" id="headerAutoTradeToggle" onchange="quickToggleAutoTrade(this.checked)">
@@ -223,7 +223,7 @@
                 <span id="headerAutoTradeBadge" class="badge badge-red" style="width:72px; min-width:72px; max-width:72px; text-align:center; display:inline-block; box-sizing:border-box;">STANDBY</span>
                 <span id="headerAutoTradeReason" class="auto-trade-reason" style="display:none; font-size:10px; font-family:var(--font-mono); color:#94a3b8; white-space:nowrap; border-left:1px solid #334155; padding-left:6px;" title=""></span>
             </div>
-            <div class="toggle-pill" title="Backend Multicall3 scan latency and API round-trip speed">
+            <div class="toggle-pill header-speed-pill" title="Backend Multicall3 scan latency and API round-trip speed">
                 <span class="toggle-label">Speed</span>
                 <span id="latencyBadge" style="color:#22c55e; font-weight:700; font-size:11px; width:64px; min-width:64px; max-width:64px; text-align:center; display:inline-block; font-variant-numeric:tabular-nums; box-sizing:border-box;">⚡ 20ms</span>
                 <span id="scanLatencyBadge" style="color:#38bdf8; font-weight:700; font-size:10px; border-left:1px solid #334155; padding-left:6px; font-variant-numeric:tabular-nums;">scan: --ms</span>
@@ -795,17 +795,15 @@
         <div class="panel">
             <div class="panel-header" style="flex-wrap:wrap; gap:12px;">
                 <div>
-                    <h2>On-Chain Trade Audit Log</h2>
+                    <h2>Trade History</h2>
                 </div>
-                <div style="display:flex; gap:10px; align-items:center;">
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
                     <div style="display:flex; background:rgba(15,23,42,0.8); border-radius:6px; padding:3px; border:1px solid #334155;">
                         <button id="filterBtnLive" class="btn" onclick="setTradeFilter('LIVE')" style="padding:4px 10px; font-size:11px; background:#dc2626; color:#fff; border-radius:4px; font-weight:600; border:none; cursor:pointer;">🔴 LIVE Trades</button>
                         <button id="filterBtnSim" class="btn" onclick="setTradeFilter('SIMULATION')" style="padding:4px 10px; font-size:11px; background:transparent; color:#94a3b8; border-radius:4px; font-weight:600; border:none; cursor:pointer;">🔬 Simulations</button>
                         <button id="filterBtnAll" class="btn" onclick="setTradeFilter('ALL')" style="padding:4px 10px; font-size:11px; background:transparent; color:#94a3b8; border-radius:4px; font-weight:600; border:none; cursor:pointer;">All History</button>
                     </div>
                     <button class="btn btn-secondary" onclick="exportTradeHistory('csv')" style="font-size:12px;">📥 Export CSV</button>
-                    <button class="btn btn-secondary" onclick="exportTradeHistory('json')" style="font-size:12px;">📥 Export JSON</button>
-                    <button class="btn btn-secondary" onclick="clearTradeHistory()" style="font-size:12px;">Clear History</button>
                 </div>
             </div>
 
@@ -814,7 +812,7 @@
                     <thead>
                         <tr>
                             <th>Tx Hash / ID</th>
-                            <th>Mode</th>
+                            <th class="trades-mode-col">Mode</th>
                             <th>Route</th>
                             <th>Pair</th>
                             <th class="num">Amount In</th>
@@ -827,7 +825,7 @@
                         </tr>
                     </thead>
                     <tbody id="tradesTableBody">
-                        <tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:30px;">No trades recorded yet.</td></tr>
+                        <tr><td colspan="11" style="text-align:center; color:var(--text-muted); padding:30px;">No live trades yet.</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -1608,6 +1606,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.63"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.64"></script>
 </body>
 </html>

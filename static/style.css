@@ -4429,6 +4429,10 @@ html[data-theme="light"] .reveal-modal-card {
     }
 }
 
+#tradesTable.hide-mode-col .trades-mode-col {
+    display: none;
+}
+
 @media (max-width: 480px) {
     .spread-logs-kpi-grid {
         grid-template-columns: 1fr !important;
@@ -4436,6 +4440,63 @@ html[data-theme="light"] .reveal-modal-card {
     .header-status-strip,
     .second-header-right {
         grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+    .header-status-strip .toggle-pill {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 4px;
+        min-width: 0;
+        overflow: hidden;
+    }
+    .header-status-strip .toggle-label {
+        white-space: nowrap;
+        font-size: 10px;
+    }
+    .header-status-strip select {
+        width: 100% !important;
+        min-width: 0 !important;
+    }
+    .header-status-strip .header-autotrade-pill {
+        grid-column: 1 / -1;
+        flex-direction: row !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        gap: 6px !important;
+    }
+    .header-status-strip .header-autotrade-pill .auto-trade-reason {
+        white-space: normal !important;
+        max-width: 100%;
+        border-left: none !important;
+        padding-left: 0 !important;
+    }
+    .header-status-strip .header-speed-pill {
+        flex-direction: row !important;
+        flex-wrap: wrap !important;
+        align-items: center !important;
+        gap: 4px 6px !important;
+    }
+    .header-status-strip .header-speed-pill .toggle-label {
+        flex-basis: 100%;
+    }
+    .header-status-strip .header-speed-pill #latencyBadge {
+        width: auto !important;
+        min-width: 0 !important;
+        max-width: none !important;
+    }
+    .header-status-strip .header-speed-pill #scanLatencyBadge {
+        border-left: none !important;
+        padding-left: 0 !important;
+    }
+    #headerEmergencyStopBtn,
+    #btnSoundToggle,
+    #headerWalletPill,
+    #btnConnectWallet {
+        white-space: nowrap;
+        padding-left: 8px !important;
+        padding-right: 8px !important;
+        min-width: 0 !important;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 }
 
