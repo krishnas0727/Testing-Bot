@@ -1653,8 +1653,42 @@ function handleInitialRoute() {
     switchTab(null, target);
 }
 
+function openMobileSidebar() {
+    const sb = document.getElementById("appSidebar");
+    const bd = document.getElementById("mobileSidebarBackdrop");
+    if (sb) sb.classList.add("mobile-open");
+    if (bd) bd.classList.add("active");
+    if (document.body) document.body.style.overflow = "hidden";
+}
+
+function closeMobileSidebar() {
+    const sb = document.getElementById("appSidebar");
+    const bd = document.getElementById("mobileSidebarBackdrop");
+    if (sb) sb.classList.remove("mobile-open");
+    if (bd) bd.classList.remove("active");
+    if (document.body) document.body.style.overflow = "";
+}
+
+function toggleMobileSidebar() {
+    const sb = document.getElementById("appSidebar");
+    if (sb && sb.classList.contains("mobile-open")) {
+        closeMobileSidebar();
+    } else {
+        openMobileSidebar();
+    }
+}
+
+function onMobileWalletBadgeClick() {
+    if (metamaskAccount) {
+        if (typeof toggleWalletDropdown === "function") toggleWalletDropdown();
+    } else if (typeof connectMetaMask === "function") {
+        connectMetaMask();
+    }
+}
+
 function switchTab(event, tabName) {
     if (event) event.preventDefault();
+    closeMobileSidebar();
     currentTab = tabName;
 
     // Update URL without page reload while preserving synced pair/route state
@@ -7255,6 +7289,9 @@ function updateWalletUIConnected(address, chainIdHex) {
     if (btnConnect) btnConnect.style.display = "none";
     if (walletPill) walletPill.style.display = "inline-flex";
     if (addrText) addrText.innerText = shortAddr;
+    setText("mobileWalletText", shortAddr);
+    const mDot = document.getElementById("mobileWalletDot");
+    if (mDot) mDot.className = "network-dot " + (isCorrectChain ? "dot-green" : "dot-red");
 
     // Network status styling
     const targetChainInfo = SUPPORTED_CHAINS[targetChainId] || { name: `Chain ${targetChainId}`, short: `Chain ${targetChainId}`, explorer: "https://etherscan.io" };
@@ -7322,6 +7359,9 @@ function updateWalletUIDisconnected() {
     if (btnConnect) btnConnect.style.display = "inline-flex";
     if (walletPill) walletPill.style.display = "none";
     if (menu) menu.style.display = "none";
+    setText("mobileWalletText", "Connect");
+    const mDot = document.getElementById("mobileWalletDot");
+    if (mDot) mDot.className = "network-dot dot-yellow";
 
     const portBadge = document.getElementById("walletAddressBadge");
     if (portBadge) {

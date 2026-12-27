@@ -9,7 +9,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.62">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.63">
     <script>
         (function() {
             try {
@@ -71,12 +71,15 @@
 </div>
 <div class="ambient-mist-particles" aria-hidden="true"></div>
 
+<div id="mobileSidebarBackdrop" class="mobile-sidebar-backdrop" onclick="closeMobileSidebar()"></div>
+
 <aside class="sidebar" id="appSidebar">
     <div class="logo">
         <div class="logo-icon">⚡</div>
         <div class="logo-text">
             <span class="logo-text-title" style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
         </div>
+        <button type="button" id="mobileSidebarCloseBtn" class="mobile-sidebar-close" onclick="closeMobileSidebar()" aria-label="Close navigation menu">✕</button>
     </div>
 
     <div id="sidebarAccountCard" class="sidebar-account-card" style="display:none;">
@@ -161,6 +164,18 @@
 
 <!-- MAIN CONTENT -->
 <main class="main">
+
+    <!-- MOBILE STICKY TOP BAR (<= 768px) -->
+    <div id="mobileTopBar" class="mobile-top-bar">
+        <div class="mobile-top-left">
+            <button type="button" id="mobileMenuBtn" class="mobile-menu-btn" onclick="toggleMobileSidebar()" aria-label="Open navigation menu">☰</button>
+            <span class="mobile-brand"><span class="mobile-brand-icon">⚡</span><span>ArbiPulse</span></span>
+        </div>
+        <button type="button" id="mobileWalletBadge" class="mobile-wallet-badge" onclick="onMobileWalletBadgeClick()" title="Wallet Status">
+            <span class="network-dot dot-green" id="mobileWalletDot"></span>
+            <span id="mobileWalletText">Connect</span>
+        </button>
+    </div>
 
     <!-- TOP HEADER -->
     <header>
@@ -870,7 +885,7 @@
                 </div>
             </div>
 
-            <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin-bottom:16px;">
+            <div class="spread-logs-kpi-grid" style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; margin-bottom:16px;">
                 <div style="background:rgba(15,23,42,0.75); border:1px solid #1e293b; border-radius:8px; padding:12px 14px;">
                     <div style="font-size:10px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Today's Logs</div>
                     <div id="spreadLogsCountBadge" style="margin-top:4px; font-size:15px; font-weight:800; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:#f8fafc;">0 / 86,400</div>
@@ -1593,6 +1608,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.62"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.63"></script>
 </body>
 </html>

@@ -2397,51 +2397,6 @@ input:checked + .slider:before {
 
 /* 480px, 430px, 375px, 320px Mobile Phones */
 @media (max-width: 480px) {
-    /* Mobile App-Style Bottom Navigation */
-    .sidebar {
-        position: fixed;
-        bottom: 0;
-        top: auto;
-        left: 0;
-        width: 100vw;
-        height: 56px;
-        flex-direction: row;
-        justify-content: space-around;
-        align-items: center;
-        padding: 4px 6px;
-        border-right: none;
-        border-top: 1px solid var(--border-subtle);
-        background: var(--bg-sidebar);
-        z-index: 1000;
-        box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.5);
-    }
-    .sidebar .logo, .sidebar .bot-status { display: none !important; }
-    .sidebar nav {
-        flex-direction: row;
-        width: 100%;
-        justify-content: space-around;
-        align-items: center;
-        gap: 0;
-    }
-    .sidebar nav a {
-        padding: 8px 12px;
-        border-radius: var(--radius-sm);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-    }
-    .sidebar nav a svg { width: 20px; height: 20px; }
-
-    /* Main Content Full Width on Mobile */
-    .main {
-        margin-left: 0 !important;
-        margin-bottom: 64px;
-        width: 100vw !important;
-        max-width: 100vw !important;
-        padding: 8px 8px 72px;
-        overflow-x: hidden;
-    }
-
     /* Header & Control Bars */
     header, .second-header {
         padding: 10px 12px;
@@ -4233,6 +4188,255 @@ html[data-theme="light"] .reveal-modal-card {
     color: #0f172a;
     border-color: #cbd5e1;
     box-shadow: 0 20px 45px rgba(15, 23, 42, 0.18);
+}
+
+/* --- MOBILE DRAWER & TRADING TERMINAL LAYOUT (v4.63) --- */
+.mobile-top-bar,
+.mobile-sidebar-backdrop,
+.mobile-sidebar-close {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    html, body {
+        overflow-x: hidden !important;
+    }
+    .mobile-top-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        position: sticky;
+        top: 0;
+        z-index: 950;
+        background: rgba(11, 17, 32, 0.94);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid rgba(56, 189, 248, 0.18);
+        padding: 10px 12px;
+        margin: -10px -12px 10px -12px;
+        gap: 8px;
+    }
+    html[data-theme="light"] .mobile-top-bar {
+        background: rgba(255, 255, 255, 0.95);
+        border-bottom-color: #e2e8f0;
+    }
+    .mobile-top-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+    }
+    .mobile-menu-btn {
+        width: 38px;
+        height: 38px;
+        border-radius: 8px;
+        border: 1px solid rgba(56, 189, 248, 0.28);
+        background: rgba(15, 23, 42, 0.7);
+        color: #f8fafc;
+        font-size: 18px;
+        line-height: 1;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+    }
+    html[data-theme="light"] .mobile-menu-btn {
+        background: #f1f5f9;
+        color: #0f172a;
+        border-color: #cbd5e1;
+    }
+    .mobile-brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 800;
+        font-size: 15px;
+        letter-spacing: 0.4px;
+        color: var(--text-primary);
+    }
+    .mobile-brand-icon {
+        color: #38bdf8;
+    }
+    .mobile-wallet-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 999px;
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        background: rgba(15, 23, 42, 0.75);
+        color: #e2e8f0;
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    html[data-theme="light"] .mobile-wallet-badge {
+        background: #f8fafc;
+        color: #0f172a;
+        border-color: #cbd5e1;
+    }
+    .mobile-sidebar-backdrop.active {
+        display: block;
+        position: fixed;
+        inset: 0;
+        background: rgba(2, 6, 23, 0.65);
+        backdrop-filter: blur(3px);
+        z-index: 1150;
+    }
+    .sidebar {
+        position: fixed !important;
+        top: 0 !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        width: 264px !important;
+        max-width: 84vw !important;
+        height: 100vh !important;
+        padding: 16px 14px !important;
+        flex-direction: column !important;
+        justify-content: flex-start !important;
+        align-items: stretch !important;
+        transform: translateX(-105%);
+        transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+        z-index: 1200 !important;
+        overflow-y: auto !important;
+        box-shadow: 12px 0 36px rgba(0, 0, 0, 0.45);
+    }
+    .sidebar.mobile-open {
+        transform: translateX(0);
+    }
+    .sidebar .logo {
+        display: flex !important;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+    }
+    .sidebar .logo-text,
+    .sidebar nav a span,
+    .sidebar .profile-trigger-text,
+    .sidebar .profile-trigger-caret {
+        display: inline-block !important;
+        opacity: 1 !important;
+        width: auto !important;
+        overflow: visible !important;
+        pointer-events: auto !important;
+    }
+    .sidebar nav {
+        flex-direction: column !important;
+        align-items: stretch !important;
+        gap: 4px !important;
+    }
+    .sidebar nav a {
+        justify-content: flex-start !important;
+        padding: 10px 12px !important;
+        gap: 10px !important;
+        min-height: 40px;
+    }
+    .mobile-sidebar-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 32px;
+        height: 32px;
+        border-radius: 8px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: transparent;
+        color: var(--text-muted);
+        font-size: 14px;
+        cursor: pointer;
+        margin-left: auto;
+    }
+    .main {
+        margin-left: 0 !important;
+        margin-bottom: 0 !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-height: 100vh;
+        padding: 10px 12px 24px !important;
+        overflow-x: hidden !important;
+    }
+    .header-status-strip {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+        width: 100% !important;
+    }
+    .header-status-strip .toggle-pill,
+    .header-status-strip .sound-toggle-pill,
+    .header-status-strip #headerAuthContainer {
+        min-width: 0 !important;
+        width: 100% !important;
+        box-sizing: border-box;
+    }
+    .header-status-strip .toggle-pill {
+        justify-content: space-between;
+        padding: 6px 8px;
+    }
+    #headerChainSelect,
+    #headerPairSelect,
+    #headerTradingModeSelect {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+        flex: 1 1 auto;
+    }
+    .second-header-right {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+        width: 100% !important;
+    }
+    #headerEmergencyStopBtn,
+    #headerWalletContainer,
+    #btnConnectWallet,
+    #headerWalletPill {
+        width: 100% !important;
+        min-width: 0 !important;
+        max-width: 100% !important;
+    }
+    .spread-logs-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 8px !important;
+    }
+    .spread-retention-bar {
+        display: flex !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+        gap: 10px !important;
+        padding-bottom: 6px;
+        scroll-snap-type: x proximity;
+    }
+    .spread-retention-bar .day-bucket-card {
+        flex: 0 0 186px;
+        min-width: 186px;
+        scroll-snap-align: start;
+    }
+    .reveal-field-row {
+        flex-direction: column !important;
+        align-items: stretch !important;
+    }
+    .reveal-field-row .form-control {
+        width: 100% !important;
+        min-width: 0 !important;
+    }
+    .reveal-field-row .btn,
+    .reveal-field-row .btn-reveal-action {
+        width: 100% !important;
+        min-height: 40px !important;
+        justify-content: center;
+    }
+}
+
+@media (max-width: 480px) {
+    .spread-logs-kpi-grid {
+        grid-template-columns: 1fr !important;
+    }
+    .header-status-strip,
+    .second-header-right {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
 }
 
 
