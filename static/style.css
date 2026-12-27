@@ -747,6 +747,16 @@ a {
     flex-shrink: 0;
 }
 
+.logo-img {
+    height: 32px;
+    width: auto;
+    max-width: 100%;
+    object-fit: contain;
+    border-radius: 6px;
+    flex-shrink: 0;
+    display: block;
+}
+
 .sidebar nav {
     display: flex;
     flex-direction: column;
@@ -4248,11 +4258,27 @@ html[data-theme="light"] .reveal-modal-card {
     .mobile-brand {
         display: inline-flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         font-weight: 800;
         font-size: 15px;
         letter-spacing: 0.4px;
         color: var(--text-primary);
+        min-width: 0;
+        overflow: hidden;
+    }
+    .mobile-brand span {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .mobile-brand-logo {
+        height: 28px;
+        width: auto;
+        max-width: 96px;
+        object-fit: contain;
+        border-radius: 6px;
+        flex-shrink: 0;
+        display: block;
     }
     .mobile-brand-icon {
         color: #38bdf8;
