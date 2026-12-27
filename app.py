@@ -1672,6 +1672,11 @@ def index_page():
     return render_template("index.html", allow_registration=bool(getattr(config, "ALLOW_REGISTRATION", False)))
 
 
+@app.route("/favicon.ico")
+def favicon_ico():
+    return app.send_static_file("arbipulse-logo.png")
+
+
 # =====================================================
 # CORE DEX MARKET & LIQUIDITY API
 # =====================================================
