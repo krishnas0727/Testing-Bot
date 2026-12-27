@@ -1350,6 +1350,7 @@ class DEXApiTests(unittest.TestCase):
             self.assertEqual([r["pair"] for r in d_pos["logs"]], ["USDC/USDT", "ARB/USDC"])
             self.assertEqual(d_pos["daily_buckets"][0]["positive_count"], 2)
             self.assertAlmostEqual(d_pos["daily_buckets"][0]["best_positive_net_usdt"], 0.0115, places=4)
+            self.assertAlmostEqual(d_pos["daily_buckets"][0]["peak_required_spread_pct"], 0.25, places=4)
 
             res_min0 = self.client.get(f"/api/spread-logs?limit=50&offset=0&pair=ARB/USDC&date={today_str}&min_net=0")
             self.assertEqual(res_min0.status_code, 200)
@@ -1370,7 +1371,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.60", index_html)
+        self.assertIn("app.js?v=4.61", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)

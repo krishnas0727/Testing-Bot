@@ -2533,6 +2533,10 @@ function renderSpreadLogsDailyBar(data) {
         ? String(bestBucket.peak_pair).replace(/</g, "&lt;")
         : (data.peak_pair && String(data.peak_pair).toUpperCase() !== "WARMING_UP" ? String(data.peak_pair).replace(/</g, "&lt;") : "");
     const allPeakLabel = allPeakPair ? `+${allPeak.toFixed(4)}% · ${allPeakPair}` : `+${allPeak.toFixed(4)}%`;
+    const allPeakReq = (bestBucket && bestBucket.peak_required_spread_pct !== undefined && bestBucket.peak_required_spread_pct !== null)
+        ? Number(bestBucket.peak_required_spread_pct)
+        : null;
+    const allNeedLabel = (allPeakReq !== null && allPeakReq > 0) ? `Need: ${allPeakReq.toFixed(4)}%` : "Need: —";
     const totalPos5d = buckets.reduce((acc, b) => acc + Number(b.positive_count || 0), 0);
     const bestPos5d = buckets.reduce((acc, b) => Math.max(acc, Number(b.best_positive_net_usdt || 0)), 0);
     const allPosLabel = totalPos5d > 0
@@ -2549,6 +2553,7 @@ function renderSpreadLogsDailyBar(data) {
             <div class="day-bucket-meta" style="font-variant-numeric:tabular-nums;">
                 <strong style="color:${allPeak >= 0.33 ? "#10b981" : "#fbbf24"};">${allPeakLabel}</strong>
             </div>
+            <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-muted); margin-bottom:2px;">${allNeedLabel}</div>
             <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; margin-bottom:2px;">${allPosLabel}</div>
             <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('all')">⬇️ CSV</button>
         </div>
@@ -2557,6 +2562,10 @@ function renderSpreadLogsDailyBar(data) {
     const dayCards = buckets.map(b => {
         const dStr = String(b.ist_date || "").replace(/</g, "&lt;");
         const pk = Number(b.peak_spread_pct || 0);
+        const pkReq = (b.peak_required_spread_pct !== undefined && b.peak_required_spread_pct !== null)
+            ? Number(b.peak_required_spread_pct)
+            : null;
+        const needLabel = (pkReq !== null && pkReq > 0) ? `Need: ${pkReq.toFixed(4)}%` : "Need: —";
         const posCnt = Number(b.positive_count || 0);
         const bestPosNet = Number(b.best_positive_net_usdt || 0);
         const rawPair = String(b.peak_pair || "").trim();
@@ -2578,6 +2587,7 @@ function renderSpreadLogsDailyBar(data) {
                 <div class="day-bucket-meta" style="font-variant-numeric:tabular-nums;">
                     <strong style="color:${pk >= 0.33 ? "#10b981" : "#fbbf24"};">${peakLabel}</strong>
                 </div>
+                <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; color:var(--text-muted); margin-bottom:2px;">${needLabel}</div>
                 <div style="font-size:10px; font-family:var(--font-mono); font-variant-numeric:tabular-nums; margin-bottom:2px;">${posLabel}</div>
                 <button type="button" class="day-csv-btn" onclick="event.stopPropagation(); downloadSpreadLogsCsv('${dStr}')">⬇️ CSV</button>
             </div>
