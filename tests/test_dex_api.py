@@ -1422,6 +1422,48 @@ class DEXApiTests(unittest.TestCase):
         self.assertEqual(len(data["logs"]), 1)
         self.assertEqual(data["logs"][0]["pair"], "WETH/USDC")
 
+    def test_spread_logs_peaks_only_returns_hourly_peaks_paginated(self):
+        """Peaks Only returns one peak per IST hour (excluding WARMING_UP), accurate filtered_count, and keeps overall peak summary."""
+        import database as db_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.object(config, "DATABASE_NAME", os.path.join(tmpdir, "hourly_peaks.db")):
+            db_mod.create_database()
+            db_mod.ensure_spread_logs_table()
+            # Hour 10 IST (2026-12-26 10:00:00 IST -> UTC 04:30:00)
+            h10 = 1798259400
+            # Hour 11 IST
+            h11 = h10 + 3600
+            # Hour 12 IST
+            h12 = h10 + 7200
+            rows = [
+                ("2026-12-26 10:01:00 IST", "2026-12-26", h10 + 60, "WARMING_UP", "WARMING_UP", "WARMING_UP", 0.0, 0.0, 0.0, 0.0, 0.0),
+                ("2026-12-26 10:05:00 IST", "2026-12-26", h10 + 300, "WETH/USDC", "Uniswap_V3", "Camelot_V3", 3000.0, 3001.0, 0.033, 0.11, -0.020),
+                ("2026-12-26 10:15:00 IST", "2026-12-26", h10 + 900, "ARB/USDC", "Uniswap_V3", "PancakeSwap_V3", 0.50, 0.5005, 0.100, 0.15, -0.010),
+                ("2026-12-26 11:05:00 IST", "2026-12-26", h11 + 300, "WETH/USDT", "Uniswap_V3", "SushiSwap_V3", 3000.0, 3002.0, 0.067, 0.12, -0.012),
+                ("2026-12-26 12:05:00 IST", "2026-12-26", h12 + 300, "USDC/USDT", "Camelot_V3", "Uniswap_V3", 1.000, 1.0008, 0.080, 0.10, -0.004),
+            ]
+            for ts, dt, ep, pair, bd, sd, bp, sp, ms, rs, net in rows:
+                db_mod.record_spread_log_24h({
+                    "timestamp_ist": ts, "ist_date": dt, "epoch_sec": ep,
+                    "pair": pair, "buy_dex": bd, "sell_dex": sd,
+                    "buy_price": bp, "sell_price": sp,
+                    "max_spread_pct": ms, "required_spread_pct": rs, "est_net_usdt": net,
+                })
+
+            p1 = db_mod.get_spread_logs_24h(limit=2, offset=0, pair="ALL", peaks_only=True, ist_date="2026-12-26")
+            self.assertEqual(p1["filtered_count"], 3)
+            self.assertEqual(len(p1["logs"]), 2)
+            self.assertEqual([r["pair"] for r in p1["logs"]], ["USDC/USDT", "WETH/USDT"])
+            # Overall single best peak summary unchanged
+            self.assertEqual(p1["peak_pair"], "USDC/USDT")
+            self.assertAlmostEqual(p1["peak_net_usdt"], -0.004, places=4)
+
+            p2 = db_mod.get_spread_logs_24h(limit=2, offset=2, pair="ALL", peaks_only=True, ist_date="2026-12-26")
+            self.assertEqual(p2["filtered_count"], 3)
+            self.assertEqual(len(p2["logs"]), 1)
+            self.assertEqual(p2["logs"][0]["pair"], "ARB/USDC")
+
     def test_spread_logs_rank_and_highlight_by_highest_est_net_usdt(self):
         """24/7 Spread Logs logs and highlights highest est_net_usdt rather than highest raw max_spread_pct."""
         import app as app_mod

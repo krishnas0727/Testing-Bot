@@ -1916,10 +1916,6 @@ def get_spread_logs_24h(
         if filter_pair:
             where_clauses.append("pair = ?")
             where_params.append(pair_norm)
-        if peaks_only:
-            where_clauses.append("UPPER(COALESCE(pair, '')) != 'WARMING_UP'")
-            where_clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0 OR id = ?)")
-            where_params.append(peak_id)
         if positive_only and (min_net is None or float(min_net) <= 0.0):
             where_clauses.append("est_net_usdt > 0")
         elif min_net is not None:
@@ -1930,24 +1926,63 @@ def get_spread_logs_24h(
                 where_clauses.append("est_net_usdt >= ?")
             where_params.append(min_v)
 
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-        if where_clauses:
-            cur.execute(f"SELECT COUNT(*) FROM spread_logs_24h {where_sql}", tuple(where_params))
+        if peaks_only:
+            peak_scope_clauses = ["UPPER(COALESCE(pair, '')) != 'WARMING_UP'"] + where_clauses
+            peak_scope_sql = f"WHERE {' AND '.join(peak_scope_clauses)}"
+            peaks_cte = f"""
+                WITH scoped AS (
+                    SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                           buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY CAST((epoch_sec + 19800) / 3600 AS INTEGER)
+                               ORDER BY est_net_usdt DESC, max_spread_pct DESC, id DESC
+                           ) AS hr_rn
+                    FROM spread_logs_24h
+                    {peak_scope_sql}
+                ),
+                peaks AS (
+                    SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                           buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                    FROM scoped
+                    WHERE hr_rn = 1
+                       OR (required_spread_pct > 0 AND max_spread_pct >= required_spread_pct)
+                       OR est_net_usdt > 0
+                       OR id = ?
+                )
+            """
+            cte_params = tuple(where_params) + (peak_id,)
+            cur.execute(f"{peaks_cte} SELECT COUNT(*) FROM peaks", cte_params)
             filtered_count = int((cur.fetchone() or [0])[0] or 0)
+            cur.execute(
+                f"""
+                {peaks_cte}
+                SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                FROM peaks
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                cte_params + (lim, off),
+            )
         else:
-            filtered_count = total_count
+            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+            if where_clauses:
+                cur.execute(f"SELECT COUNT(*) FROM spread_logs_24h {where_sql}", tuple(where_params))
+                filtered_count = int((cur.fetchone() or [0])[0] or 0)
+            else:
+                filtered_count = total_count
 
-        cur.execute(
-            f"""
-            SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
-                   buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
-            FROM spread_logs_24h
-            {where_sql}
-            ORDER BY id DESC
-            LIMIT ? OFFSET ?
-            """,
-            tuple(where_params) + (lim, off),
-        )
+            cur.execute(
+                f"""
+                SELECT id, timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                       buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt
+                FROM spread_logs_24h
+                {where_sql}
+                ORDER BY id DESC
+                LIMIT ? OFFSET ?
+                """,
+                tuple(where_params) + (lim, off),
+            )
 
         rows = [
             {

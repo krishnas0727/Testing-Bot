@@ -2660,7 +2660,7 @@ function renderSpreadLogsSummaryAndRows(data) {
     );
     setText("spreadLogsChipTime", peakTimeStr);
 
-    let logs = _spreadLogsPeaksOnly
+    let logs = (_spreadLogsPeaksOnly && data.peaks_only !== true)
         ? rawLogs.filter((item, idx) => idx === bestLoadedIdx || isSpreadLogPeakOrThresholdRow(item))
         : rawLogs;
     if (_spreadLogsPositiveOnly) {
