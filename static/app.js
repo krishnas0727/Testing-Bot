@@ -2101,6 +2101,17 @@ function updateLiveSpreadsAgeLabel() {
     const secs = Math.max(0, Math.floor((Date.now() - _liveSpreadsLastUpdatedMs) / 1000));
     el.innerText = _liveSpreadsUpdatedIst ? `Updated ${_liveSpreadsUpdatedIst} (${secs}s ago)` : `Updated ${secs}s ago`;
 }
+function isLiquidLiveSpreadRow(r) {
+    if (!r || !r.pair) return false;
+    const pUpper = String(r.pair).trim().toUpperCase();
+    if (!pUpper || pUpper === "WARMING_UP") return false;
+    const stUp = String(r.status || "").toUpperCase();
+    const rtStr = String(r.route || "");
+    const isNoV3 = Boolean(r.no_v3_route) || rtStr === "NO V3 ROUTE";
+    const gmxNoLiquidV3 = (r.pair === "GMX/USDC") && (isNoV3 || Boolean(r.is_v2_excluded) || Boolean(r.is_illiquid) || stUp === "ILLIQUID" || rtStr.includes("_V2") || rtStr === "N/A");
+    return !(r.is_illiquid === true || stUp === "ILLIQUID" || isNoV3 || gmxNoLiquidV3);
+}
+
 function renderLiveSpreadsTable() {
     const tbody = document.getElementById("liveSpreadsTableBody");
     if (!tbody) return;
@@ -2112,13 +2123,7 @@ function renderLiveSpreadsTable() {
     const chkEl = document.getElementById("chkHideIlliquidPools");
     const hideIlliquid = chkEl ? Boolean(chkEl.checked) : _hideIlliquidPools;
     const visibleRows = hideIlliquid
-        ? rows.filter(r => {
-            const stUp = String(r.status || "").toUpperCase();
-            const rtStr = String(r.route || "");
-            const isNoV3 = Boolean(r.no_v3_route) || rtStr === "NO V3 ROUTE";
-            const gmxNoLiquidV3 = (r.pair === "GMX/USDC") && (isNoV3 || Boolean(r.is_v2_excluded) || Boolean(r.is_illiquid) || stUp === "ILLIQUID" || rtStr.includes("_V2") || rtStr === "N/A");
-            return !(r.is_illiquid === true || stUp === "ILLIQUID" || isNoV3 || gmxNoLiquidV3);
-        })
+        ? rows.filter(isLiquidLiveSpreadRow)
         : rows;
     if (visibleRows.length === 0) {
         _setDomHtmlIfChanged(tbody, `<tr><td colspan="7" style="padding:14px 12px; text-align:center; color:var(--text-muted);">All scanned pools are currently below the $${Number(_userMinPoolLiquidityUsd || 5000).toLocaleString("en-US")} liquidity minimum (uncheck "Hide Illiquid Pools" to inspect).</td></tr>`);
@@ -2493,9 +2498,8 @@ function updateSpreadLogsLivePeakCards() {
     let bestNet = -Infinity;
 
     rows.forEach(item => {
-        if (!item || !item.pair) return;
+        if (!isLiquidLiveSpreadRow(item)) return;
         const pUpper = String(item.pair).trim().toUpperCase();
-        if (!pUpper || pUpper === "WARMING_UP") return;
         if (activePair !== "ALL" && pUpper !== activePair) return;
         const sp = Number(item.spread_pct);
         if (!Number.isFinite(sp)) return;
