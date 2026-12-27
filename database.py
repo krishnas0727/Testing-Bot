@@ -1872,7 +1872,7 @@ def get_spread_logs_24h(
         cur.execute("SELECT COUNT(*) FROM spread_logs_24h WHERE ist_date = ?", (today_ist,))
         today_count = int((cur.fetchone() or [0])[0] or 0)
 
-        peak_clauses = []
+        peak_clauses = ["UPPER(COALESCE(pair, '')) != 'WARMING_UP'"]
         peak_params: List[Any] = []
         if filter_date:
             peak_clauses.append("ist_date = ?")
@@ -1880,7 +1880,7 @@ def get_spread_logs_24h(
         if filter_pair:
             peak_clauses.append("pair = ?")
             peak_params.append(pair_norm)
-        peak_where = f"WHERE {' AND '.join(peak_clauses)}" if peak_clauses else ""
+        peak_where = f"WHERE {' AND '.join(peak_clauses)}"
         cur.execute(
             f"""
             SELECT id, pair, max_spread_pct, required_spread_pct, est_net_usdt, buy_dex, sell_dex, timestamp_ist
@@ -1908,9 +1908,16 @@ def get_spread_logs_24h(
         positive_count = int(pos_agg["cnt"] or 0) if pos_agg else 0
         best_positive_net = round(float(pos_agg["max_net"] or 0.0), 4) if positive_count > 0 else 0.0
 
-        where_clauses = list(peak_clauses)
-        where_params: List[Any] = list(peak_params)
+        where_clauses = []
+        where_params: List[Any] = []
+        if filter_date:
+            where_clauses.append("ist_date = ?")
+            where_params.append(date_norm)
+        if filter_pair:
+            where_clauses.append("pair = ?")
+            where_params.append(pair_norm)
         if peaks_only:
+            where_clauses.append("UPPER(COALESCE(pair, '')) != 'WARMING_UP'")
             where_clauses.append("((required_spread_pct > 0 AND max_spread_pct >= required_spread_pct) OR est_net_usdt > 0 OR id = ?)")
             where_params.append(peak_id)
         if positive_only and (min_net is None or float(min_net) <= 0.0):

@@ -2639,7 +2639,7 @@ function renderSpreadLogsSummaryAndRows(data) {
         : String(data.peak_timestamp_ist || (bestLoadedRow ? (bestLoadedRow.timestamp_ist || bestLoadedRow.timestamp_utc) : "") || "--");
 
     if (peakSpreadEl) {
-        const hasPeak = peakPairStr !== "--" && Math.abs(peakSpread) > 0;
+        const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
         peakSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
         peakSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : (peakSpread >= 0.20 ? "#f59e0b" : "#94a3b8"));
     }
@@ -2648,7 +2648,7 @@ function renderSpreadLogsSummaryAndRows(data) {
     }
     if (chipPairEl) chipPairEl.innerText = peakPairStr !== "--" ? peakPairStr : "—";
     if (chipSpreadEl) {
-        const hasPeak = peakPairStr !== "--" && Math.abs(peakSpread) > 0;
+        const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
         chipSpreadEl.innerText = hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—";
         chipSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : "#fbbf24");
     }
@@ -2680,9 +2680,17 @@ function renderSpreadLogsSummaryAndRows(data) {
         }
     });
 
+    if (logs.length === 0 && filteredCount > 0 && _spreadLogsOffset > 0) {
+        _spreadLogsOffset = 0;
+        fetchSpreadLogs(true);
+        return;
+    }
+
     const backendMatchedPeaks = (!_spreadLogsPeaksOnly || data.peaks_only === true);
     const backendMatchedPositive = (!_spreadLogsPositiveOnly || data.positive_only === true);
-    const effectiveTotal = (backendMatchedPeaks && backendMatchedPositive) ? filteredCount : logs.length;
+    const effectiveTotal = (backendMatchedPeaks && backendMatchedPositive && (logs.length > 0 || _spreadLogsOffset > 0))
+        ? filteredCount
+        : logs.length;
     const startIdx = logs.length > 0 ? (_spreadLogsOffset + 1) : 0;
     const endIdx = _spreadLogsOffset + logs.length;
     if (pageInfoEl) {

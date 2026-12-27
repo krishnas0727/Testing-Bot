@@ -1370,7 +1370,7 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn('id="spreadLogsPeakSummaryChip"', index_html)
         self.assertIn('id="btnTogglePeaksOnly"', index_html)
         self.assertIn('id="btnTogglePositiveNetOnly"', index_html)
-        self.assertIn("app.js?v=4.58", index_html)
+        self.assertIn("app.js?v=4.59", index_html)
         self.assertIn(".peak-spread-row", css_body)
         self.assertIn(".peak-badge", css_body)
         self.assertIn(".btn-positive-toggle.active", css_body)
@@ -1379,6 +1379,48 @@ class DEXApiTests(unittest.TestCase):
         self.assertIn("positive_only=", js_body)
         self.assertIn("peak-spread-row", js_body)
         self.assertIn('<span class="peak-badge">PEAK</span>', js_body)
+
+    def test_spread_logs_peaks_only_ignores_warming_up_placeholder(self):
+        """Peaks Only on a date with WARMING_UP rows must select the real peak row instead of WARMING_UP."""
+        import database as db_mod
+
+        conn = db_mod.get_connection()
+        try:
+            db_mod.ensure_spread_logs_table(conn)
+            cur = conn.cursor()
+            cur.execute("DELETE FROM spread_logs_24h WHERE ist_date = '2026-12-26'")
+            cur.execute(
+                """
+                INSERT INTO spread_logs_24h
+                (timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                 buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("2026-12-26 05:30:01 IST", "2026-12-26", 1798243801,
+                 "WARMING_UP", "WARMING_UP", "WARMING_UP", 0.0, 0.0, 0.0, 0.0, 0.0),
+            )
+            cur.execute(
+                """
+                INSERT INTO spread_logs_24h
+                (timestamp_ist, ist_date, epoch_sec, pair, buy_dex, sell_dex,
+                 buy_price, sell_price, max_spread_pct, required_spread_pct, est_net_usdt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                ("2026-12-26 05:35:00 IST", "2026-12-26", 1798244100,
+                 "WETH/USDC", "Uniswap_V3", "Camelot_V3", 3000.0, 3001.5, 0.05, 0.11, -0.015),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        res = self.client.get("/api/spread-logs?date=2026-12-26&peaks_only=true&limit=200&offset=0")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["peak_pair"], "WETH/USDC")
+        self.assertEqual(data["filtered_count"], 1)
+        self.assertEqual(len(data["logs"]), 1)
+        self.assertEqual(data["logs"][0]["pair"], "WETH/USDC")
 
     def test_spread_logs_rank_and_highlight_by_highest_est_net_usdt(self):
         """24/7 Spread Logs logs and highlights highest est_net_usdt rather than highest raw max_spread_pct."""
