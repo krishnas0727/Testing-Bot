@@ -3733,7 +3733,7 @@ function updateDashboardUI(payload) {
     }
 
     setText("dexMatrixPairBadge", sym);
-    setText("dexMatrixCount", `${activeOnlyDexes.length}/${orderedDexes.length} Active on ${sym} (${orderedDexes.length} Configured)`);
+    setText("dexMatrixCount", `${activeOnlyDexes.length}/${orderedDexes.length} Active • ${orderedDexes.length} Configured`);
     const matrixBody = document.getElementById("dexComparisonTableBody");
     if (matrixBody && orderedDexes.length > 0) {
         const matrixHtml = orderedDexes.map((d, idx) => {
@@ -3750,25 +3750,26 @@ function updateDashboardUI(payload) {
             const v3ProtoTxt = isDyn ? "V3 DYNAMIC" : `V3 ${Number(d.fee_pct || 0.05).toFixed(2)}%`;
             const v3Tooltip = isDyn ? ` title="Algebra Dynamic Fee (${Number(d.fee_pct || 0.01).toFixed(2)}%)"` : "";
             const noPoolLabel = d.na_reason || "NO POOL";
-            const roleTag = isBuy ? ' <span class="badge badge-blue" style="font-size:9px;">BUY</span>' : (isSell ? ' <span class="badge badge-green" style="font-size:9px;">SELL</span>' : "");
-            const pairCell = isAlt && d.available_pair
-                ? `<button type="button" class="btn btn-secondary" onclick="quickSwitchPair('${d.available_pair}')" style="padding:2px 8px; font-size:10px;">Switch ${d.available_pair}</button>`
-                : (isNoPool && d.na_reason ? "--" : dispPair);
+            const roleTag = isBuy
+                ? ' <span class="pool-pill pool-pill-buy">BUY</span>'
+                : (isSell ? ' <span class="pool-pill pool-pill-sell">SELL</span>' : "");
+            const altSwitchTag = (isAlt && d.available_pair)
+                ? ` <button type="button" class="pool-pill pool-pill-muted" onclick="quickSwitchPair('${d.available_pair}')" style="cursor:pointer;">${d.available_pair}</button>`
+                : "";
             const protoCell = isNoPool && d.na_reason
-                ? `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 (Unavail)</span>`
+                ? `<span class="pool-pill pool-pill-muted">V2 (Unavail)</span>`
                 : (d.is_v3
-                    ? `<span class="badge ${isDyn ? "badge-yellow" : "badge-blue"}" style="font-size:9px;"${v3Tooltip}>${v3ProtoTxt}${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
-                    : `<span class="badge badge-gray" style="font-size:9px; background:rgba(148,163,184,0.12); color:#94a3b8;">V2 ${Number(d.fee_pct !== undefined ? d.fee_pct : 0.30).toFixed(2)}%</span>`);
-            const srcBadgeCls = isNoPool ? (d.na_reason ? "badge-gray" : "badge-red") : (d.source === "on-chain-rpc" ? "badge-green" : "badge-yellow");
+                    ? `<span class="pool-pill ${isDyn ? "pool-pill-warn" : "pool-pill-proto"}"${v3Tooltip}>${v3ProtoTxt}${d.execution_status === "QUOTE_ONLY" ? " (QO)" : ""}</span>`
+                    : `<span class="pool-pill pool-pill-muted">V2 ${Number(d.fee_pct !== undefined ? d.fee_pct : 0.30).toFixed(2)}%</span>`);
+            const srcBadgeCls = isNoPool ? (d.na_reason ? "pool-pill-muted" : "pool-pill-err") : (d.source === "on-chain-rpc" ? "pool-pill-rpc" : "pool-pill-warn");
             const srcTxt = isNoPool ? noPoolLabel : (d.source === "on-chain-rpc" ? "RPC" : "MOCK");
             return `
-                <tr${isNoPool ? ' style="opacity:0.6;"' : ''}>
-                    <td><strong style="color:${st.border};">${d.label}</strong>${roleTag}</td>
-                    <td>${pairCell}</td>
-                    <td class="num">${isNoPool ? "--" : `${dispBaseRes.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}`}</td>
-                    <td class="num">${isNoPool ? "--" : `$${dispQuoteRes.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}`}</td>
+                <tr${isNoPool ? ' style="opacity:0.55;"' : ''}>
+                    <td><span class="reserves-dex-cell"><span class="depth-dot" style="background:${st.border};"></span><strong class="reserves-dex-name">${d.label}</strong>${roleTag}${altSwitchTag}</span></td>
+                    <td class="num reserves-num">${isNoPool ? "--" : `${dispBaseRes.toLocaleString("en-US", { maximumFractionDigits: 2 })} ${dBase}`}</td>
+                    <td class="num reserves-num">${isNoPool ? "--" : `$${dispQuoteRes.toLocaleString("en-US", { maximumFractionDigits: 0 })} ${dQuote}`}</td>
                     <td>${protoCell}</td>
-                    <td class="num"><span class="badge ${srcBadgeCls}" style="font-size:9px;">${srcTxt}</span></td>
+                    <td class="num"><span class="pool-pill ${srcBadgeCls}">${srcTxt}</span></td>
                 </tr>
             `;
         }).join("");
@@ -3785,28 +3786,27 @@ function updateDashboardUI(payload) {
     const totalPoolDepth = depthDexes.reduce((acc, d) => acc + Math.max(0, getDepthQuoteVal(d)), 0);
     const depthBarContainer = document.getElementById("depthBarContainer");
     const depthLabelsGrid = document.getElementById("depthLabelsGrid");
-    const depthRatioSummary = document.getElementById("depthRatioSummary");
 
     if (depthDexes.length > 0 && depthBarContainer && depthLabelsGrid) {
         const shares = depthDexes.map(d =>
             totalPoolDepth > 0 ? (Math.max(0, getDepthQuoteVal(d)) / totalPoolDepth) * 100.0 : (100.0 / depthDexes.length)
         );
-        depthBarContainer.innerHTML = depthDexes.map((d, idx) => {
+        const barHtml = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const pct = shares[idx];
-            return `<div style="width:${pct.toFixed(1)}%; background:${st.gradient}; transition:width 0.5s ease;" title="${d.label} Pool Depth (${pct.toFixed(1)}%)"></div>`;
+            return `<div style="width:${pct.toFixed(1)}%; background:${st.border}; transition:width 0.5s ease;" title="${d.label} Pool Depth (${pct.toFixed(1)}%)"></div>`;
         }).join("");
+        _setDomHtmlIfChanged(depthBarContainer, barHtml);
 
-        depthLabelsGrid.innerHTML = depthDexes.map((d, idx) => {
+        const legendHtml = depthDexes.map((d, idx) => {
             const st = getDexStyle(d.dex, idx);
             const pct = Math.round(shares[idx]);
             const qDisp = getDepthQuoteVal(d);
-            return `<span style="color:${st.border};">${d.label}: $${qDisp.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span>`;
+            return `<span class="depth-legend-item"><span class="depth-dot" style="background:${st.border};"></span><span class="depth-dex-name">${d.label}</span><span class="depth-dex-val">$${qDisp.toLocaleString("en-US", { maximumFractionDigits: 0 })} (${pct}%)</span></span>`;
         }).join("");
+        _setDomHtmlIfChanged(depthLabelsGrid, legendHtml);
 
-        if (depthRatioSummary) {
-            depthRatioSummary.innerText = depthDexes.map((d, idx) => `${d.label.replace(" V2", "")} ${Math.round(shares[idx])}%`).join(" / ");
-        }
+        setText("depthRatioSummary", `$${totalPoolDepth.toLocaleString("en-US", { maximumFractionDigits: 0 })} Total`);
     }
 
     // 7. Arbitrage tab breakdown — keep synced with active best_route or latest unified /api/arbitrage/quote

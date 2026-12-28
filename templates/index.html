@@ -8,10 +8,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <link rel="icon" type="image/png" sizes="32x32" href="/static/arbipulse-logo.png?v=4.68">
-    <link rel="shortcut icon" type="image/png" href="/static/arbipulse-logo.png?v=4.68">
-    <link rel="apple-touch-icon" href="/static/arbipulse-logo.png?v=4.68">
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.68">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/arbipulse-logo.png?v=4.70">
+    <link rel="shortcut icon" type="image/png" href="/static/arbipulse-logo.png?v=4.70">
+    <link rel="apple-touch-icon" href="/static/arbipulse-logo.png?v=4.70">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4.70">
     <script>
         (function() {
             try {
@@ -77,7 +77,7 @@
 
 <aside class="sidebar" id="appSidebar">
     <div class="logo">
-        <img src="/static/arbipulse-logo.png?v=4.68" alt="ArbiPulse" class="logo-img">
+        <img src="/static/arbipulse-logo.png?v=4.70" alt="ArbiPulse" class="logo-img">
         <div class="logo-text">
             <span class="logo-text-title" style="font-size:13px; font-weight:800; letter-spacing:0.8px; color:#ffffff;">ArbiPulse</span>
         </div>
@@ -171,7 +171,7 @@
     <div id="mobileTopBar" class="mobile-top-bar">
         <div class="mobile-top-left">
             <button type="button" id="mobileMenuBtn" class="mobile-menu-btn" onclick="toggleMobileSidebar()" aria-label="Open navigation menu">☰</button>
-            <span class="mobile-brand"><img src="/static/arbipulse-logo.png?v=4.68" alt="ArbiPulse" class="mobile-brand-logo"><span>ArbiPulse</span></span>
+            <span class="mobile-brand"><img src="/static/arbipulse-logo.png?v=4.70" alt="ArbiPulse" class="mobile-brand-logo"><span>ArbiPulse</span></span>
         </div>
         <button type="button" id="mobileWalletBadge" class="mobile-wallet-badge" onclick="onMobileWalletBadgeClick()" title="Wallet Status">
             <span class="network-dot dot-green" id="mobileWalletDot"></span>
@@ -625,37 +625,36 @@
     </div>
 
     <div id="tab-prices" class="tab-content">
-        <div class="panel">
-            <div class="panel-header">
-                <div>
-                    <h2>Liquidity Pool Reserves &amp; Depth <span id="dexMatrixPairBadge" class="badge badge-blue" style="font-size:10px; margin-left:6px;">WETH/USDC</span></h2>
+        <div class="panel reserves-panel">
+            <div class="panel-header reserves-header">
+                <div class="reserves-title-group">
+                    <h2>Liquidity Pool Reserves</h2>
+                    <span id="dexMatrixPairBadge" class="reserves-pair-pill">WETH/USDC</span>
                 </div>
-                <span id="dexMatrixCount" style="font-size:11px; font-family:var(--font-mono); color:var(--text-muted);">Scanning pools...</span>
+                <span id="dexMatrixCount" class="reserves-status-meta">Scanning pools...</span>
             </div>
 
             <!-- LIVE DEX LIQUIDITY DEPTH RATIO GAUGE -->
-            <div class="liquidity-depth-widget" style="margin-bottom:18px; padding:12px 14px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; gap:8px; flex-wrap:wrap;">
-                    <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Pool Depth Share</span>
-                    <span id="depthRatioSummary" style="font-size:11px; font-family:var(--font-mono); color:var(--accent-cyan); font-weight:600;">Scanning pools...</span>
+            <div class="liquidity-depth-widget reserves-depth-section">
+                <div class="reserves-depth-top">
+                    <span class="reserves-depth-title">Pool Depth Share</span>
+                    <span id="depthRatioSummary" class="reserves-depth-total">-- Total</span>
                 </div>
-                <div id="depthBarContainer" class="liquidity-bar-container" style="height:8px; background:rgba(30,41,59,0.8); border-radius:4px; overflow:hidden; display:flex;">
-                    <div id="depthBarUni" style="width:50%; background:linear-gradient(90deg, #00f2fe, #0ea5e9); transition:width 0.5s ease;" title="Uniswap Pool Depth"></div>
-                    <div id="depthBarSushi" style="width:50%; background:linear-gradient(90deg, #00f59b, #10b981); transition:width 0.5s ease;" title="SushiSwap Pool Depth"></div>
+                <div id="depthBarContainer" class="liquidity-bar-container reserves-depth-bar">
+                    <div id="depthBarUni" style="width:50%; background:#0ea5e9; transition:width 0.5s ease;" title="Uniswap Pool Depth"></div>
+                    <div id="depthBarSushi" style="width:50%; background:#10b981; transition:width 0.5s ease;" title="SushiSwap Pool Depth"></div>
                 </div>
-                <div id="depthLabelsGrid" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 12px; margin-top:8px; font-size:10px; font-family:var(--font-mono);">
-                    <span id="depthLabelUni" style="color:var(--accent-cyan);">Uniswap: Liquid</span>
-                    <span id="depthLabelSushi" style="color:var(--profit-color);">SushiSwap: Liquid</span>
+                <div id="depthLabelsGrid" class="reserves-depth-legend">
+                    <span class="depth-legend-item"><span class="depth-dot" style="background:#0ea5e9;"></span><span class="depth-dex-name">Scanning pools...</span></span>
                 </div>
             </div>
 
-            <!-- LIQUIDITY RESERVE MATRIX (NO REPEATED MARKET PRICES/SPREADS) -->
+            <!-- LIQUIDITY RESERVE MATRIX -->
             <div class="table-responsive">
-                <table class="data-table" id="dexComparisonTable">
+                <table class="data-table reserves-table" id="dexComparisonTable">
                     <thead>
                         <tr>
                             <th>Exchange</th>
-                            <th>Pair</th>
                             <th class="num">Base Reserve</th>
                             <th class="num">Quote Reserve</th>
                             <th>Protocol / Fee</th>
@@ -663,7 +662,7 @@
                         </tr>
                     </thead>
                     <tbody id="dexComparisonTableBody">
-                        <tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:20px;">Loading multi-DEX reserves...</td></tr>
+                        <tr><td colspan="5" style="text-align:center; color:var(--text-muted); padding:24px;">Loading multi-DEX reserves...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -1314,122 +1313,83 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
 </div>
 
 <!-- TREASURY & PROFIT WITHDRAWAL MODAL -->
-<div id="treasuryModalOverlay" style="display:none; position:fixed; inset:0; background:rgba(4,9,20,0.85); backdrop-filter:blur(8px); z-index:99999; align-items:center; justify-content:center;" onclick="if(event.target === this) closeTreasuryModal()">
-    <div class="exec-dialog" style="background:#111a2b; border:1px solid #263753; border-radius:16px; width:560px; max-width:92%; padding:24px; box-sizing:border-box; margin:auto; box-shadow:0 25px 50px -12px rgba(0,0,0,0.85);">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-            <div style="display:flex; align-items:center; gap:8px;">
-                <span style="font-size:22px;">🏦</span>
-                <div>
-                    <h3 style="margin:0; font-size:18px; color:var(--text-bright);">Treasury Vault &amp; Profit Withdrawal</h3>
-                </div>
+<div id="treasuryModalOverlay" class="treasury-modal-overlay" style="display:none;" onclick="if(event.target === this) closeTreasuryModal()">
+    <div class="exec-dialog treasury-dialog">
+        <div class="treasury-modal-header">
+            <div>
+                <h3 class="treasury-modal-title">Treasury &amp; Withdrawals</h3>
+                <p class="treasury-modal-sub">Manage realized profits and payouts</p>
             </div>
-            <button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:12px; border-radius:4px; min-width:auto;" onclick="closeTreasuryModal()">✕</button>
+            <button type="button" class="treasury-close-btn" onclick="closeTreasuryModal()" aria-label="Close">×</button>
         </div>
 
-        <!-- TREASURY STATS TILES -->
-        <div class="treasury-stats-grid" style="display:grid; grid-template-columns:repeat(4, 1fr); gap:10px; margin-bottom:16px;">
-            <div style="background:#0f172a; padding:12px; border-radius:8px; border:1px solid rgba(56,189,248,0.2);">
-                <div style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">Total Realized Profit</div>
-                <div id="treasuryTotalProfit" style="font-size:16px; font-weight:700; color:var(--profit-color);">$0.0000</div>
-                <div style="font-size:10px; color:var(--text-muted);">Confirmed trades</div>
+        <!-- BALANCE SUMMARY -->
+        <div class="treasury-summary-block">
+            <div class="treasury-hero-metric">
+                <div class="treasury-hero-label">Available to Withdraw</div>
+                <div id="treasuryWithdrawable" class="treasury-hero-value">$0.0000</div>
             </div>
-            <div style="background:#0f172a; padding:12px; border-radius:8px; border:1px solid rgba(56,189,248,0.2);">
-                <div style="font-size:11px; color:var(--text-muted); margin-bottom:4px;">Already Withdrawn</div>
-                <div id="treasuryTotalWithdrawn" style="font-size:16px; font-weight:700; color:var(--text-bright);">$0.0000</div>
-                <div style="font-size:10px; color:var(--text-muted);">Transferred to date</div>
-            </div>
-            <div style="background:#0f172a; padding:12px; border-radius:8px; border:1px solid #10b981; box-shadow:0 0 10px rgba(16,185,129,0.2);">
-                <div style="font-size:11px; color:#34d399; font-weight:700; margin-bottom:4px;">Available to Withdraw</div>
-                <div id="treasuryWithdrawable" style="font-size:16px; font-weight:700; color:#34d399;">$0.0000</div>
-                <div style="font-size:10px; color:var(--text-muted);">Net withdrawable</div>
-            </div>
-            <div id="treasuryOnChainTile" style="background:#0f172a; padding:12px; border-radius:8px; border:1px solid #38bdf8; box-shadow:0 0 10px rgba(56,189,248,0.2);">
-                <div style="font-size:11px; color:#38bdf8; font-weight:700; margin-bottom:4px;">On-Chain Balance</div>
-                <div id="treasuryOnChainBal" style="font-size:16px; font-weight:700; color:#38bdf8;">$0.0000</div>
-                <div style="font-size:10px; color:var(--text-muted);">Contract tokens</div>
+            <div class="treasury-secondary-grid">
+                <div class="treasury-secondary-item">
+                    <div class="treasury-secondary-label">Total Realized Profit</div>
+                    <div id="treasuryTotalProfit" class="treasury-secondary-value">$0.0000</div>
+                </div>
+                <div class="treasury-secondary-item">
+                    <div class="treasury-secondary-label">Already Withdrawn</div>
+                    <div id="treasuryTotalWithdrawn" class="treasury-secondary-value">$0.0000</div>
+                </div>
             </div>
         </div>
 
-        <!-- MULTI-BUCKET REVENUE ALLOCATION BREAKDOWN (MODULE 8 & 9) -->
-        <div style="background:#090d16; border:1px solid #1e293b; border-radius:10px; padding:14px; margin-bottom:16px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                <span style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px;">Accounting allocation (not on-chain balances)</span>
-                <span id="treasuryTotalAllocatedBadge" style="font-size:10px; font-family:var(--font-mono); color:#38bdf8; background:rgba(56,189,248,0.1); padding:2px 6px; border-radius:4px;">Compounding Engine</span>
-            </div>
-            
-            <div class="treasury-buckets-grid" style="display:grid; grid-template-columns:repeat(3, 1fr); gap:8px; margin-bottom:10px;">
-                <div style="background:#0f172a; padding:10px; border-radius:6px; border-left:3px solid #3b82f6;">
-                    <div style="font-size:10px; color:var(--text-muted);">Trading Capital (60%)</div>
-                    <div id="treasuryTradingCapital" style="font-size:14px; font-weight:700; color:#60a5fa; font-family:var(--font-mono);">$0.0000</div>
-                    <div style="font-size:9px; color:var(--text-muted);">Auto-compounding</div>
-                </div>
-                <div style="background:#0f172a; padding:10px; border-radius:6px; border-left:3px solid #f59e0b;">
-                    <div style="font-size:10px; color:var(--text-muted);">Reserve / Gas Pool (20%)</div>
-                    <div id="treasuryReserve" style="font-size:14px; font-weight:700; color:#fbbf24; font-family:var(--font-mono);">$0.0000</div>
-                    <div style="font-size:9px; color:var(--text-muted);">Downside buffer</div>
-                </div>
-                <div style="background:#0f172a; padding:10px; border-radius:6px; border-left:3px solid #10b981;">
-                    <div style="font-size:10px; color:var(--text-muted);">Revenue / Staking (20%)</div>
-                    <div id="treasuryRevenue" style="font-size:14px; font-weight:700; color:#34d399; font-family:var(--font-mono);">$0.0000</div>
-                    <div style="font-size:9px; color:var(--text-muted);">Founder & Yield</div>
-                </div>
-            </div>
-
-            <!-- Proportional allocation bar -->
-            <div style="height:6px; background:#1e293b; border-radius:3px; overflow:hidden; display:flex;">
-                <div style="width:60%; background:#3b82f6;" title="Trading Capital 60%"></div>
-                <div style="width:20%; background:#f59e0b;" title="Reserve 20%"></div>
-                <div style="width:20%; background:#10b981;" title="Revenue 20%"></div>
-            </div>
+        <!-- HIDDEN ACCOUNTING ALLOCATION (preserved for JS IDs) -->
+        <div style="display:none;" aria-hidden="true">
+            <span id="treasuryTotalAllocatedBadge">Compounding Engine</span>
+            <div id="treasuryTradingCapital">$0.0000</div>
+            <div id="treasuryReserve">$0.0000</div>
+            <div id="treasuryRevenue">$0.0000</div>
         </div>
 
-        <!-- WITHDRAWAL INPUT FORM -->
-        <div style="background:#0b1329; border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:16px; margin-bottom:16px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-                <label style="font-size:12px; font-weight:700; color:var(--text-bright);">Recipient Web3 Address</label>
-                <button type="button" class="btn btn-secondary" style="padding:2px 8px; font-size:10px;" onclick="useOwnerWalletForTreasury()">
-                    👑 Use Owner Address
-                </button>
+        <!-- WITHDRAWAL FORM -->
+        <div class="treasury-form-section">
+            <div class="treasury-field-header">
+                <label for="treasuryRecipientInput" class="treasury-field-label">Recipient Address</label>
+                <button type="button" class="treasury-inline-link" onclick="useOwnerWalletForTreasury()">Use Owner Address</button>
             </div>
-            <div id="treasuryDestinationNote" style="font-size:11px; color:#38bdf8; margin-bottom:8px;">Funds are sent to the bot owner wallet (<span id="treasuryOwnerAddressDisplay">--</span>)</div>
-            <input type="text" id="treasuryRecipientInput" placeholder="0x... Bot Owner Wallet Address" style="width:100%; box-sizing:border-box; padding:10px 12px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-family:var(--font-mono); font-size:12px; margin-bottom:12px; outline:none;" />
+            <input type="text" id="treasuryRecipientInput" class="treasury-input treasury-mono-input" placeholder="0x... Recipient wallet address" />
+            <div id="treasuryDestinationNote" class="treasury-owner-caption">Owner wallet: <span id="treasuryOwnerAddressDisplay">--</span></div>
 
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-                <label style="font-size:12px; font-weight:700; color:var(--text-bright);">Withdrawal Amount & Token</label>
-                <div style="display:flex; gap:6px;">
-                    <button type="button" class="btn btn-secondary" style="padding:2px 6px; font-size:10px;" onclick="setTreasuryPercent(0.25)">25%</button>
-                    <button type="button" class="btn btn-secondary" style="padding:2px 6px; font-size:10px;" onclick="setTreasuryPercent(0.50)">50%</button>
-                    <button type="button" class="btn btn-secondary" style="padding:2px 6px; font-size:10px;" onclick="setTreasuryPercent(0.75)">75%</button>
-                    <button type="button" class="btn btn-secondary" style="padding:2px 6px; font-size:10px; background:#10b981; color:#000; font-weight:700;" onclick="setTreasuryPercent(1.0)">100% MAX</button>
-                </div>
+            <div class="treasury-field-header" style="margin-top:14px;">
+                <label for="treasuryAmountInput" class="treasury-field-label">Amount &amp; Token</label>
+                <span id="treasuryOnChainTile" class="treasury-onchain-caption">On-chain: <strong id="treasuryOnChainBal">$0.0000</strong></span>
             </div>
 
-            <div style="display:flex; gap:8px;">
-                <select id="treasuryTokenSelect" style="width:110px; padding:10px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-weight:700; font-size:12px; outline:none;">
+            <div class="treasury-amount-group">
+                <select id="treasuryTokenSelect" class="treasury-token-select">
                     <option value="USDT">USDT</option>
                     <option value="USDC">USDC</option>
                     <option value="ETH">ETH</option>
                 </select>
-                <input type="number" id="treasuryAmountInput" step="any" min="0.0001" placeholder="0.00" style="flex:1; padding:10px 12px; background:#1e293b; border:1px solid #334155; border-radius:6px; color:#fff; font-size:14px; font-weight:700; outline:none;" />
+                <input type="number" id="treasuryAmountInput" class="treasury-amount-input" step="any" min="0.0001" placeholder="0.00" />
+            </div>
+
+            <div class="treasury-pct-row">
+                <button type="button" class="treasury-pct-pill" onclick="setTreasuryPercent(0.25)">25%</button>
+                <button type="button" class="treasury-pct-pill" onclick="setTreasuryPercent(0.50)">50%</button>
+                <button type="button" class="treasury-pct-pill" onclick="setTreasuryPercent(0.75)">75%</button>
+                <button type="button" class="treasury-pct-pill treasury-pct-max" onclick="setTreasuryPercent(1.0)">MAX</button>
+            </div>
+
+            <div class="treasury-actions-row">
+                <button type="button" id="btnExecuteTreasuryWithdraw" class="treasury-btn-primary" onclick="executeTreasuryWithdraw()">Withdraw to Wallet</button>
+                <button type="button" id="btnContractWithdraw" class="treasury-btn-secondary" onclick="executeContractDirectWithdraw()">Contract Direct Withdraw</button>
             </div>
         </div>
 
-        <!-- ACTION BUTTONS -->
-        <div class="treasury-actions-row" style="display:flex; gap:10px; margin-bottom:16px;">
-            <button type="button" id="btnExecuteTreasuryWithdraw" class="btn btn-primary" style="flex:1; padding:12px; font-size:13px; font-weight:700; justify-content:center; background:linear-gradient(135deg, #10b981 0%, #059669 100%); color:#fff; border:none; box-shadow:0 0 12px rgba(16,185,129,0.35); cursor:pointer;" onclick="executeTreasuryWithdraw()">
-                💸 Withdraw Profit to Wallet
-            </button>
-            <button type="button" id="btnContractWithdraw" class="btn btn-secondary" style="padding:12px; font-size:12px; font-weight:700; justify-content:center; cursor:pointer;" onclick="executeContractDirectWithdraw()">
-                🦊 Contract Direct Withdraw
-            </button>
-        </div>
-
-
-        <!-- RECENT WITHDRAWALS TABLE -->
-        <div>
-            <div style="font-size:11px; font-weight:700; color:var(--text-muted); text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px;">Recent Withdrawal History</div>
-            <div id="treasuryHistoryContainer" style="max-height:130px; overflow-y:auto; background:#0f172a; border:1px solid #1e293b; border-radius:6px; font-family:var(--font-mono); font-size:11px;">
-                <div style="padding:12px; color:var(--text-muted); text-align:center;">No withdrawals recorded yet.</div>
+        <!-- RECENT WITHDRAWALS -->
+        <div class="treasury-history-section">
+            <div class="treasury-history-heading">Recent Withdrawals</div>
+            <div id="treasuryHistoryContainer" class="treasury-history-box">
+                <div class="treasury-history-empty">No withdrawals recorded yet.</div>
             </div>
         </div>
     </div>
@@ -1441,7 +1401,7 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
         <!-- Left Panel: Brand & Live Stream Card -->
         <section class="auth-hero-panel">
             <div class="auth-brand-row">
-                <img src="/static/arbipulse-logo.png?v=4.68" alt="ArbiPulse" class="auth-brand-logo">
+                <img src="/static/arbipulse-logo.png?v=4.70" alt="ArbiPulse" class="auth-brand-logo">
                 <div>
                     <div class="auth-brand-name">ArbiPulse</div>
                     <div class="auth-brand-tagline">Arbitrum L2 Arbitrage Bot</div>
@@ -1608,6 +1568,6 @@ curl -X POST -H "Authorization: Bearer YOUR_DEX_KEY" -H "Content-Type: applicati
     </div>
 </div>
 
-<script src="{{ url_for('static', filename='app.js') }}?v=4.68"></script>
+<script src="{{ url_for('static', filename='app.js') }}?v=4.70"></script>
 </body>
 </html>
