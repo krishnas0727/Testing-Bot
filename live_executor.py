@@ -1134,6 +1134,7 @@ def execute_live(plan: Dict[str, Any]) -> Dict[str, Any]:
 
             if shortfall > wallet_bal:
                 alt_sym = "USDC" if str(quote_sym).upper() == "USDT" else "USDT"
+                chain_tokens = config.CHAIN_REGISTRY.get(cid, {}).get("tokens", getattr(config, "TOKEN_REGISTRY", {}))
                 alt_tok = chain_tokens.get(alt_sym) if isinstance(chain_tokens, dict) else None
                 alt_bal_f = 0.0
                 if alt_tok and alt_tok.get("address"):

@@ -246,7 +246,8 @@ class TestFinalLiveTradeSafety(unittest.TestCase):
         }
         res = live_executor.execute_live(plan)
         self.assertFalse(res.get("success", False))
-        self.assertIn(res.get("status"), ("INSUFFICIENT_TOKEN_BALANCE", "INSUFFICIENT BALANCE"))
+        self.assertEqual(res.get("status"), "INSUFFICIENT_TOKEN_BALANCE")
+        self.assertNotIn("NameError", res.get("error", "") + res.get("message", ""))
 
     # ------------------------------------------------------------------
     # 6. Insufficient Gas Balance Blocked
