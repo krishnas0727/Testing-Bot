@@ -5123,8 +5123,12 @@ def write_spread_log_tick_from_memory(tick_epoch: Optional[int] = None) -> Dict[
     with LATEST_LIVE_QUOTES_LOCK:
         cid_snap = int(LATEST_LIVE_QUOTES.get("chain_id") or 42161)
         v3_only_snap = bool(config.get_low_fee_v3_only())
+        updated_epoch = float(LATEST_LIVE_QUOTES.get("updated_at_epoch") or 0.0)
         max_row = dict(LATEST_LIVE_QUOTES["max_row"]) if isinstance(LATEST_LIVE_QUOTES.get("max_row"), dict) else None
         rows_snap = [dict(r) for r in (LATEST_LIVE_QUOTES.get("rows") or []) if isinstance(r, dict)]
+
+    if updated_epoch > 0.0 and (time.time() - updated_epoch) > 15.0:
+        return {"skipped": True, "reason": "STALE_QUOTES"}
 
     chain_has_v3 = len(config.CHAIN_REGISTRY.get(cid_snap, {}).get("v3_protocols") or {}) >= 2
     if v3_only_snap and chain_has_v3 and max_row and _row_uses_v2_dex(max_row, chain_id=cid_snap):
@@ -5231,6 +5235,45 @@ def stop_background_quote_refresher(timeout: float = 2.0) -> bool:
     return True
 
 
+_ws_listener_lock = threading.Lock()
+
+
+def start_background_ws_listener() -> bool:
+    """Start the singleton Arbitrum V3 WebSocket Swap event listener safely (1-worker Gunicorn)."""
+    ws_url = config.resolve_arbitrum_ws_rpc_url() if hasattr(config, "resolve_arbitrum_ws_rpc_url") else ""
+    if not ws_url:
+        return False
+    with _ws_listener_lock:
+        try:
+            import dex_engine as _dex_engine_mod
+            existing = _dex_engine_mod.get_arbitrum_swap_listener()
+            if existing is not None and existing._thread is not None and existing._thread.is_alive():
+                return True
+
+            def _on_ws_swap(ev: Dict[str, Any]) -> None:
+                _wake_auto_trader_event.set()
+                try:
+                    arbitrage.trigger_event_driven_arbitrage_check(ev, auto_execute=False)
+                except Exception:
+                    pass
+
+            _dex_engine_mod.start_arbitrum_swap_listener(chain_id=42161, on_swap=_on_ws_swap)
+            return True
+        except Exception as exc:
+            print(f"[WS Listener] Failed to start Arbitrum Swap stream: {exc}", flush=True)
+            return False
+
+
+def stop_background_ws_listener(timeout: float = 2.0) -> None:
+    """Stop the singleton Arbitrum V3 WebSocket Swap event listener."""
+    with _ws_listener_lock:
+        try:
+            import dex_engine as _dex_engine_mod
+            _dex_engine_mod.stop_arbitrum_swap_listener(timeout=timeout)
+        except Exception:
+            pass
+
+
 def start_background_spread_collector(with_quote_refresh: bool = True) -> bool:
     """Start wall-clock aligned 1.0s SQLite spread logger (reads LATEST_LIVE_QUOTES with zero RPC blocking)."""
     global _spread_collector_thread
@@ -5263,43 +5306,6 @@ def start_background_spread_collector(with_quote_refresh: bool = True) -> bool:
         t = threading.Thread(target=_collector_loop, daemon=True, name="SpreadLogs24hCollector")
         _spread_collector_thread = t
         t.start()
-
-_ws_listener_lock = threading.Lock()
-
-
-def start_background_ws_listener() -> bool:
-    """Start the singleton Arbitrum V3 WebSocket Swap event listener safely (1-worker Gunicorn)."""
-    ws_url = config.resolve_arbitrum_ws_rpc_url() if hasattr(config, "resolve_arbitrum_ws_rpc_url") else ""
-    if not ws_url:
-        return False
-    with _ws_listener_lock:
-        try:
-            existing = _dex_engine_mod.get_arbitrum_swap_listener()
-            if existing is not None and existing._thread is not None and existing._thread.is_alive():
-                return True
-
-            def _on_ws_swap(ev: Dict[str, Any]) -> None:
-                _wake_auto_trader_event.set()
-                try:
-                    arbitrage.trigger_event_driven_arbitrage_check(ev, auto_execute=False)
-                except Exception:
-                    pass
-
-            _dex_engine_mod.start_arbitrum_swap_listener(chain_id=42161, on_swap=_on_ws_swap)
-            return True
-        except Exception as exc:
-            print(f"[WS Listener] Failed to start Arbitrum Swap stream: {exc}", flush=True)
-            return False
-
-
-def stop_background_ws_listener(timeout: float = 2.0) -> None:
-    """Stop the singleton Arbitrum V3 WebSocket Swap event listener."""
-    with _ws_listener_lock:
-        try:
-            _dex_engine_mod.stop_arbitrum_swap_listener(timeout=timeout)
-        except Exception:
-            pass
-
 
     if with_quote_refresh:
         start_background_quote_refresher()
