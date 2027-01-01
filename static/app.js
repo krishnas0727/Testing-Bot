@@ -3602,7 +3602,7 @@ function updateDashboardUI(payload) {
 
     setText("balETH", `${dispEth.toFixed(4)} ${nativeSym}`);
     setText("balETHusd", `≈ $${(dispEth * ethPrice).toFixed(2)} ${quoteSym}`);
-    setText("balWETH", `${dispWeth.toFixed(4)} ${baseSym}`);
+    setText("balWETH", `${dispWeth.toFixed(4)} WETH`);
     setText("balWETHusd", `≈ $${(dispWeth * ethPrice).toFixed(2)} ${quoteSym}`);
     setText("wrapCardEthBal", `${dispEth.toFixed(4)} ${nativeSym}`);
     setText("wrapCardWethBal", `${dispWeth.toFixed(4)} WETH`);
