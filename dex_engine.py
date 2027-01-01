@@ -1682,6 +1682,17 @@ def _filter_sane_live_pair_quotes(
     return filtered or quotes
 
 
+def _resolve_v3_fee_tiers(v3_cfg: Dict[str, Any], pair_str: str, low_fee_v3_only: Optional[bool] = None) -> List[int]:
+    """Return configured V3 fee tiers, excluding 0.30% (3000) on ARB/USDC when LOW_FEE_V3_ONLY is active."""
+    tiers = [int(t) for t in (v3_cfg.get("reserve_fee_tiers") or v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+    is_low_fee = config.get_low_fee_v3_only() if low_fee_v3_only is None else bool(low_fee_v3_only)
+    if is_low_fee and str(pair_str or "").strip().upper() == "ARB/USDC":
+        filtered = [t for t in tiers if t != 3000]
+        if filtered:
+            return filtered
+    return tiers
+
+
 def fetch_v3_quote(
     dex_name: str,
     amount_usdt: float,
@@ -1698,7 +1709,7 @@ def fetch_v3_quote(
     adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid)
     exec_ready = bool(adapter_addr) or is_v3_execution_ready(dex_name, chain_id=cid)
     exec_status = "EXECUTABLE" if exec_ready else "QUOTE_ONLY"
-    fee_tiers = [int(t) for t in (v3_cfg.get("reserve_fee_tiers") or v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+    fee_tiers = _resolve_v3_fee_tiers(v3_cfg, f"{base_sym}/{quote_sym}")
     max_fee_bps_override = int(v3_cfg["max_fee_tier_bps"]) if v3_cfg.get("max_fee_tier_bps") is not None else None
     is_algebra = str(v3_cfg.get("protocol_type") or "").lower() == "algebra"
     is_dyn_fee = bool(is_algebra or v3_cfg.get("is_dynamic_fee"))
@@ -2258,7 +2269,7 @@ def fetch_all_quotes_multicall3(
                 quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
                 swap_router = str(v3_cfg.get("swap_router") or "").strip()
                 adapter_addr = config.resolve_v3_adapter_address(dex_name, chain_id=cid)
-                fee_tiers = [int(t) for t in (v3_cfg.get("reserve_fee_tiers") or v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+                fee_tiers = _resolve_v3_fee_tiers(v3_cfg, pair_str, low_fee_v3_only=(not include_v2))
                 if not quoter_v2 or pm["probe_raw"] <= 0:
                     continue
                 v3_meta_map[(pair_str, dex_name)] = {
@@ -2789,7 +2800,7 @@ def resolve_arbitrum_v3_swap_pools(
             quoter_v2 = str(v3_cfg.get("quoter_v2") or "").strip()
             swap_router = str(v3_cfg.get("swap_router") or "").strip()
             is_algebra = str(v3_cfg.get("protocol_type") or "").lower() == "algebra"
-            tiers = [int(t) for t in (v3_cfg.get("fee_tiers") or [100, 500, 3000])]
+            tiers = _resolve_v3_fee_tiers(v3_cfg, pair_str)
             for tier in tiers:
                 factory_addr, cache_k, cd = _encode_v3_factory_pool_call(v3_cfg, b_addr, q_addr, tier, cid)
                 if not factory_addr or cache_k is None or not cd:
