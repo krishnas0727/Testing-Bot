@@ -375,7 +375,7 @@ CHAIN_REGISTRY: Dict[int, Dict[str, Any]] = {
                 "adapter_address": os.getenv("CAMELOT_V3_ADAPTER_ADDRESS", os.getenv("ARB_CAMELOT_V3_ADAPTER", "")),
             },
             "SushiSwap_V3": {
-                "quoter_v2": "0x8516944e89f296eb6473d79aed1ba12088016c9e",
+                "quoter_v2": "0x0524E833cCD057e4d7A296e3aaAb9f7675964Ce1",
                 "swap_router": "0xf2614A233c7C3e7f08b1F887Ba133a13f1eb2c55",
                 "factory": "0x1af415a1EbA07a4986a52B6f2e7dE7003D82231e",
                 "fee_tiers": [100, 500, 3000],
