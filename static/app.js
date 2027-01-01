@@ -2486,6 +2486,14 @@ function stopSpreadLogsPolling() {
     }
 }
 
+function formatSignedSpreadPct(val, decimals = 4) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return "--";
+    if (n > 0) return `+${n.toFixed(decimals)}%`;
+    if (n < 0) return `-${Math.abs(n).toFixed(decimals)}%`;
+    return `${(0).toFixed(decimals)}%`;
+}
+
 function updateSpreadLogsLivePeakCards() {
     const peakSpreadEl = document.getElementById("spreadLogsPeakSpread");
     const peakPairEl = document.getElementById("spreadLogsPeakPair");
@@ -2512,7 +2520,7 @@ function updateSpreadLogsLivePeakCards() {
     });
 
     if (bestRow) {
-        setText("spreadLogsPeakSpread", `${bestSpread >= 0 ? "+" : ""}${bestSpread.toFixed(4)}%`);
+        setText("spreadLogsPeakSpread", formatSignedSpreadPct(bestSpread));
         if (peakSpreadEl) {
             peakSpreadEl.style.color = bestSpread >= 0.33 ? "#10b981" : (bestSpread >= 0.20 ? "#f59e0b" : "var(--text-primary)");
         }
@@ -2616,7 +2624,8 @@ function renderSpreadLogsDailyBar(data) {
     const allPeakPair = bestBucket
         ? String(bestBucket.peak_pair).replace(/</g, "&lt;")
         : (data.peak_pair && String(data.peak_pair).toUpperCase() !== "WARMING_UP" ? String(data.peak_pair).replace(/</g, "&lt;") : "");
-    const allPeakLabel = allPeakPair ? `+${allPeak.toFixed(4)}% · ${allPeakPair}` : `+${allPeak.toFixed(4)}%`;
+    const allPeakStr = formatSignedSpreadPct(allPeak);
+    const allPeakLabel = allPeakPair ? `${allPeakStr} · ${allPeakPair}` : allPeakStr;
     const allPeakReq = (bestBucket && bestBucket.peak_required_spread_pct !== undefined && bestBucket.peak_required_spread_pct !== null)
         ? Number(bestBucket.peak_required_spread_pct)
         : null;
@@ -2656,7 +2665,8 @@ function renderSpreadLogsDailyBar(data) {
         const pkPair = (rawPair && rawPair.toUpperCase() !== "WARMING_UP" && rawPair !== "--")
             ? rawPair.replace(/</g, "&lt;")
             : "";
-        const peakLabel = pkPair ? `+${pk.toFixed(4)}% · ${pkPair}` : `+${pk.toFixed(4)}%`;
+        const pkStr = formatSignedSpreadPct(pk);
+        const peakLabel = pkPair ? `${pkStr} · ${pkPair}` : pkStr;
         const isActive = _spreadLogsDate === b.ist_date;
         const todayBadge = b.is_today ? '<span class="day-today-badge">TODAY</span>' : "";
         const posLabel = posCnt > 0
@@ -2740,7 +2750,7 @@ function renderSpreadLogsSummaryAndRows(data) {
     const hasPeak = peakPairStr !== "--" && peakPairStr.toUpperCase() !== "WARMING_UP";
     updateSpreadLogsLivePeakCards();
     setText("spreadLogsChipPair", hasPeak ? peakPairStr : "—");
-    setText("spreadLogsChipSpread", hasPeak ? `${peakSpread >= 0 ? "+" : ""}${peakSpread.toFixed(4)}%` : "—");
+    setText("spreadLogsChipSpread", hasPeak ? formatSignedSpreadPct(peakSpread) : "—");
     if (chipSpreadEl) {
         chipSpreadEl.style.color = !hasPeak ? "var(--text-muted)" : (peakSpread >= 0.33 ? "#10b981" : "#fbbf24");
     }

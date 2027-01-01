@@ -1816,7 +1816,7 @@ def get_spread_log_days_summary(
             d_str = str(b["ist_date"])
             cur.execute(
                 """
-                SELECT pair, required_spread_pct
+                SELECT pair, max_spread_pct, required_spread_pct
                 FROM spread_logs_24h
                 WHERE ist_date = ? AND UPPER(COALESCE(pair, '')) != 'WARMING_UP'
                 ORDER BY est_net_usdt DESC, max_spread_pct DESC, id DESC
@@ -1827,13 +1827,14 @@ def get_spread_log_days_summary(
             pr = cur.fetchone()
             pos_cnt = int(b["positive_count"] or 0)
             best_pos = round(float(b["best_positive_net_usdt"] or 0.0), 4) if pos_cnt > 0 else 0.0
+            peak_spread = round(float(pr["max_spread_pct"] or 0.0), 4) if pr and pr["max_spread_pct"] is not None else 0.0
             peak_req = round(float(pr["required_spread_pct"] or 0.0), 4) if pr and pr["required_spread_pct"] is not None else 0.0
             out.append({
                 "ist_date": d_str,
                 "is_today": (d_str == today_ist),
                 "total_logs": int(b["total_logs"] or 0),
                 "max_logs": SPREAD_LOG_MAX_PER_DAY,
-                "peak_spread_pct": round(float(b["peak_spread_pct"] or 0.0), 4),
+                "peak_spread_pct": peak_spread,
                 "peak_pair": str(pr["pair"]) if pr else "--",
                 "peak_required_spread_pct": peak_req,
                 "positive_count": pos_cnt,
